@@ -41,7 +41,7 @@ client ── /auth/v1 ──────┐
   - *Missing* — PostgREST's OpenAPI document, which `rest/openapi.rs` makes, equal to the original for the schema in `compat/zoo`.
   - *Security* — role and claims are set per transaction, values are bound. `like` patterns and JSON keys are quoted into the statement instead; the escaping was read, and the differential test tries to break it. No `unsafe`.
   - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly. `FERRUMBASE_REST_URL` puts PostgREST back without another change.
-  - *Footprint* — 2.5 MB of binary.
+  - *Footprint* — 1.8 MB of binary.
 
 - **No default grants.** Supabase projects may give `anon` and `authenticated` every privilege on new tables. Here a role reaches what a migration grants it. Migrations that already grant explicitly behave the same on both.
 - **Sign-up is off by default.** There is no mail, so an address cannot be confirmed; an application that turns sign-up on accepts that.

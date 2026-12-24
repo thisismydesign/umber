@@ -41,6 +41,17 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | MIME types and size limits, per bucket and server | yes |
 | Image transformation, resumable uploads, S3, versioning, `list-v2`, analytics and vector buckets | `501` |
 
+## Applications
+
+Their own browser and agent tests run unchanged in CI (`compat/app.ts`):
+
+| | Migrations | Specs | Edge Functions |
+| --- | --- | --- | --- |
+| [Stash](https://github.com/thisismydesign/stash) | 8 of 8 | 24 of 24 | In Rust, `examples/stash`; nothing else runs |
+| [Vantage](https://github.com/thisismydesign/vantage) | 17 of 17 | 20 of 20 | As they are on Deno, behind `FERRUMBASE_FUNCTIONS`; dropping Deno means porting them |
+
+Neither needs anything that is missing here. Vantage once used Supabase's vault and dropped it: its shape is there so that such migrations run, and storing a secret in it is refused.
+
 ## Differences
 
 - A request without an API key is refused with `401`, as hosted Supabase does; the local stack lets it through.

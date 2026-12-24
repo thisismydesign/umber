@@ -2,7 +2,6 @@
 
 import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import type { Backend } from "./stack.ts";
 
 const required = (name: string) => {
   const value = process.env[name];
@@ -10,7 +9,7 @@ const required = (name: string) => {
   return value;
 };
 
-export const BACKEND = required("COMPAT_BACKEND") as Backend;
+export const BACKEND = required("COMPAT_BACKEND");
 export const URL_ = required("COMPAT_URL");
 export const PUBLISHABLE_KEY = required("COMPAT_PUBLISHABLE_KEY");
 export const SECRET_KEY = required("COMPAT_SECRET_KEY");

@@ -1,0 +1,305 @@
+{
+  "machine": {
+    "cpu": "AMD Ryzen 9 9900X 12-Core Processor",
+    "cores": 24,
+    "memoryGib": 62,
+    "kernel": "7.0.0-38-generic",
+    "date": "2026-12-24",
+    "concurrency": 16,
+    "seconds": 10
+  },
+  "supabase_full": {
+    "startSeconds": 27.589,
+    "idle": {
+      "studio": 214.6,
+      "pg_meta": 126.8,
+      "edge_runtime": 135.6,
+      "storage": 203.4,
+      "rest": 34.1,
+      "realtime": 256.3,
+      "inbucket": 22.8,
+      "auth": 33.7,
+      "kong": 95.9,
+      "vector": 75.3,
+      "analytics": 578.7,
+      "postgres": 133.6
+    },
+    "peak": {
+      "studio": 215.3,
+      "pg_meta": 127.7,
+      "edge_runtime": 135.7,
+      "storage": 303.5,
+      "rest": 217.6,
+      "realtime": 257.6,
+      "inbucket": 22.9,
+      "auth": 39.9,
+      "kong": 175.8,
+      "vector": 493.6,
+      "analytics": 1300,
+      "postgres": 320.1
+    },
+    "download": {
+      "studio:2026.10.19-sha-b375769": 338.6,
+      "postgres-meta:v0.100.0": 109.1,
+      "edge-runtime:v1.77.8": 374.8,
+      "storage-api:v1.84.19": 239.9,
+      "postgrest:v16.5": 19.6,
+      "realtime:v2.147.1": 118.9,
+      "mailpit:v1.31.3": 13.6,
+      "gotrue:v2.197.0": 29.1,
+      "kong:2.8.1": 47.1,
+      "vector:0.58.0-alpine": 57.9,
+      "logflare:1.50.15": 260.8,
+      "postgres:17.11.0.006": 350.8
+    },
+    "installed": {
+      "studio:2026.10.19-sha-b375769": 1244.3,
+      "postgres-meta:v0.100.0": 390.7,
+      "edge-runtime:v1.77.8": 699.3,
+      "storage-api:v1.84.19": 894.2,
+      "postgrest:v16.5": 19.6,
+      "realtime:v2.147.1": 371.9,
+      "mailpit:v1.31.3": 33.6,
+      "gotrue:v2.197.0": 59.6,
+      "kong:2.8.1": 136.7,
+      "vector:0.58.0-alpine": 153.9,
+      "logflare:1.50.15": 489,
+      "postgres:17.11.0.006": 1210.9
+    },
+    "load": {
+      "read one row": {
+        "perSecond": 16421,
+        "p50": 0.85,
+        "p95": 1.98
+      },
+      "read 100 rows": {
+        "perSecond": 9653,
+        "p50": 1.25,
+        "p95": 4.42
+      },
+      "add a row": {
+        "perSecond": 3532,
+        "p50": 4.15,
+        "p95": 5.66
+      },
+      "read an image": {
+        "perSecond": 2295,
+        "p50": 6.18,
+        "p95": 13.04
+      },
+      "sign in": {
+        "perSecond": 99,
+        "p50": 39.98,
+        "p95": 44.08
+      }
+    }
+  },
+  "supabase_trimmed": {
+    "startSeconds": 23.823,
+    "idle": {
+      "storage": 205.9,
+      "rest": 34.4,
+      "auth": 34.4,
+      "kong": 95.9,
+      "postgres": 80.4
+    },
+    "peak": {
+      "storage": 333.3,
+      "rest": 243.1,
+      "auth": 41.3,
+      "kong": 175.5,
+      "postgres": 146
+    },
+    "download": {
+      "storage-api:v1.84.19": 239.9,
+      "postgrest:v16.5": 19.6,
+      "gotrue:v2.197.0": 29.1,
+      "kong:2.8.1": 47.1,
+      "postgres:17.11.0.006": 350.8
+    },
+    "installed": {
+      "storage-api:v1.84.19": 894.2,
+      "postgrest:v16.5": 19.6,
+      "gotrue:v2.197.0": 59.6,
+      "kong:2.8.1": 136.7,
+      "postgres:17.11.0.006": 1210.9
+    },
+    "load": {
+      "read one row": {
+        "perSecond": 18883,
+        "p50": 0.73,
+        "p95": 1.76
+      },
+      "read 100 rows": {
+        "perSecond": 11931,
+        "p50": 1.05,
+        "p95": 3.59
+      },
+      "add a row": {
+        "perSecond": 3545,
+        "p50": 4.14,
+        "p95": 5.65
+      },
+      "read an image": {
+        "perSecond": 2478,
+        "p50": 5.73,
+        "p95": 12.09
+      },
+      "sign in": {
+        "perSecond": 101,
+        "p50": 39.33,
+        "p95": 41.41
+      }
+    }
+  },
+  "gotrue_postgrest": {
+    "startSeconds": 0.183,
+    "idle": {
+      "gotrue": 36.5,
+      "postgrest": 20.2,
+      "ferrumbase": 8.2,
+      "postgres": 48.3
+    },
+    "peak": {
+      "gotrue": 44.3,
+      "postgrest": 315.9,
+      "ferrumbase": 27.4,
+      "postgres": 88.3
+    },
+    "download": {
+      "gotrue": 9.5,
+      "postgrest": 4.3,
+      "ferrumbase": 3,
+      "postgres:17": 165.6
+    },
+    "installed": {
+      "gotrue": 35.6,
+      "postgrest": 19.6,
+      "ferrumbase": 8.9,
+      "postgres:17": 450.4
+    },
+    "load": {
+      "read one row": {
+        "perSecond": 26181,
+        "p50": 0.51,
+        "p95": 1.22
+      },
+      "read 100 rows": {
+        "perSecond": 7675,
+        "p50": 1.51,
+        "p95": 5.01
+      },
+      "add a row": {
+        "perSecond": 3474,
+        "p50": 5.32,
+        "p95": 6.25
+      },
+      "read an image": {
+        "perSecond": 21974,
+        "p50": 0.65,
+        "p95": 1.32
+      },
+      "sign in": {
+        "perSecond": 77,
+        "p50": 51.88,
+        "p95": 56.41
+      }
+    }
+  },
+  "postgrest": {
+    "startSeconds": 0.12,
+    "idle": {
+      "postgrest": 20.5,
+      "ferrumbase": 8.5,
+      "postgres": 52.5
+    },
+    "peak": {
+      "postgrest": 322.4,
+      "ferrumbase": 26.5,
+      "postgres": 99.7
+    },
+    "download": {
+      "postgrest": 4.3,
+      "ferrumbase": 3,
+      "postgres:17": 165.6
+    },
+    "installed": {
+      "postgrest": 19.6,
+      "ferrumbase": 8.9,
+      "postgres:17": 450.4
+    },
+    "load": {
+      "read one row": {
+        "perSecond": 27244,
+        "p50": 0.5,
+        "p95": 1.17
+      },
+      "read 100 rows": {
+        "perSecond": 7778,
+        "p50": 1.51,
+        "p95": 4.95
+      },
+      "add a row": {
+        "perSecond": 3454,
+        "p50": 5.31,
+        "p95": 6.38
+      },
+      "read an image": {
+        "perSecond": 22005,
+        "p50": 0.65,
+        "p95": 1.3
+      },
+      "sign in": {
+        "perSecond": 97,
+        "p50": 40.87,
+        "p95": 44.17
+      }
+    }
+  },
+  "native": {
+    "startSeconds": 0.081,
+    "idle": {
+      "ferrumbase": 10.3,
+      "postgres": 60.8
+    },
+    "peak": {
+      "ferrumbase": 37,
+      "postgres": 89.3
+    },
+    "download": {
+      "ferrumbase": 3,
+      "postgres:17": 165.6
+    },
+    "installed": {
+      "ferrumbase": 8.9,
+      "postgres:17": 450.4
+    },
+    "load": {
+      "read one row": {
+        "perSecond": 19287,
+        "p50": 0.78,
+        "p95": 1.31
+      },
+      "read 100 rows": {
+        "perSecond": 5767,
+        "p50": 2.65,
+        "p95": 4.04
+      },
+      "add a row": {
+        "perSecond": 3550,
+        "p50": 4.13,
+        "p95": 5.61
+      },
+      "read an image": {
+        "perSecond": 22438,
+        "p50": 0.65,
+        "p95": 1.26
+      },
+      "sign in": {
+        "perSecond": 98,
+        "p50": 40.71,
+        "p95": 42.08
+      }
+    }
+  }
+}

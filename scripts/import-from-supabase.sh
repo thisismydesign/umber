@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Copies an application from a self-hosted or local Supabase to a database `ferrumbase migrate` has prepared, with
+# the application's own migrations applied and nothing in its tables yet. Reads the source, never writes to it.
+#
+#   SOURCE_DATABASE_URL  a superuser on Supabase's database
+#   TARGET_DATABASE_URL  a superuser on the prepared one
+#   SOURCE_STORAGE_DIR   storage-api's files, down to its bucket: …/volumes/storage/stub/stub; leave out for none
+#   TARGET_STORAGE_DIR   FERRUMBASE_STORAGE_DIR
+#   SCHEMAS              the application's schemas, space-separated; default "public"
+#
+# Users keep their ids, passwords and sessions. Give the server the same JWT secret, and storage links that are
+# already out keep working too.
+set -euo pipefail
+: "${SOURCE_DATABASE_URL:?}" "${TARGET_DATABASE_URL:?}"
+
+source() { psql "$SOURCE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -q "$@"; }
+target() { psql "$TARGET_DATABASE_URL" -X -v ON_ERROR_STOP=1 -q "$@"; }
+
+users=$(target -Atc 'select count(*) from auth.users')
+if [ "$users" != 0 ]; then
+  echo "The target already has users; import into a fresh database" >&2
+  exit 1
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Columns both sides have, since the two may be a version apart; generated ones make themselves.
+columns() {
+  local list="select string_agg(quote_ident(attname), ',' order by attname) from pg_attribute
+    where attrelid = '$1'::regclass and attnum > 0 and not attisdropped and attgenerated = ''"
+  comm -12 <(source -Atc "$list" | tr , '\n' | sort) <(target -Atc "$list" | tr , '\n' | sort) | paste -sd,
+}
+
+{
+  echo "begin;"
+  # Rows arrive as they were: no trigger runs, and keys are checked by having been valid.
+  echo "set local session_replication_role = replica;"
+  echo "delete from storage.objects; delete from storage.buckets;"
+  for table in auth.users auth.identities auth.sessions auth.mfa_amr_claims auth.refresh_tokens \
+    storage.buckets storage.objects; do
+    names=$(columns "$table")
+    source -c "\\copy (select $names from $table) to '$work/$table'"
+    echo "\\copy $table ($names) from '$work/$table'"
+  done
+  echo "select setval('auth.refresh_tokens_id_seq', (select coalesce(max(id), 0) + 1 from auth.refresh_tokens));"
+} > "$work/import.sql"
+
+for schema in ${SCHEMAS:-public}; do
+  pg_dump "$SOURCE_DATABASE_URL" --data-only --schema "$schema" --no-owner --no-privileges > "$work/$schema.sql"
+  # `set role` and search_path of the dump end with it.
+  echo "\\i $work/$schema.sql" >> "$work/import.sql"
+done
+echo "commit;" >> "$work/import.sql"
+target -f "$work/import.sql" > /dev/null
+
+if [ -n "${SOURCE_STORAGE_DIR:-}" ]; then
+  mkdir -p "${TARGET_STORAGE_DIR:?}"
+  cp -a "$SOURCE_STORAGE_DIR/." "$TARGET_STORAGE_DIR/"
+fi
+echo "Imported $(target -Atc 'select count(*) from auth.users') users and" \
+  "$(target -Atc 'select count(*) from storage.objects') files"

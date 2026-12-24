@@ -83,13 +83,17 @@ jobs:
       - run: pnpm run compat:differential
         if: matrix.backend == 'native'
 
-  # An application's own browser and agent tests, unchanged, against its example here.
-  stash:
+  # Whole applications: their own browser and agent tests, unchanged. Vantage's prices come from a live service.
+  applications:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        backend: [gotrue_postgrest, postgrest, native]
+        include:
+          - { app: stash, backend: gotrue_postgrest }
+          - { app: stash, backend: postgrest }
+          - { app: stash, backend: native }
+          - { app: vantage, backend: native }
     services:
       postgres: *postgres
     steps:
@@ -102,10 +106,60 @@ jobs:
         with:
           node-version-file: .tool-versions
           cache: pnpm
+      - uses: denoland/setup-deno@v2
+        if: matrix.app == 'vantage'
+        with:
+          deno-version-file: .tool-versions
       - run: pnpm install --frozen-lockfile
-      - run: node compat/stash.ts ${{ matrix.backend }}
+      - run: node compat/app.ts ${{ matrix.app }} ${{ matrix.backend }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: stash-${{ matrix.backend }}-traces
-          path: .bin/stash/test-results/
+          name: ${{ matrix.app }}-${{ matrix.backend }}-traces
+          path: .bin/${{ matrix.app }}/test-results/
+
+  # From Supabase to this server with the documented script.
+  import:
+    runs-on: ubuntu-latest
+    services:
+      postgres: *postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.122.0
+      # pg_dump must be as new as the server it reads.
+      - run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run compat:import
+        env:
+          SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
+
+  # PostgreSQL's own image with the release binary put in, and nothing else. Built on the oldest runner, since a
+  # binary runs on any glibc at least as new as the one it was built with.
+  clean-machine:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p ferrumbase-server
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: scripts/clean-machine.sh target/release/ferrumbase
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ferrumbase-x86_64-linux
+          path: target/release/ferrumbase

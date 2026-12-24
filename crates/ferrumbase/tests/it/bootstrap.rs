@@ -92,3 +92,29 @@ async fn says_which_file_it_cannot_read() {
     let error = bootstrap(nowhere, &database.service_url).await.unwrap_err();
     assert!(error.to_string().starts_with("database: "));
 }
+
+#[tokio::test]
+async fn has_the_shape_of_a_vault_but_keeps_no_secret() {
+    let database = Database::ready().await;
+    // As a migration writes it that used the vault before a later one stopped.
+    database
+        .run(
+            "create function read_secret(wanted text) returns text language sql security definer
+               as $$ select decrypted_secret from vault.decrypted_secrets where name = wanted $$;
+             delete from vault.secrets where name like 'x:%';
+             drop function read_secret(text);",
+        )
+        .await;
+    let mut admin = PgConnection::connect(&database.admin_url).await.unwrap();
+    for refused in [
+        "select vault.create_secret('s', 'name')",
+        "select vault.update_secret(gen_random_uuid(), 's')",
+        "insert into vault.secrets (secret) values ('s')",
+    ] {
+        let error = ferrumbase::sqlx::raw_sql(refused).execute(&mut admin).await.unwrap_err();
+        assert!(
+            error.to_string().contains("not_supported")
+                || error.to_string().contains("not supported")
+        );
+    }
+}

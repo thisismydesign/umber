@@ -18,6 +18,7 @@ crates/ferrumbase-server/   the `ferrumbase` binary
 crates/ferrumbase-testing/  the harness those tests and the examples share
 examples/                   applications on the library; anything about one application belongs here
 compat/                     black-box tests in TypeScript with the real client, run against Supabase and every backend
+bench/                      footprint and speed next to Supabase
 scripts/                    coverage gate, reference service binaries, generators
 ```
 
@@ -38,8 +39,11 @@ pnpm run compat gotrue_postgrest               # with GoTrue and PostgREST behin
 pnpm run compat postgrest                      # with PostgREST behind it
 pnpm run compat:differential                   # the same requests to PostgREST and this server, answers compared whole
 pnpm run compat:restart                        # what survives a restart and a change of backend
+pnpm run compat:import                         # moving an application over from Supabase
+scripts/clean-machine.sh                       # the suite on a machine with PostgreSQL and the binary alone
+node bench/run.ts                              # see docs/benchmarks.md
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
-node compat/stash.ts native                    # Stash's own Playwright specs against examples/stash
+node compat/app.ts stash native                    # Stash's own Playwright specs against examples/stash; `vantage` too, with Deno
 COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, with the servers' logs
 ```
 

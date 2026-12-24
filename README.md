@@ -27,7 +27,7 @@ app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 - **Functions** — `/functions/v1` for Rust handlers, or for processes of your own.
 - **Database** — turns a plain PostgreSQL into one Supabase migrations run on.
 
-[Compatibility](docs/compatibility.md) lists what is covered, what is not, and what differs.
+Idle, it takes 10 MiB beside PostgreSQL's 61, where a trimmed local Supabase takes 371 beside 80; [Benchmarks](docs/benchmarks.md) has the rest, and what it costs. [Compatibility](docs/compatibility.md) lists what is covered, what is not, and what differs.
 
 ## Running it
 

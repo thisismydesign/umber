@@ -2,7 +2,7 @@
 
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -27,6 +27,8 @@ export type Stack = {
   secretKey: string;
   /** A superuser on the backend's own database. */
   databaseUrl: string;
+  /** Where this server keeps files; the reference keeps them in a Docker volume. */
+  storageDir?: string;
   /** By name, for measuring. */
   processes: Record<string, number>;
   stop: () => Promise<void>;
@@ -40,6 +42,8 @@ export type Options = {
   binary?: string;
   /** What prepares the database, when `binary` only serves. */
   migrate?: string;
+  /** SQL to run once the migrations have. */
+  seed?: string;
   env?: Record<string, string>;
   /** Serve here rather than on a free port. */
   port?: number;
@@ -111,11 +115,12 @@ async function startFerrumbase(
   const processes: Record<string, number> = {};
   let children: ChildProcess[] = [];
 
-  const admin = async (sql: string) => {
-    const client = new pg.Client(adminUrl);
+  const query = async (url: string, sql: string) => {
+    const client = new pg.Client(url);
     await client.connect();
     await client.query(sql).finally(() => client.end());
   };
+  const admin = (sql: string) => query(adminUrl, sql);
   const quit = async () => {
     for (const child of children.toReversed()) {
       if (child.exitCode !== null) continue;
@@ -206,12 +211,14 @@ async function startFerrumbase(
     await admin(`create database ${database}`);
     const migrations = options.migrations ?? join(ROOT, "compat/supabase/migrations");
     await run(options.migrate ?? binary, ["migrate", migrations], { env });
+    if (options.seed) await query(databaseUrl, await readFile(options.seed, "utf8"));
     await serve(services);
     return {
       url,
       publishableKey: PUBLISHABLE_KEY,
       secretKey: SECRET_KEY,
       databaseUrl,
+      storageDir: storage,
       processes,
       stop,
       restart: async (backend, extra) => {

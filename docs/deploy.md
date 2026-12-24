@@ -3,8 +3,21 @@
 ## What it needs
 
 - PostgreSQL 15 or newer, and a superuser to prepare it. The roles it creates belong to the whole cluster, so two deployments SHOULD NOT share one.
-- The `ferrumbase` binary.
+- The `ferrumbase` binary: `cargo build --release`, or the `ferrumbase-x86_64-linux` artifact of a CI run, which needs glibc 2.35 or newer. A musl build works, but its allocator makes pages of rows more than ten times slower.
 - A reverse proxy for TLS, or a tunnel.
+
+## From nothing
+
+```bash
+docker run -d --name pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 postgres:17   # or any PostgreSQL
+export ADMIN_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
+export DATABASE_URL=postgres://authenticator:$(openssl rand -hex 16)@127.0.0.1:5432/postgres
+set -a; eval "$(ferrumbase keys)"; set +a
+ferrumbase migrate supabase/migrations   # your own, or leave the directory out
+ferrumbase serve
+```
+
+The API is at `http://127.0.0.1:8000`; give a client that and the publishable key.
 
 ## Steps
 
@@ -47,6 +60,24 @@
 
 - To rotate an API key, add the new one to the list, move clients over, remove the old one.
 - To rotate the JWT secret, move it to `FERRUMBASE_PREVIOUS_JWT_SECRETS` and set a new one. Sessions and storage links signed before stay valid until they expire; then drop it.
+
+## Backup, restart, rollback
+
+- State is the database and `FERRUMBASE_STORAGE_DIR`. A backup of one without the other loses files or leaves rows without them; copy the database first.
+- The process keeps nothing of its own. Stopping it finishes the requests under way; sessions, links and files are there when it is back.
+- To roll back a release, run the older binary: `migrate` only ever adds.
+
+## Moving from Supabase
+
+`scripts/import-from-supabase.sh` copies users, sessions, buckets, files and the application's rows from a self-hosted or local Supabase, which it only reads:
+
+1. Prepare the new database: `ferrumbase migrate` with the application's migrations.
+2. Stop writes to the old one, and run the script; its head lists the variables.
+3. Give the server Supabase's JWT secret and the same API keys, so that storage links already out keep working and clients change only the URL, or nothing if the address moves too.
+
+What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour. Refresh tokens carry over. Passwords do too, unless they were imported as Argon2 or scrypt.
+
+To go back, point clients at the old address again; what was written since stays behind. Until then nothing there has changed.
 
 ## With GoTrue and PostgREST
 

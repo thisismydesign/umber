@@ -1,0 +1,74 @@
+// Moves an application from Supabase to this server with scripts/import-from-supabase.sh, and looks for what it had:
+// `node --test compat/import.test.ts`. Needs Docker, the Supabase CLI, psql and pg_dump.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { after, test } from "node:test";
+import { createClient } from "@supabase/supabase-js";
+import { type Stack, start } from "./lib/stack.ts";
+
+const ROOT = resolve(import.meta.dirname, "..");
+const options = { auth: { persistSession: false, autoRefreshToken: false } };
+const email = "ada@example.test";
+const password = "a long password";
+const PNG = new Blob(["png"], { type: "image/png" });
+const files = mkdtempSync(join(tmpdir(), "ferrumbase-import-"));
+const stacks: Stack[] = [];
+
+after(async () => {
+  for (const stack of stacks) await stack.stop();
+  rmSync(files, { recursive: true, force: true });
+});
+
+test("users, sessions, rows, files and links come along", async () => {
+  const supabase = await start("supabase");
+  stacks.push(supabase);
+  const admin = createClient(supabase.url, supabase.secretKey, options);
+  const made = await admin.auth.admin.createUser({
+    email,
+    password,
+    email_confirm: true,
+    user_metadata: { name: "Ada" },
+  });
+  const db = createClient(supabase.url, supabase.publishableKey, options);
+  const { data } = await db.auth.signInWithPassword({ email, password });
+  await db.from("lists").insert({ title: "Kept", tags: ["a"] });
+  const path = `${made.data.user!.id}/deep/kept.png`;
+  await db.storage.from("images").upload(path, PNG, { cacheControl: "60" });
+  const link = (await db.storage.from("images").createSignedUrl(path, 600)).data!.signedUrl;
+
+  const ours = await start("native");
+  stacks.push(ours);
+  const volume = "supabase_storage_ferrumbase-reference:/mnt/stub/stub/.";
+  execFileSync("docker", ["cp", volume, files]);
+  execFileSync(join(ROOT, "scripts/import-from-supabase.sh"), {
+    env: {
+      ...process.env,
+      SOURCE_DATABASE_URL: supabase.databaseUrl,
+      TARGET_DATABASE_URL: ours.databaseUrl,
+      SOURCE_STORAGE_DIR: files,
+      TARGET_STORAGE_DIR: ours.storageDir,
+    },
+    stdio: "inherit",
+  });
+
+  const moved = createClient(ours.url, ours.publishableKey, options);
+  const signedIn = await moved.auth.signInWithPassword({ email, password });
+  assert.equal(signedIn.error, null);
+  assert.equal(signedIn.data.user?.id, made.data.user!.id);
+  assert.equal(signedIn.data.user?.user_metadata.name, "Ada");
+  const lists = await moved.from("lists").select("title,tags");
+  assert.deepEqual(lists.data, [{ title: "Kept", tags: ["a"] }]);
+  assert.equal((await moved.storage.from("images").download(path)).data?.size, PNG.size);
+  const info = await moved.storage.from("images").info(path);
+  assert.equal(info.data?.cacheControl, "max-age=60");
+
+  const refreshed = await createClient(ours.url, ours.publishableKey, options).auth.refreshSession(
+    data.session!,
+  );
+  assert.equal(refreshed.error, null);
+  assert.equal((await fetch(link.replace(supabase.url, ours.url))).status, 200);
+});

@@ -13,6 +13,22 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Public sign-up | off unless `FERRUMBASE_ENABLE_SIGNUP`; addresses count as confirmed |
 | Sending mail or SMS (`signInWithOtp`, `resetPasswordForEmail`, …), changing an address, phone, OAuth, SSO, MFA, anonymous users, passkeys, PKCE, soft deletion | `501` |
 
+## REST
+
+| | |
+| --- | --- |
+| Read, insert, upsert, update, replace, delete; `Prefer` for representation, counts, resolution, missing defaults | yes |
+| Projection, aliases, casts, JSON paths, computed columns | yes |
+| Every filter operator, `and`/`or`/`not` trees, full-text search, ranges and arrays | yes |
+| Order, limit, offset, `Range`; `.single()`, `.maybeSingle()`, CSV | yes |
+| Embedding along foreign keys and computed relationships, inner joins, spreads, filters and order inside | yes |
+| Functions by `POST` and `GET`, defaults, overloads, variadics, filters on their rows | yes |
+| PostgREST's error codes and statuses; PostgreSQL's errors in its own words | yes |
+| OpenAPI 2 description, equal to PostgREST's | yes |
+| Schema reload when the schema changes, or on `notify pgrst` | yes |
+| Aggregates | refused, as Supabase's default has it |
+| GraphQL | no |
+
 ## Storage
 
 | | |
@@ -36,6 +52,11 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 
 - Sessions are signed with the shared secret (HS256), never with an asymmetric key, so `/.well-known/jwks.json` is empty and `getClaims` asks the server.
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.
+- Decimals come with zeros up to four places, `4.5000` for `4.50`, and whole floats as `-2.0`. They are the same JSON numbers.
+- CSV writes timestamps, lists and objects as JSON does, not as PostgreSQL does.
+- A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).
+- A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
+- Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token. Status and code agree.
 - Auth keeps no audit log.
 - Argon2 and scrypt password hashes do not match anything; those users need a new password.
 

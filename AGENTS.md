@@ -11,7 +11,7 @@ A Supabase-compatible backend: a Rust library, and a thin server around it, over
 ## Layout
 
 ```
-crates/ferrumbase/          the library: gateway, auth, storage, functions, database bootstrap
+crates/ferrumbase/          the library: gateway, auth, rest, storage, functions, database bootstrap
 crates/ferrumbase/sql/      what a plain database needs; auth.sql is generated, see scripts/auth-schema.sh
 crates/ferrumbase/tests/it/ integration tests, each on a disposable database
 crates/ferrumbase-server/   the `ferrumbase` binary
@@ -33,11 +33,13 @@ scripts/coverage.sh                            # the same, and fails on a line t
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 pnpm install && pnpm run lint && pnpm run typecheck
 cargo build --release && scripts/fetch-services.sh
-pnpm run compat gotrue_postgrest               # this server, with GoTrue and PostgREST behind it
-pnpm run compat postgrest                      # native Auth, with PostgREST behind it
+pnpm run compat native                         # this server alone
+pnpm run compat gotrue_postgrest               # with GoTrue and PostgREST behind it
+pnpm run compat postgrest                      # with PostgREST behind it
+pnpm run compat:differential                   # the same requests to PostgREST and this server, answers compared whole
 pnpm run compat:restart                        # what survives a restart and a change of backend
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
-node compat/stash.ts gotrue_postgrest          # Stash's own Playwright specs against examples/stash
+node compat/stash.ts native                    # Stash's own Playwright specs against examples/stash
 COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, with the servers' logs
 ```
 

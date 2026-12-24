@@ -27,7 +27,7 @@ pub fn admin_url() -> Url {
 
 /// Dropped with the value.
 pub struct Database {
-    name: String,
+    pub name: String,
     pub admin_url: String,
     /// As the authenticator.
     pub service_url: Url,
@@ -76,7 +76,8 @@ impl Drop for Database {
     }
 }
 
-async fn run(url: &str, sql: &str) {
+/// Runs statements on any database, outside a transaction.
+pub async fn run(url: &str, sql: &str) {
     let mut connection = PgConnection::connect(url).await.unwrap();
     connection.execute(sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))).await.unwrap();
 }

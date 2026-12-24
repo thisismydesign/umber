@@ -5,4 +5,5 @@ mod bootstrap;
 mod config;
 mod functions;
 mod gateway;
+mod rest;
 mod storage;

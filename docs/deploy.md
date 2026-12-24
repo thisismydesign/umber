@@ -50,7 +50,7 @@
 
 ## With GoTrue and PostgREST
 
-Either can answer in this server's place: set its URL. The database is the same, so changing over is stopping one and starting the other, in both directions; sessions and passwords carry over. `compat/restart.test.ts` does it.
+Neither is needed. Either can answer in this server's place: set its URL. The database is the same, so changing over is stopping one and starting the other, in both directions; sessions and passwords carry over. `compat/restart.test.ts` does it.
 
 Both run as native binaries on private addresses; `scripts/fetch-services.sh` downloads the versions the suite tests. Order matters:
 

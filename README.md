@@ -22,7 +22,7 @@ app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 
 - **Gateway** — one address, publishable and secret keys, CORS.
 - **Auth** — `/auth/v1`: passwords, sessions, one-time links and user administration.
-- **Data** — `/rest/v1`, for now by PostgREST running as a native binary beside it.
+- **Data** — `/rest/v1`: PostgREST's dialect, with row security, embedding, functions and an OpenAPI description.
 - **Storage** — `/storage/v1` on local disk: private and public buckets, signed links, row security.
 - **Functions** — `/functions/v1` for Rust handlers, or for processes of your own.
 - **Database** — turns a plain PostgreSQL into one Supabase migrations run on.

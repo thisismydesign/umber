@@ -6,7 +6,7 @@ import { after, before, test } from "node:test";
 import { type SupabaseClient, createClient } from "@supabase/supabase-js";
 import { type Backend, type Stack, start } from "./lib/stack.ts";
 
-const BACKEND: Backend = "postgrest";
+const BACKEND: Backend = "native";
 const options = { auth: { persistSession: false, autoRefreshToken: false } };
 const password = "a long password";
 const PNG = new Blob(["png"], { type: "image/png" });
@@ -69,24 +69,18 @@ test("GoTrue and PostgREST take over the database, and hand it back", async () =
   await check(theirs);
 });
 
-// PostgREST keeps a secret of its own, which nothing here rotates.
-const skip = BACKEND !== ("native" as Backend);
-test(
-  "a new signing secret leaves sessions and links alone until they expire",
-  { skip },
-  async () => {
-    const account = await settle();
-    await stack.restart(BACKEND, {
-      FERRUMBASE_JWT_SECRET: "another-secret-that-is-just-as-long-as-the-first",
-      FERRUMBASE_PREVIOUS_JWT_SECRETS: "super-secret-jwt-token-with-at-least-32-characters-long",
-    });
-    await check(account);
-    await stack.restart(BACKEND, {
-      FERRUMBASE_JWT_SECRET: "another-secret-that-is-just-as-long-as-the-first",
-    });
-    assert.equal((await fetch(account.link)).status, 400);
-  },
-);
+test("a new signing secret leaves sessions and links alone until they expire", async () => {
+  const account = await settle();
+  await stack.restart(BACKEND, {
+    FERRUMBASE_JWT_SECRET: "another-secret-that-is-just-as-long-as-the-first",
+    FERRUMBASE_PREVIOUS_JWT_SECRETS: "super-secret-jwt-token-with-at-least-32-characters-long",
+  });
+  await check(account);
+  await stack.restart(BACKEND, {
+    FERRUMBASE_JWT_SECRET: "another-secret-that-is-just-as-long-as-the-first",
+  });
+  assert.equal((await fetch(account.link)).status, 400);
+});
 
 test("a key taken off the list stops working", async () => {
   const { url, publishableKey, secretKey } = stack;

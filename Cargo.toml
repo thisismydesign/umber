@@ -24,6 +24,10 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 jsonwebtoken = "9"
 md-5 = "0.11"
 percent-encoding = "2"
+# Exact, since a minor release may change what a request is answered; see docs/technical.md before moving.
+postrust-auth = "=4.0.0"
+postrust-core = { version = "=4.0.0", features = ["compat-key-order"] }
+postrust-engine = "=4.0.0"
 rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

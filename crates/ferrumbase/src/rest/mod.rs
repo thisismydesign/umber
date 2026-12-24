@@ -1,0 +1,205 @@
+//! `/rest/v1`: the exposed schemas as PostgREST serves them.
+//!
+//! Postrust's engine parses, plans and runs the requests; docs/technical.md says why. What it leaves to its host is
+//! here: the schema it works from, kept current, and the description of that schema.
+
+mod csv;
+mod openapi;
+mod schema;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use postrust_auth::{JwtCache, JwtConfig, JwtKeys};
+use postrust_core::api_request::query_params::parse_select;
+use postrust_core::{AppConfig, SchemaCache};
+use serde_json::json;
+use sqlx::PgPool;
+
+use crate::config::Config;
+use crate::db::{self, Caller};
+use schema::{Schema, Schemas};
+
+pub struct Rest {
+    pool: PgPool,
+    schemas: Schemas,
+    jwt: JwtConfig,
+    /// Verified tokens, so a session's signature is checked once.
+    verified: Option<JwtCache>,
+    public_url: String,
+}
+
+/// One request's view, unchanged by a reload while it runs.
+struct Snapshot {
+    rest: Arc<Rest>,
+    schema: Arc<Schema>,
+}
+
+impl postrust_engine::State for Snapshot {
+    type Db = PgPool;
+    type SchemaCache<'a>
+        = &'a SchemaCache
+    where
+        Self: 'a;
+
+    fn db(&self) -> &PgPool {
+        &self.rest.pool
+    }
+
+    async fn schema_cache(&self) -> &SchemaCache {
+        &self.schema.cache
+    }
+
+    fn config(&self) -> &AppConfig {
+        &self.schema.config
+    }
+
+    fn jwt_config(&self) -> &JwtConfig {
+        &self.rest.jwt
+    }
+
+    fn jwt_cache(&self) -> Option<&JwtCache> {
+        self.rest.verified.as_ref()
+    }
+}
+
+const PATIENCE: Duration = Duration::from_secs(10);
+/// Rows are small; files go to Storage.
+const MAX_BODY: usize = 50 * 1024 * 1024;
+
+impl Rest {
+    /// Reads the schema in the background, and again whenever it changes. Must run inside a Tokio runtime.
+    pub fn new(config: &Config, pool: PgPool) -> Self {
+        let mut engine = AppConfig::default();
+        engine.db_schemas = config.schemas.clone();
+        engine.db_extra_search_path = vec!["public".into(), "extensions".into()];
+        engine.db_anon_role = Some("anon".into());
+        engine.db_max_rows = config.max_rows.map(i64::from);
+        engine.max_body_size = MAX_BODY;
+        engine.compat_mode = true;
+
+        let secrets = std::iter::once(&config.jwt_secret).chain(&config.previous_jwt_secrets);
+        let keys: Vec<_> = secrets
+            .map(|secret| json!({ "kty": "oct", "alg": "HS256", "k": URL_SAFE_NO_PAD.encode(secret) }))
+            .collect();
+        let keys = json!({ "keys": keys }).to_string();
+        let mut jwt = JwtConfig::default();
+        jwt.keys = JwtKeys::from_config(Some(&keys), false).expect("the key set is well formed");
+        jwt.anon_role = engine.db_anon_role.clone();
+
+        Self {
+            verified: JwtCache::new(true, u64::from(config.jwt_expiry)),
+            schemas: Schemas::watch(pool.clone(), config.database_url.to_string(), engine),
+            pool,
+            jwt,
+            public_url: config.public_url.clone(),
+        }
+    }
+
+    pub fn router(self) -> Router {
+        Router::new().fallback(any(answer)).with_state(Arc::new(self))
+    }
+
+    /// OpenAPI 2, as PostgREST describes itself. The gateway lets only a secret key ask.
+    async fn describe(&self, schema: &Schema) -> Result<Response, sqlx::Error> {
+        let mut tx = db::begin_as(&self.pool, &Caller::service()).await?;
+        let description = openapi::describe(&mut tx, schema, &self.public_url).await?;
+        let kind = "application/openapi+json; charset=utf-8";
+        Ok(([(header::CONTENT_TYPE, kind)], description.to_string()).into_response())
+    }
+}
+
+async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
+    let Some(schema) = rest.schemas.current(PATIENCE).await else {
+        let body = json!({
+            "code": "PGRST002", "details": null, "hint": null,
+            "message": "Could not query the database for the schema cache. Retrying.",
+        });
+        return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response();
+    };
+    if request.uri().path() == "/" && matches!(*request.method(), Method::GET | Method::HEAD) {
+        return rest.describe(&schema).await.unwrap_or_else(|error| {
+            tracing::error!(%error, "could not describe the schema");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        });
+    }
+    let mut request = request;
+    if let Some(uri) = without_quotes(request.uri()) {
+        *request.uri_mut() = uri;
+    }
+    if let Some(error) = unreadable_select(request.uri()) {
+        return postrust_engine::error_response(error, true).map(Body::from);
+    }
+    let accept = request.headers().get(header::ACCEPT).map(HeaderValue::as_bytes);
+    let as_csv = accept.is_some_and(|accept| accept.starts_with(b"text/csv"));
+    if as_csv {
+        let json = HeaderValue::from_static("application/json");
+        request.headers_mut().insert(header::ACCEPT, json);
+    }
+    let snapshot = Snapshot { rest, schema };
+    let mut response = postrust_engine::handle(&snapshot, request).await;
+    if as_csv && response.status().is_success() {
+        let Some(rows) = csv::from_json(response.body()) else {
+            let body = json!({
+                "code": "PGRST107", "details": null, "hint": null,
+                "message": "None of these media types are available: text/csv",
+            });
+            return (StatusCode::NOT_ACCEPTABLE, axum::Json(body)).into_response();
+        };
+        *response.body_mut() = rows.into();
+        let kind = HeaderValue::from_static("text/csv; charset=utf-8");
+        response.headers_mut().insert(header::CONTENT_TYPE, kind);
+    }
+    as_postgrest(response, snapshot.schema.config.default_schema()).map(Body::from)
+}
+
+/// The engine, being like PostgREST, answers a `select` it cannot read to the end with the columns before that.
+/// PostgREST has stopped doing so.
+fn unreadable_select(uri: &Uri) -> Option<postrust_core::Error> {
+    let query = uri.query().unwrap_or_default();
+    let mut pairs = url::form_urlencoded::parse(query.as_bytes());
+    let (_, select) = pairs.find(|(name, _)| name == "select")?;
+    parse_select(&select).err()
+}
+
+/// The query with the names in `columns` bare, if it has any that are not.
+///
+/// The JavaScript client quotes each name it sends there, and the engine takes the quotes for part of the name.
+fn without_quotes(uri: &Uri) -> Option<Uri> {
+    let query = uri.query().filter(|query| query.contains("columns="))?;
+    let pairs = query.split('&').map(|pair| {
+        let Some(names) = pair.strip_prefix("columns=") else { return pair.to_owned() };
+        let names = names.replace('+', " ");
+        let names = percent_decode_str(&names).decode_utf8_lossy();
+        let bare = names.split(',').map(|name| {
+            let inner = name.trim().strip_prefix('"').and_then(|name| name.strip_suffix('"'));
+            utf8_percent_encode(inner.unwrap_or(name), NON_ALPHANUMERIC).to_string()
+        });
+        format!("columns={}", bare.collect::<Vec<_>>().join(","))
+    });
+    format!("{}?{}", uri.path(), pairs.collect::<Vec<_>>().join("&")).parse().ok()
+}
+
+/// The last differences between the engine's answers and PostgREST's.
+fn as_postgrest(mut response: Response<Bytes>, schema: &str) -> Response<Bytes> {
+    const PROFILE: HeaderName = HeaderName::from_static("content-profile");
+    let kind = response.headers().get(header::CONTENT_TYPE).map(HeaderValue::as_bytes);
+    if kind == Some(b"application/json") {
+        let kind = HeaderValue::from_static("application/json; charset=utf-8");
+        response.headers_mut().insert(header::CONTENT_TYPE, kind);
+    }
+    if response.status().is_success() && !response.headers().contains_key(PROFILE) {
+        let name = HeaderValue::from_str(schema).ok();
+        name.map(|name| response.headers_mut().insert(PROFILE, name));
+    }
+    response
+}

@@ -25,6 +25,7 @@ mod jwt;
 mod keys;
 mod plain_urls;
 mod proxy;
+mod rest;
 mod storage;
 
 use std::sync::Arc;
@@ -54,6 +55,7 @@ use jwt::Jwt;
 use keys::ApiKeys;
 use plain_urls::{Peer, PlainUrls};
 use proxy::Proxy;
+use rest::Rest;
 use storage::Storage;
 
 /// A backend being put together; [`Ferrumbase::serve`] runs it.
@@ -80,7 +82,7 @@ impl Ferrumbase {
             Backend::Proxy(upstream) => proxied(upstream),
         };
         let rest = match &config.rest {
-            Backend::Native => unavailable("The REST API"),
+            Backend::Native => Rest::new(&config, pool.clone()).router(),
             Backend::Proxy(upstream) => proxied(upstream),
         }
         .layer(from_fn(gateway::guard_unfiltered));
@@ -156,13 +158,6 @@ impl Ferrumbase {
 fn proxied(upstream: &axum::http::Uri) -> Router {
     let proxy = Proxy::new(upstream.clone());
     Router::new().fallback(any(async move |request| proxy.forward(request).await))
-}
-
-fn unavailable(service: &'static str) -> Router {
-    Router::new().fallback(any(async move || {
-        let message = format!("{service} needs an upstream");
-        (StatusCode::NOT_IMPLEMENTED, Json(json!({ "message": message })))
-    }))
 }
 
 async fn health(pool: PgPool) -> Response {

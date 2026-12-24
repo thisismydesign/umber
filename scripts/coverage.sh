@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Runs every Rust test and fails when a line of the product did not run. `--html` writes a report to look at instead.
+# Counts lines, not regions: a `?` whose error never happens leaves its line covered.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+ignore='/\.cargo/|/tests/|/rustlib/|examples/minimal/'
+if [ "${1:-}" = --html ]; then
+  exec cargo llvm-cov --workspace --no-default-ignore-filename-regex --ignore-filename-regex "$ignore" --html
+fi
+cargo llvm-cov --workspace --no-default-ignore-filename-regex --ignore-filename-regex "$ignore" \
+  --show-missing-lines --fail-uncovered-lines 0

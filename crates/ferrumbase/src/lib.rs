@@ -1,0 +1,186 @@
+//! A Supabase-compatible backend over PostgreSQL, as a library.
+//!
+//! ```no_run
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! use axum::{Router, routing::get};
+//! use ferrumbase::{Access, Config, Ferrumbase};
+//!
+//! let app = Ferrumbase::new(Config::from_env()?)?
+//!     .function("hello", Access::Public, |_context| {
+//!         Router::new().route("/", get(|| async { "Hello" }))
+//!     });
+//! app.serve(tokio::net::TcpListener::bind("127.0.0.1:8000").await?).await?;
+//! # Ok(())
+//! # }
+//! ```
+
+mod bootstrap;
+mod client;
+mod config;
+mod db;
+mod functions;
+mod gateway;
+mod jwt;
+mod keys;
+mod plain_urls;
+mod proxy;
+mod storage;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use axum::middleware::{from_fn, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get};
+use axum::{Json, Router};
+use serde_json::json;
+use sqlx::PgPool;
+use tokio::net::TcpListener;
+
+pub use bootstrap::{MigrateError, bootstrap, migrate};
+pub use client::{Context, ServiceError, Session, User};
+pub use config::{Backend, Config, ConfigError};
+pub use db::Caller;
+pub use functions::Access;
+pub use gateway::ClientAddr;
+pub use keys::{PUBLISHABLE_PREFIX, SECRET_PREFIX, generate as generate_key};
+pub use sqlx;
+
+use functions::Functions;
+use gateway::Addressing;
+use jwt::Jwt;
+use keys::ApiKeys;
+use plain_urls::{Peer, PlainUrls};
+use proxy::Proxy;
+use storage::Storage;
+
+/// A backend being put together; [`Ferrumbase::serve`] runs it.
+pub struct Ferrumbase {
+    context: Context,
+    jwt: Jwt,
+    addressing: Arc<Addressing>,
+    functions: Functions,
+}
+
+impl Ferrumbase {
+    /// Connects to nothing yet, so it needs no database to be up. Must run inside a Tokio runtime.
+    pub fn new(config: Config) -> Result<Self, sqlx::Error> {
+        let pool = db::pool(config.database_url.as_str(), config.max_connections)?;
+        let jwt = Jwt::new(&config.jwt_secret, &config.previous_jwt_secrets);
+        let keys = Arc::new(ApiKeys::new(&config, jwt.clone()));
+
+        let auth = match &config.auth {
+            Backend::Native => unavailable("Auth"),
+            Backend::Proxy(upstream) => proxied(upstream),
+        };
+        let rest = match &config.rest {
+            Backend::Native => unavailable("The REST API"),
+            Backend::Proxy(upstream) => proxied(upstream),
+        }
+        .layer(from_fn(gateway::guard_unfiltered));
+        let storage = Storage::new(&config, pool.clone(), jwt.clone()).router();
+
+        let services = Router::new()
+            .nest_service("/auth/v1", auth)
+            .nest_service("/rest/v1", rest)
+            .nest_service("/storage/v1", storage)
+            .layer(from_fn(gateway::guard_description))
+            .layer(from_fn_with_state(keys, gateway::authorize));
+        let upstreams = config.function_upstreams.into_iter();
+        Ok(Self {
+            context: Context {
+                public_url: config.public_url.clone(),
+                site_url: config.site_url,
+                publishable_key: config.publishable_keys[0].clone(),
+                secret_key: config.secret_keys[0].clone(),
+                services,
+                pool,
+            },
+            jwt,
+            addressing: Arc::new(Addressing {
+                trust_forwarded_for: config.trust_forwarded_for,
+                public_url: config.public_url,
+            }),
+            functions: Functions {
+                upstreams: upstreams.map(|(name, upstream)| (name, Proxy::new(upstream))).collect(),
+                ..Functions::default()
+            },
+        })
+    }
+
+    /// What handlers get; also for calling the services without serving them.
+    pub fn context(&self) -> &Context {
+        &self.context
+    }
+
+    /// Mounts an application's own handlers at `/functions/v1/<name>`.
+    pub fn function(
+        mut self,
+        name: &str,
+        access: Access,
+        build: impl FnOnce(Context) -> Router,
+    ) -> Self {
+        let handler = build(self.context.clone());
+        self.functions.native.insert(name.into(), (access, handler));
+        self
+    }
+
+    /// The whole backend as one router, to serve beside an application's own routes.
+    ///
+    /// [`Ferrumbase::serve`] also takes URLs that should have been percent-encoded, as `data->>key` should; a server
+    /// this router is mounted in may refuse those before they get here. Give it connection info for `SocketAddr`,
+    /// or every request seems to come from this machine.
+    pub fn router(self) -> Router {
+        let Context { services, pool, .. } = self.context;
+        services
+            .nest_service("/functions/v1", self.functions.router(self.jwt))
+            .route("/healthz", get(move || health(pool)))
+            .fallback(no_route)
+            .layer(from_fn_with_state(self.addressing, gateway::address))
+            .layer(gateway::cors())
+    }
+
+    /// Serves until the process is asked to stop, then finishes the requests under way.
+    pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
+        let service = self.router().into_make_service_with_connect_info::<Peer>();
+        axum::serve(PlainUrls(listener), service).with_graceful_shutdown(stopped()).await
+    }
+}
+
+fn proxied(upstream: &axum::http::Uri) -> Router {
+    let proxy = Proxy::new(upstream.clone());
+    Router::new().fallback(any(async move |request| proxy.forward(request).await))
+}
+
+fn unavailable(service: &'static str) -> Router {
+    Router::new().fallback(any(async move || {
+        let message = format!("{service} needs an upstream");
+        (StatusCode::NOT_IMPLEMENTED, Json(json!({ "message": message })))
+    }))
+}
+
+async fn health(pool: PgPool) -> Response {
+    match sqlx::query("select 1").execute(&pool).await {
+        Ok(_) => Json(json!({ "status": "ok" })).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "database unreachable");
+            let body = json!({ "status": "database unreachable" });
+            (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+        }
+    }
+}
+
+async fn no_route() -> Response {
+    let body = json!({ "message": "no Route matched with those values" });
+    (StatusCode::NOT_FOUND, Json(body)).into_response()
+}
+
+/// Ctrl-C, or what a service manager sends.
+async fn stopped() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).expect("the runtime handles signals");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "ferrumbase-compat",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Black-box tests: the same requests against Supabase and Ferrumbase.",
+  "packageManager": "pnpm@11.8.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "compat": "node compat/run.ts",
+    "lint": "prettier --check compat package.json",
+    "lint:fix": "prettier --write compat package.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "2.118.0",
+    "@types/node": "^24.10.0",
+    "@types/pg": "^8.15.0",
+    "pg": "^8.16.0",
+    "prettier": "^3.8.4",
+    "typescript": "^5.9.0"
+  }
+}

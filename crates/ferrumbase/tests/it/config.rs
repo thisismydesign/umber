@@ -1,0 +1,102 @@
+use std::collections::HashMap;
+
+use ferrumbase::{Backend, Config, ConfigError};
+
+const REQUIRED: [(&str, &str); 4] = [
+    ("DATABASE_URL", "postgres://authenticator:pw@db:5432/app"),
+    ("FERRUMBASE_JWT_SECRET", "a-secret-for-tests-that-is-long-enough"),
+    ("FERRUMBASE_PUBLISHABLE_KEYS", "sb_publishable_a"),
+    ("FERRUMBASE_SECRET_KEYS", "sb_secret_a, sb_secret_b"),
+];
+
+fn read(extra: &[(&str, &str)]) -> Result<Config, ConfigError> {
+    let vars: HashMap<_, _> = REQUIRED.iter().chain(extra).copied().collect();
+    Config::from_vars(|name| vars.get(name).map(|value| value.to_string()))
+}
+
+fn error(extra: &[(&str, &str)]) -> String {
+    read(extra).map(drop).unwrap_err().to_string()
+}
+
+#[test]
+fn needs_only_a_database_a_secret_and_keys() {
+    let config = read(&[]).ok().unwrap();
+    assert_eq!(config.secret_keys, ["sb_secret_a", "sb_secret_b"]);
+    assert_eq!(config.auth, Backend::Native);
+    assert_eq!(config.max_rows, Some(1000));
+    assert_eq!(
+        config.database_url_as("supabase_auth_admin"),
+        "postgres://supabase_auth_admin:pw@db:5432/app"
+    );
+    for (name, _) in REQUIRED {
+        assert_eq!(error(&[(name, " ")]), format!("{name} is required"));
+    }
+    let missing = Config::from_env().map(drop).unwrap_err();
+    assert_eq!(missing, ConfigError::Missing("DATABASE_URL"));
+}
+
+#[test]
+fn reads_every_variable() {
+    let config = read(&[
+        ("FERRUMBASE_PUBLIC_URL", "https://api.example/"),
+        ("FERRUMBASE_SITE_URL", "https://app.example/"),
+        ("FERRUMBASE_REDIRECT_URLS", "https://a.example/*, https://b.example"),
+        ("FERRUMBASE_PREVIOUS_JWT_SECRETS", "the-secret-before-this-one-was-as-long"),
+        ("FERRUMBASE_SCHEMAS", "api,public"),
+        ("FERRUMBASE_STORAGE_DIR", "/srv/files"),
+        ("FERRUMBASE_FUNCTIONS", "prices=http://127.0.0.1:9000/"),
+        ("FERRUMBASE_AUTH_URL", "http://127.0.0.1:9999"),
+        ("FERRUMBASE_REST_URL", "http://127.0.0.1:3000/"),
+        ("FERRUMBASE_MAX_ROWS", "0"),
+        ("FERRUMBASE_MAX_CONNECTIONS", "3"),
+        ("FERRUMBASE_JWT_EXPIRY", "60"),
+        ("FERRUMBASE_REFRESH_REUSE_INTERVAL", "5"),
+        ("FERRUMBASE_OTP_EXPIRY", "120"),
+        ("FERRUMBASE_MIN_PASSWORD_LENGTH", "12"),
+        ("FERRUMBASE_ENABLE_SIGNUP", "true"),
+        ("FERRUMBASE_AUTH_RATE_LIMIT", "7"),
+        ("FERRUMBASE_TRUST_FORWARDED_FOR", "true"),
+        ("FERRUMBASE_FILE_SIZE_LIMIT", "1024"),
+    ])
+    .ok()
+    .unwrap();
+    assert_eq!(config.public_url, "https://api.example");
+    assert_eq!(config.site_url, "https://app.example");
+    assert_eq!(config.redirect_urls.len(), 2);
+    assert_eq!(config.previous_jwt_secrets.len(), 1);
+    assert_eq!(config.schemas, ["api", "public"]);
+    assert_eq!(config.storage_dir.to_str(), Some("/srv/files"));
+    assert_eq!(config.function_upstreams["prices"], "http://127.0.0.1:9000");
+    assert_eq!(config.auth, Backend::Proxy("http://127.0.0.1:9999".parse().unwrap()));
+    assert!(matches!(config.rest, Backend::Proxy(_)));
+    assert_eq!(config.max_rows, None);
+    assert_eq!((config.max_connections, config.jwt_expiry), (3, 60));
+    assert_eq!((config.refresh_reuse_interval, config.otp_expiry), (5, 120));
+    assert_eq!((config.min_password_length, config.auth_rate_limit), (12, 7));
+    assert!(config.enable_signup && config.trust_forwarded_for);
+    assert_eq!(config.file_size_limit, 1024);
+}
+
+#[test]
+fn says_what_is_wrong_with_a_value() {
+    for (name, value, message) in [
+        ("DATABASE_URL", "nope", "relative URL"),
+        ("DATABASE_URL", "mysql://db/app", "want postgres://"),
+        ("DATABASE_URL", "postgres:///app", "want postgres://"),
+        ("FERRUMBASE_JWT_SECRET", "short", "at least 32 characters"),
+        ("FERRUMBASE_PREVIOUS_JWT_SECRETS", "short", "at least 32"),
+        ("FERRUMBASE_SECRET_KEYS", ",", "FERRUMBASE_SECRET_KEYS is required"),
+        ("FERRUMBASE_SECRET_KEYS", "sb_publishable_a", "cannot be both"),
+        ("FERRUMBASE_SCHEMAS", ",", "FERRUMBASE_SCHEMAS is required"),
+        ("FERRUMBASE_PUBLIC_URL", "api.example", "relative URL"),
+        ("FERRUMBASE_SITE_URL", "ftp://app.example", "want an http or https URL"),
+        ("FERRUMBASE_FUNCTIONS", "prices", "want name=url"),
+        ("FERRUMBASE_FUNCTIONS", "prices=ftp://x", "want http://host:port"),
+        ("FERRUMBASE_AUTH_URL", "https://auth", "want http://host:port"),
+        ("FERRUMBASE_MAX_ROWS", "many", "invalid digit"),
+        ("FERRUMBASE_ENABLE_SIGNUP", "yes", "`true` or `false`"),
+    ] {
+        let error = error(&[(name, value)]);
+        assert!(error.contains(message), "{name}={value}: {error}");
+    }
+}

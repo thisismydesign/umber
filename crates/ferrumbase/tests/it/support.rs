@@ -1,0 +1,205 @@
+//! A backend on a disposable database, called without a network.
+
+use std::path::PathBuf;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use ferrumbase::sqlx::{self, AssertSqlSafe, Connection, Executor, PgConnection};
+use ferrumbase::{Config, Context, Ferrumbase, bootstrap, migrate};
+use http_body_util::BodyExt;
+use jsonwebtoken::{EncodingKey, Header, encode};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+use url::Url;
+use uuid::Uuid;
+
+pub const JWT_SECRET: &str = "a-secret-for-tests-that-is-long-enough";
+pub const PUBLISHABLE_KEY: &str = "sb_publishable_test";
+pub const SECRET_KEY: &str = "sb_secret_test";
+
+pub fn admin_url() -> Url {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .expect("TEST_DATABASE_URL names a PostgreSQL superuser; see AGENTS.md");
+    url.parse().expect("TEST_DATABASE_URL is a URL")
+}
+
+/// Dropped with the value.
+pub struct Database {
+    name: String,
+    pub admin_url: String,
+    /// As the authenticator.
+    pub service_url: Url,
+}
+
+impl Database {
+    pub async fn empty() -> Self {
+        let name = format!("test_{}", Uuid::new_v4().simple());
+        let mut admin_url = admin_url();
+        run(admin_url.as_str(), &format!("create database {name}")).await;
+        admin_url.set_path(&name);
+        let mut service_url = admin_url.clone();
+        service_url.set_username("authenticator").unwrap();
+        service_url.set_password(Some("disposable")).unwrap();
+        Self { name, admin_url: admin_url.into(), service_url }
+    }
+
+    pub async fn ready() -> Self {
+        let database = Self::empty().await;
+        bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+        database
+    }
+
+    pub async fn run(&self, sql: &str) {
+        run(&self.admin_url, sql).await;
+    }
+
+    pub async fn scalar(&self, sql: &str) -> Value {
+        let mut connection = PgConnection::connect(&self.admin_url).await.unwrap();
+        let sql = AssertSqlSafe(format!("select to_jsonb(({sql}))"));
+        let value: Option<Value> =
+            sqlx::query_scalar(sql).fetch_one(&mut connection).await.unwrap();
+        value.unwrap_or_default()
+    }
+}
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        let sql = format!("drop database if exists {} with (force)", self.name);
+        // The test's own runtime may be stopping, so this brings another.
+        let done = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async { run(admin_url().as_str(), &sql).await });
+        });
+        done.join().unwrap();
+    }
+}
+
+async fn run(url: &str, sql: &str) {
+    let mut connection = PgConnection::connect(url).await.unwrap();
+    connection.execute(sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))).await.unwrap();
+}
+
+pub fn fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../compat/supabase/migrations")
+}
+
+pub struct App {
+    pub database: Database,
+    pub storage: TempDir,
+    pub context: Context,
+    router: Router,
+}
+
+pub struct Answer {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub bytes: Vec<u8>,
+}
+
+impl Answer {
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.bytes).unwrap_or_default()
+    }
+
+    pub fn header(&self, name: &str) -> &str {
+        self.headers.get(name).map_or("", |value| value.to_str().unwrap())
+    }
+}
+
+/// A request in the making; [`Call::send`] makes it.
+pub struct Call<'a> {
+    app: &'a App,
+    request: axum::http::request::Builder,
+    body: Body,
+}
+
+impl Call<'_> {
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.request = self.request.header(name, value);
+        self
+    }
+
+    pub fn key(self, key: &str) -> Self {
+        self.header("apikey", key)
+    }
+
+    pub fn token(self, token: &str) -> Self {
+        self.key(PUBLISHABLE_KEY).header("authorization", &format!("Bearer {token}"))
+    }
+
+    pub fn json(self, body: Value) -> Self {
+        let mut call = self.header(header::CONTENT_TYPE.as_str(), "application/json");
+        call.body = Body::from(body.to_string());
+        call
+    }
+
+    pub fn body(mut self, body: impl Into<Body>) -> Self {
+        self.body = body.into();
+        self
+    }
+
+    pub async fn send(self) -> Answer {
+        let request = self.request.body(self.body).unwrap();
+        answer(self.app.router.clone(), request).await
+    }
+}
+
+pub async fn answer(router: Router, request: Request<Body>) -> Answer {
+    let (parts, body) = router.oneshot(request).await.unwrap().into_parts();
+    Answer {
+        status: parts.status,
+        headers: parts.headers,
+        bytes: body.collect().await.unwrap().to_bytes().to_vec(),
+    }
+}
+
+impl App {
+    pub async fn start() -> Self {
+        Self::with(|_| {}, |app| app).await
+    }
+
+    /// With the fixture's schema, `configure`d and with the handlers `extend` mounts.
+    pub async fn with(
+        configure: impl FnOnce(&mut Config),
+        extend: impl FnOnce(Ferrumbase) -> Ferrumbase,
+    ) -> Self {
+        let database = Database::ready().await;
+        migrate(&database.admin_url, &fixture()).await.unwrap();
+        let storage = TempDir::new().unwrap();
+        let mut config = config(database.service_url.as_str());
+        config.storage_dir = storage.path().into();
+        configure(&mut config);
+        let app = extend(Ferrumbase::new(config).unwrap());
+        Self { context: app.context().clone(), router: app.router(), database, storage }
+    }
+
+    pub fn call(&self, method: &str, path: &str) -> Call<'_> {
+        Call {
+            app: self,
+            request: Request::builder().method(method).uri(path),
+            body: Body::empty(),
+        }
+    }
+
+    /// A user, and a session for them.
+    pub async fn user(&self) -> (String, String) {
+        let id = Uuid::new_v4().to_string();
+        self.database.run(&format!("insert into auth.users (id) values ('{id}')")).await;
+        let token = sign(json!({ "sub": id, "role": "authenticated" }));
+        (id, token)
+    }
+}
+
+pub fn config(database_url: &str) -> Config {
+    Config::new(database_url, JWT_SECRET, PUBLISHABLE_KEY, SECRET_KEY).unwrap()
+}
+
+pub fn sign(mut claims: Value) -> String {
+    if claims.get("exp").is_none() {
+        claims["exp"] = json!(chrono::Utc::now().timestamp() + 600);
+    }
+    let key = EncodingKey::from_secret(JWT_SECRET.as_bytes());
+    encode(&Header::default(), &claims, &key).unwrap()
+}

@@ -1,0 +1,88 @@
+-- What the black-box tests run against: owner-scoped tables, a parent and its children, functions and buckets.
+
+create extension if not exists "uuid-ossp" with schema extensions;
+create type public.mood as enum ('happy', 'sad');
+
+create function public.touch_updated_at() returns trigger
+language plpgsql
+as $$ begin new.updated_at = now(); return new; end $$;
+
+create table public.lists (
+  id uuid primary key default uuid_generate_v4(),
+  owner uuid not null references auth.users (id) on delete cascade default auth.uid(),
+  title text not null check (length(title) between 1 and 200),
+  tags text[] not null default '{}',
+  pinned boolean not null default false,
+  mood public.mood,
+  share_token text unique,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+comment on table public.lists is 'Lists people keep.';
+comment on column public.lists.title is 'Shown on the tile';
+alter table public.lists enable row level security;
+create policy "owner manages lists" on public.lists
+  for all to authenticated using (owner = auth.uid()) with check (owner = auth.uid());
+create trigger lists_touch before update on public.lists
+  for each row execute function public.touch_updated_at();
+
+create table public.items (
+  id bigint generated always as identity primary key,
+  owner uuid not null references auth.users (id) on delete cascade default auth.uid(),
+  list_id uuid not null references public.lists (id) on delete cascade,
+  external_id text,
+  data jsonb not null default '{}' check (jsonb_typeof(data) = 'object'),
+  amount numeric,
+  due date,
+  unique (owner, external_id)
+);
+alter table public.items enable row level security;
+create policy "owner manages items" on public.items
+  for all to authenticated using (owner = auth.uid()) with check (owner = auth.uid());
+
+-- Reached with a secret key only.
+create table public.ledger (
+  id bigint generated always as identity primary key,
+  caller text not null,
+  at timestamptz not null default now()
+);
+alter table public.ledger enable row level security;
+
+grant select, delete on public.lists to authenticated;
+grant insert (title, tags, pinned, mood), update (title, tags, pinned, mood) on public.lists to authenticated;
+grant select, insert, update, delete on public.items to authenticated;
+grant all on all tables in schema public to service_role;
+grant all on all sequences in schema public to service_role;
+
+create function public.share_list(list_id uuid) returns setof public.lists
+language sql security definer set search_path = '' rows 1
+as $$
+  update public.lists l set share_token = coalesce(l.share_token, replace(gen_random_uuid()::text, '-', ''))
+  where l.id = list_id and l.owner = auth.uid() returning l.*;
+$$;
+create function public.shared_list(token text) returns table (id uuid, title text, tags text[])
+language sql stable security definer set search_path = ''
+as $$ select l.id, l.title, l.tags from public.lists l where l.share_token = shared_list.token $$;
+create function public.whoami() returns jsonb
+language sql stable
+as $$ select jsonb_build_object('user', current_user, 'uid', auth.uid(), 'role', auth.role(), 'email', auth.email()) $$;
+create function public.add(a integer, b integer default 1) returns integer
+language sql immutable as $$ select a + b $$;
+create function public.refuse(reason text) returns void
+language plpgsql
+as $$ begin raise exception using message = reason, errcode = 'check_violation', hint = 'Try again'; end $$;
+create function public.put_items(list uuid, entries jsonb) returns void
+language sql
+as $$ insert into public.items (list_id, data) select list, e from jsonb_array_elements(entries) e $$;
+
+revoke all on all functions in schema public from public, anon, authenticated;
+grant execute on function public.shared_list(text), public.whoami(), public.add(integer, integer), public.refuse(text)
+  to anon, authenticated, service_role;
+grant execute on function public.share_list(uuid), public.put_items(uuid, jsonb) to authenticated, service_role;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('images', 'images', false, 1000, '{image/png,image/jpeg}'), ('open', 'open', true, null, null);
+create policy "owner manages own images" on storage.objects
+  for all to authenticated
+  using (bucket_id = 'images' and (storage.foldername(name))[1] = auth.uid()::text)
+  with check (bucket_id = 'images' and (storage.foldername(name))[1] = auth.uid()::text);

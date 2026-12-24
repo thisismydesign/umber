@@ -1,0 +1,51 @@
+# Ferrumbase
+
+A Supabase-compatible backend: a Rust library, and a thin server around it, over PostgreSQL.
+
+## Docs
+
+- `README.md` — for humans.
+- `docs/` — documentation.
+- `AGENTS.md` — how to work here.
+
+## Layout
+
+```
+crates/ferrumbase/          the library: gateway, storage, functions, database bootstrap
+crates/ferrumbase/sql/      what a plain database needs; auth.sql is generated, see scripts/auth-schema.sh
+crates/ferrumbase/tests/it/ integration tests, each on a disposable database
+crates/ferrumbase-server/   the `ferrumbase` binary
+examples/                   applications on the library; anything about one application belongs here
+compat/                     black-box tests in TypeScript with the real client, run against Supabase and every backend
+scripts/                    coverage gate, reference service binaries, generators
+```
+
+## Commands
+
+Rust comes from `rust-toolchain.toml` through rustup; `mise install` brings the rest. Tests need a PostgreSQL superuser:
+
+```bash
+docker run -d --name ferrumbase-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5433:5432 postgres:17
+export TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/postgres
+cargo test --workspace                         # unit and integration
+scripts/coverage.sh                            # the same, and fails on a line that never ran; --html to look
+cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
+pnpm install && pnpm run lint && pnpm run typecheck
+cargo build --release && scripts/fetch-services.sh
+pnpm run compat gotrue_postgrest               # this server, with GoTrue and PostgREST behind it
+pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
+COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, with the servers' logs
+```
+
+## Rules
+
+- MUST NOT read `.env`; document new variables in `.env.example` and `docs/deploy.md`.
+- Tests MUST use disposable databases, made-up users and local secrets.
+- Every line of the product MUST be covered; a line that cannot be reached SHOULD NOT exist.
+- A difference from Supabase MUST be either fixed or listed in `docs/compatibility.md`. New behaviour MUST first pass in `compat/` against Supabase itself.
+- What is not supported MUST fail and say so.
+- Row security in PostgreSQL decides who sees what; Rust code MUST NOT second-guess it.
+- SQL MUST bind values. An identifier that comes from a request MUST be checked against the schema or a fixed list.
+- Names, tables and policies of one application MUST stay out of `crates/`.
+- Code MUST explain itself; comments SHOULD NOT be needed. Comments and docs MAY record a reason the code cannot show and MUST NOT explain how it works.
+- All prose — comments, docs, messages — MUST stay terse; prescriptions use RFC 2119.

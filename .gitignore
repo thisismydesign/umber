@@ -1,0 +1,22 @@
+# Secrets — NEVER commit. Use .env.example as the template.
+.env
+.env.local
+.env.*.local
+
+# Rust
+target/
+*.profraw
+
+# Node / JS tooling
+node_modules/
+
+# Reference service binaries
+.bin/
+
+# OS / editor junk
+.DS_Store
+.vscode/
+*.swp
+
+# Claude
+CLAUDE.local.md

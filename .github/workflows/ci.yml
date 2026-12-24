@@ -1,0 +1,80 @@
+name: CI
+
+on: push
+
+env:
+  CARGO_TERM_COLOR: always
+  TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run lint
+      - run: pnpm run typecheck
+
+  # Unit and integration tests; every line must run.
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres: &postgres
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - run: scripts/coverage.sh
+
+  # The same black-box requests against Supabase itself and each combination of backends.
+  compat:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [supabase, gotrue_postgrest]
+    services:
+      postgres: *postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.backend != 'supabase'
+      - run: cargo build --release
+        if: matrix.backend != 'supabase'
+      - run: scripts/fetch-services.sh
+      - uses: supabase/setup-cli@v3
+        if: matrix.backend == 'supabase'
+        with:
+          version: 2.122.0
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # GHCR throttles pulls now and then; images pulled before that stay, so a retry finishes the rest.
+      - run: |
+          for attempt in 1 2 3; do
+            supabase start --workdir compat -x studio,imgproxy,postgres-meta,logflare,vector,supavisor,mailpit && exit 0
+            sleep $((attempt * 30))
+          done
+          exit 1
+        if: matrix.backend == 'supabase'
+        env:
+          SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
+      - run: pnpm run compat ${{ matrix.backend }}

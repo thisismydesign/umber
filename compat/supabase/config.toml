@@ -1,0 +1,49 @@
+# The reference: `supabase start --workdir compat`, on ports of its own so it can run beside another project's stack.
+project_id = "ferrumbase-reference"
+
+[api]
+port = 56421
+schemas = ["public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+# As Ferrumbase does: a role reaches only what a migration grants it.
+auto_expose_new_tables = false
+
+[db]
+port = 56422
+shadow_port = 56420
+major_version = 17
+
+[db.seed]
+enabled = false
+
+[realtime]
+enabled = false
+
+[studio]
+enabled = false
+
+[local_smtp]
+enabled = false
+
+[analytics]
+enabled = false
+
+[edge_runtime]
+enabled = false
+
+[storage]
+file_size_limit = "50MiB"
+
+[auth]
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:4000/**"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 1
+enable_signup = false
+minimum_password_length = 8
+
+[auth.email]
+enable_signup = true
+enable_confirmations = false

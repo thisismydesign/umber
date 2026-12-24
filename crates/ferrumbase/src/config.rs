@@ -1,0 +1,265 @@
+//! What a deployment can set, and how it reads from the environment.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use axum::http::Uri;
+use url::Url;
+
+/// Who answers a service's requests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    /// This process.
+    #[default]
+    Native,
+    /// The reference service (GoTrue or PostgREST) at a private address.
+    Proxy(Uri),
+}
+
+/// Holds secrets, so it has no `Debug`.
+#[derive(Clone)]
+pub struct Config {
+    /// Logs in as `authenticator`; other service roles share its password.
+    pub database_url: Url,
+    /// Where clients reach this server, without a trailing slash.
+    pub public_url: String,
+    /// The web app: where auth links return to.
+    pub site_url: String,
+    /// Other addresses auth links may return to; a trailing `*` matches any suffix.
+    pub redirect_urls: Vec<String>,
+    /// Signs sessions and storage links.
+    pub jwt_secret: String,
+    /// Still accepted, never signed with; for rotating `jwt_secret`.
+    pub previous_jwt_secrets: Vec<String>,
+    pub publishable_keys: Vec<String>,
+    pub secret_keys: Vec<String>,
+    /// Schemas the REST API exposes; the first is the default.
+    pub schemas: Vec<String>,
+    pub max_rows: Option<u32>,
+    /// Database connections per service role.
+    pub max_connections: u32,
+    pub auth: Backend,
+    pub rest: Backend,
+    /// Seconds an access token lasts.
+    pub jwt_expiry: u32,
+    /// Seconds a rotated refresh token still answers, for clients that lost the response.
+    pub refresh_reuse_interval: u32,
+    /// Seconds a one-time token lasts.
+    pub otp_expiry: u32,
+    pub min_password_length: usize,
+    /// Public sign-up confirms addresses without an email, so it is off unless asked for.
+    pub enable_signup: bool,
+    /// Sign-in and verification attempts per client address in five minutes; 0 is no limit.
+    pub auth_rate_limit: u32,
+    /// Take the client's address from `X-Forwarded-For`; only behind a proxy that sets it.
+    pub trust_forwarded_for: bool,
+    pub storage_dir: PathBuf,
+    /// Bytes; a bucket's own limit applies when it is lower.
+    pub file_size_limit: u64,
+    /// Functions served by another process, by name.
+    pub function_upstreams: BTreeMap<String, Uri>,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ConfigError {
+    #[error("{0} is required")]
+    Missing(&'static str),
+    #[error("{0}: {1}")]
+    Invalid(&'static str, String),
+}
+
+const MIN_SECRET_LENGTH: usize = 32;
+
+impl Config {
+    /// Defaults for everything a deployment may leave out.
+    pub fn new(
+        database_url: &str,
+        jwt_secret: &str,
+        publishable_key: &str,
+        secret_key: &str,
+    ) -> Result<Self, ConfigError> {
+        let config = Self {
+            database_url: parse_database_url("DATABASE_URL", database_url)?,
+            public_url: "http://127.0.0.1:8000".into(),
+            site_url: "http://localhost:3000".into(),
+            redirect_urls: vec![],
+            jwt_secret: jwt_secret.into(),
+            previous_jwt_secrets: vec![],
+            publishable_keys: list(publishable_key),
+            secret_keys: list(secret_key),
+            schemas: vec!["public".into()],
+            max_rows: Some(1000),
+            max_connections: 10,
+            auth: Backend::Native,
+            rest: Backend::Native,
+            jwt_expiry: 3600,
+            refresh_reuse_interval: 10,
+            otp_expiry: 3600,
+            min_password_length: 8,
+            enable_signup: false,
+            auth_rate_limit: 100,
+            trust_forwarded_for: false,
+            storage_dir: "storage".into(),
+            file_size_limit: 50 * 1024 * 1024,
+            function_upstreams: BTreeMap::new(),
+        };
+        config.check()?;
+        Ok(config)
+    }
+
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_vars(|name| std::env::var(name).ok())
+    }
+
+    /// As [`Config::from_env`], over any lookup.
+    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let var = |name: &'static str| var(name).filter(|value| !value.trim().is_empty());
+        let required = |name| var(name).ok_or(ConfigError::Missing(name));
+
+        let mut config = Self::new(
+            &required("DATABASE_URL")?,
+            &required("FERRUMBASE_JWT_SECRET")?,
+            &required("FERRUMBASE_PUBLISHABLE_KEYS")?,
+            &required("FERRUMBASE_SECRET_KEYS")?,
+        )?;
+        let trimmed = |url: String| url.trim_end_matches('/').to_owned();
+        if let Some(url) = var("FERRUMBASE_PUBLIC_URL") {
+            config.public_url = trimmed(url);
+        }
+        if let Some(url) = var("FERRUMBASE_SITE_URL") {
+            config.site_url = trimmed(url);
+        }
+        if let Some(value) = var("FERRUMBASE_REDIRECT_URLS") {
+            config.redirect_urls = list(&value);
+        }
+        if let Some(value) = var("FERRUMBASE_PREVIOUS_JWT_SECRETS") {
+            config.previous_jwt_secrets = list(&value);
+        }
+        if let Some(value) = var("FERRUMBASE_SCHEMAS") {
+            config.schemas = list(&value);
+        }
+        if let Some(value) = var("FERRUMBASE_STORAGE_DIR") {
+            config.storage_dir = value.into();
+        }
+        if let Some(value) = var("FERRUMBASE_FUNCTIONS") {
+            for entry in list(&value) {
+                let (name, url) = entry.split_once('=').ok_or_else(|| {
+                    ConfigError::Invalid("FERRUMBASE_FUNCTIONS", format!("{entry}: want name=url"))
+                })?;
+                config
+                    .function_upstreams
+                    .insert(name.into(), parse_upstream("FERRUMBASE_FUNCTIONS", url)?);
+            }
+        }
+        for (name, backend) in
+            [("FERRUMBASE_AUTH_URL", &mut config.auth), ("FERRUMBASE_REST_URL", &mut config.rest)]
+        {
+            if let Some(url) = var(name) {
+                *backend = Backend::Proxy(parse_upstream(name, &url)?);
+            }
+        }
+
+        macro_rules! parsed {
+            ($($name:literal => $field:ident),* $(,)?) => {
+                $(if let Some(value) = var($name) {
+                    config.$field = parse($name, &value)?;
+                })*
+            };
+        }
+        parsed! {
+            "FERRUMBASE_MAX_CONNECTIONS" => max_connections,
+            "FERRUMBASE_JWT_EXPIRY" => jwt_expiry,
+            "FERRUMBASE_REFRESH_REUSE_INTERVAL" => refresh_reuse_interval,
+            "FERRUMBASE_OTP_EXPIRY" => otp_expiry,
+            "FERRUMBASE_MIN_PASSWORD_LENGTH" => min_password_length,
+            "FERRUMBASE_ENABLE_SIGNUP" => enable_signup,
+            "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
+            "FERRUMBASE_TRUST_FORWARDED_FOR" => trust_forwarded_for,
+            "FERRUMBASE_FILE_SIZE_LIMIT" => file_size_limit,
+        }
+        if let Some(value) = var("FERRUMBASE_MAX_ROWS") {
+            let rows = parse("FERRUMBASE_MAX_ROWS", &value)?;
+            config.max_rows = (rows > 0).then_some(rows);
+        }
+        config.check()?;
+        Ok(config)
+    }
+
+    /// The same database as another service role.
+    pub fn database_url_as(&self, role: &str) -> String {
+        with_user(&self.database_url, role)
+    }
+
+    fn check(&self) -> Result<(), ConfigError> {
+        let secrets = std::iter::once(&self.jwt_secret).chain(&self.previous_jwt_secrets);
+        for secret in secrets {
+            if secret.len() < MIN_SECRET_LENGTH {
+                return Err(ConfigError::Invalid(
+                    "FERRUMBASE_JWT_SECRET",
+                    format!("needs at least {MIN_SECRET_LENGTH} characters"),
+                ));
+            }
+        }
+        for (name, url) in
+            [("FERRUMBASE_PUBLIC_URL", &self.public_url), ("FERRUMBASE_SITE_URL", &self.site_url)]
+        {
+            let url = Url::parse(url).map_err(|e| ConfigError::Invalid(name, e.to_string()))?;
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err(ConfigError::Invalid(name, "want an http or https URL".into()));
+            }
+        }
+        for (name, empty) in [
+            ("FERRUMBASE_PUBLISHABLE_KEYS", self.publishable_keys.is_empty()),
+            ("FERRUMBASE_SECRET_KEYS", self.secret_keys.is_empty()),
+            ("FERRUMBASE_SCHEMAS", self.schemas.is_empty()),
+        ] {
+            if empty {
+                return Err(ConfigError::Missing(name));
+            }
+        }
+        if self.publishable_keys.iter().any(|key| self.secret_keys.contains(key)) {
+            return Err(ConfigError::Invalid(
+                "FERRUMBASE_SECRET_KEYS",
+                "a key cannot be both publishable and secret".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn with_user(url: &Url, role: &str) -> String {
+    let mut url = url.clone();
+    url.set_username(role).expect("a database URL has a host, which is checked when it is parsed");
+    url.into()
+}
+
+pub(crate) fn parse_database_url(name: &'static str, value: &str) -> Result<Url, ConfigError> {
+    let url = Url::parse(value).map_err(|e| ConfigError::Invalid(name, e.to_string()))?;
+    if !matches!(url.scheme(), "postgres" | "postgresql") || !url.has_host() {
+        return Err(ConfigError::Invalid(
+            name,
+            "want postgres://user:password@host:port/database".into(),
+        ));
+    }
+    Ok(url)
+}
+
+fn parse_upstream(name: &'static str, value: &str) -> Result<Uri, ConfigError> {
+    value
+        .trim_end_matches('/')
+        .parse::<Uri>()
+        .ok()
+        .filter(|uri| uri.scheme_str() == Some("http") && uri.authority().is_some())
+        .ok_or_else(|| ConfigError::Invalid(name, format!("{value}: want http://host:port")))
+}
+
+fn parse<T: std::str::FromStr>(name: &'static str, value: &str) -> Result<T, ConfigError>
+where
+    T::Err: std::fmt::Display,
+{
+    value.trim().parse().map_err(|e: T::Err| ConfigError::Invalid(name, e.to_string()))
+}
+
+fn list(value: &str) -> Vec<String> {
+    value.split(',').map(str::trim).filter(|item| !item.is_empty()).map(str::to_owned).collect()
+}

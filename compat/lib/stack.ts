@@ -1,0 +1,235 @@
+// Starts one of the backends the suite compares, on a disposable database, and stops it again.
+
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import pg from "pg";
+
+const run = promisify(execFile);
+const ROOT = resolve(import.meta.dirname, "../..");
+
+/** What answers `/auth/v1` and `/rest/v1`; `supabase` is the reference itself. */
+export const BACKENDS = {
+  supabase: undefined,
+  gotrue_postgrest: { auth: "gotrue", rest: "postgrest" },
+  postgrest: { auth: "native", rest: "postgrest" },
+  native: { auth: "native", rest: "native" },
+} as const;
+export type Backend = keyof typeof BACKENDS;
+
+export type Stack = {
+  url: string;
+  publishableKey: string;
+  secretKey: string;
+  /** A superuser on the backend's own database. */
+  databaseUrl: string;
+  /** By name, for measuring. */
+  processes: Record<string, number>;
+  stop: () => Promise<void>;
+};
+
+export type Options = {
+  migrations?: string;
+  /** Defaults to the release build of the server. */
+  binary?: string;
+  env?: Record<string, string>;
+  /** Serve here rather than on a free port. */
+  port?: number;
+};
+
+const JWT_SECRET = "super-secret-jwt-token-with-at-least-32-characters-long";
+const PUBLISHABLE_KEY = "sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH";
+const SECRET_KEY = "sb_secret_N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz";
+const SERVICE_PASSWORD = "disposable";
+
+export async function start(backend: Backend, options: Options = {}): Promise<Stack> {
+  const services = BACKENDS[backend];
+  return services ? startFerrumbase(services, options) : startReference();
+}
+
+async function startReference(): Promise<Stack> {
+  const cli = (...args: string[]) =>
+    run("supabase", [...args, "--workdir", "compat"], { cwd: ROOT, maxBuffer: 1 << 26 });
+  await cli("start", "-x", "studio,imgproxy,postgres-meta,logflare,vector,supavisor,mailpit");
+  const { stdout } = await cli("status", "-o", "json");
+  const status = JSON.parse(stdout) as Record<string, string>;
+  return {
+    url: status.API_URL,
+    publishableKey: status.PUBLISHABLE_KEY,
+    secretKey: status.SECRET_KEY,
+    databaseUrl: status.DB_URL,
+    processes: {},
+    stop: async () => void (await cli("stop", "--no-backup")),
+  };
+}
+
+export async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as { port: number };
+  await new Promise((done) => server.close(done));
+  return port;
+}
+
+async function answers(url: string, child: ChildProcess) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (child.exitCode !== null) throw new Error(`${child.spawnfile} exited: ${child.exitCode}`);
+    const response = await fetch(url).catch(() => undefined);
+    if (response?.ok) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  throw new Error(`${child.spawnfile} never answered at ${url}`);
+}
+
+async function startFerrumbase(
+  services: { auth: string; rest: string },
+  options: Options,
+): Promise<Stack> {
+  const adminUrl = process.env.TEST_DATABASE_URL;
+  if (!adminUrl) throw new Error("Set TEST_DATABASE_URL to a PostgreSQL superuser's URL");
+  const binary = options.binary ?? join(ROOT, "target/release/ferrumbase");
+  const database = `compat_${randomUUID().replaceAll("-", "")}`;
+  const as = (user: string, password: string) => {
+    const url = new URL(adminUrl);
+    [url.username, url.password, url.pathname] = [user, password, `/${database}`];
+    return url.href;
+  };
+  const { username, password } = new URL(adminUrl);
+  const databaseUrl = as(username, password);
+  const storage = await mkdtemp(join(tmpdir(), "ferrumbase-storage-"));
+  const children: ChildProcess[] = [];
+
+  const admin = async (sql: string) => {
+    const client = new pg.Client(adminUrl);
+    await client.connect();
+    await client.query(sql).finally(() => client.end());
+  };
+  const stop = async () => {
+    for (const child of children.toReversed()) {
+      if (child.exitCode !== null) continue;
+      const gone = new Promise((done) => child.once("exit", done));
+      child.kill("SIGTERM");
+      await gone;
+    }
+    await admin(`drop database if exists ${database} with (force)`);
+    await rm(storage, { recursive: true, force: true });
+  };
+  const launch = async (command: string, args: string[], env: object, health: string) => {
+    const quiet = process.env.COMPAT_LOGS ? "inherit" : "ignore";
+    const child = spawn(command, args, {
+      env: { PATH: process.env.PATH, ...env },
+      stdio: ["ignore", quiet, quiet],
+    });
+    children.push(child);
+    await answers(health, child);
+    return child.pid!;
+  };
+
+  try {
+    await admin(`create database ${database}`);
+    const env = {
+      ...process.env,
+      ADMIN_DATABASE_URL: databaseUrl,
+      DATABASE_URL: as("authenticator", SERVICE_PASSWORD),
+    };
+    const migrations = options.migrations ?? join(ROOT, "compat/supabase/migrations");
+    await run(binary, ["migrate", migrations], { env });
+
+    const processes: Record<string, number> = {};
+    const port = options.port ?? (await freePort());
+    const url = `http://127.0.0.1:${port}`;
+    const upstream: Record<string, string> = {};
+    if (services.auth === "gotrue") {
+      const at = await freePort();
+      processes.gotrue = await launch(
+        join(ROOT, ".bin/gotrue/auth"),
+        ["serve"],
+        gotrueEnv(at, url, as("supabase_auth_admin", SERVICE_PASSWORD)),
+        `http://127.0.0.1:${at}/health`,
+      );
+      upstream.FERRUMBASE_AUTH_URL = `http://127.0.0.1:${at}`;
+    }
+    if (services.rest === "postgrest") {
+      const [at, adminAt] = [await freePort(), await freePort()];
+      processes.postgrest = await launch(
+        join(ROOT, ".bin/postgrest"),
+        [],
+        {
+          PGRST_DB_URI: env.DATABASE_URL,
+          PGRST_DB_SCHEMAS: "public",
+          PGRST_DB_EXTRA_SEARCH_PATH: "public,extensions",
+          PGRST_DB_MAX_ROWS: "1000",
+          PGRST_DB_ANON_ROLE: "anon",
+          PGRST_JWT_SECRET: JWT_SECRET,
+          PGRST_SERVER_HOST: "127.0.0.1",
+          PGRST_SERVER_PORT: String(at),
+          PGRST_ADMIN_SERVER_PORT: String(adminAt),
+        },
+        `http://127.0.0.1:${adminAt}/ready`,
+      );
+      upstream.FERRUMBASE_REST_URL = `http://127.0.0.1:${at}`;
+    }
+    processes.ferrumbase = await launch(
+      binary,
+      ["serve"],
+      {
+        DATABASE_URL: env.DATABASE_URL,
+        FERRUMBASE_LISTEN: `127.0.0.1:${port}`,
+        FERRUMBASE_PUBLIC_URL: url,
+        FERRUMBASE_SITE_URL: "http://localhost:3000",
+        FERRUMBASE_REDIRECT_URLS: "http://localhost:4000/*",
+        FERRUMBASE_JWT_SECRET: JWT_SECRET,
+        FERRUMBASE_PUBLISHABLE_KEYS: PUBLISHABLE_KEY,
+        FERRUMBASE_SECRET_KEYS: SECRET_KEY,
+        FERRUMBASE_STORAGE_DIR: storage,
+        FERRUMBASE_REFRESH_REUSE_INTERVAL: "1",
+        FERRUMBASE_AUTH_RATE_LIMIT: "0",
+        ...upstream,
+        ...options.env,
+      },
+      `${url}/healthz`,
+    );
+    return {
+      url,
+      publishableKey: PUBLISHABLE_KEY,
+      secretKey: SECRET_KEY,
+      databaseUrl,
+      processes,
+      stop,
+    };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+const gotrueEnv = (port: number, publicUrl: string, databaseUrl: string) => ({
+  GOTRUE_DB_DRIVER: "postgres",
+  DATABASE_URL: databaseUrl,
+  GOTRUE_DB_MIGRATIONS_PATH: join(ROOT, ".bin/gotrue/migrations"),
+  GOTRUE_API_HOST: "127.0.0.1",
+  PORT: String(port),
+  API_EXTERNAL_URL: `${publicUrl}/auth/v1`,
+  GOTRUE_SITE_URL: "http://localhost:3000",
+  GOTRUE_URI_ALLOW_LIST: "http://localhost:4000/**",
+  GOTRUE_DISABLE_SIGNUP: "true",
+  GOTRUE_EXTERNAL_EMAIL_ENABLED: "true",
+  GOTRUE_MAILER_AUTOCONFIRM: "true",
+  GOTRUE_MAILER_URLPATHS_CONFIRMATION: `${publicUrl}/auth/v1/verify`,
+  GOTRUE_MAILER_URLPATHS_INVITE: `${publicUrl}/auth/v1/verify`,
+  GOTRUE_MAILER_URLPATHS_RECOVERY: `${publicUrl}/auth/v1/verify`,
+  GOTRUE_PASSWORD_MIN_LENGTH: "8",
+  GOTRUE_JWT_SECRET: JWT_SECRET,
+  GOTRUE_JWT_ISSUER: `${publicUrl}/auth/v1`,
+  GOTRUE_JWT_AUD: "authenticated",
+  GOTRUE_JWT_DEFAULT_GROUP_NAME: "authenticated",
+  GOTRUE_JWT_ADMIN_ROLES: "service_role",
+  GOTRUE_JWT_EXP: "3600",
+  GOTRUE_SECURITY_REFRESH_TOKEN_ROTATION_ENABLED: "true",
+  GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL: "1",
+  GOTRUE_LOG_LEVEL: "warn",
+});

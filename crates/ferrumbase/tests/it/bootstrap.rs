@@ -1,0 +1,94 @@
+use std::fs;
+
+use ferrumbase::sqlx::{Connection, PgConnection};
+use ferrumbase::{bootstrap, migrate};
+use serde_json::json;
+use tempfile::TempDir;
+
+use crate::support::Database;
+
+#[tokio::test]
+async fn prepares_a_database_as_often_as_asked() {
+    let database = Database::ready().await;
+    database.run("insert into auth.users (id) values (gen_random_uuid())").await;
+    bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    assert_eq!(database.scalar("select count(*) from auth.users").await, json!(1));
+    assert_eq!(database.scalar("storage.foldername('a/b/c.tar.gz')").await, json!(["a", "b"]));
+    assert_eq!(
+        database
+            .scalar("array[storage.filename('a/b.tar.gz'), storage.extension('a/b.tar.gz')]")
+            .await,
+        json!(["b.tar.gz", "gz"])
+    );
+}
+
+#[tokio::test]
+async fn gives_roles_no_more_than_they_need() {
+    let database = Database::ready().await;
+    database.run("create table public.open (id int)").await;
+    let mut authenticator = PgConnection::connect(database.service_url.as_str()).await.unwrap();
+    for refused in [
+        "select * from auth.users",
+        "select * from public.open",
+        "set role supabase_auth_admin",
+        "set role postgres",
+    ] {
+        let answer = ferrumbase::sqlx::raw_sql(refused).execute(&mut authenticator).await;
+        assert!(answer.is_err(), "{refused}");
+    }
+    for role in ["anon", "authenticated", "service_role"] {
+        let sql = format!("has_table_privilege('{role}', 'public.open', 'select')");
+        assert_eq!(database.scalar(&sql).await, json!(false), "{role}");
+    }
+}
+
+#[tokio::test]
+async fn leaves_passwords_alone_when_the_url_has_none() {
+    let database = Database::ready().await;
+    let mut without = database.service_url.clone();
+    without.set_password(None).unwrap();
+    bootstrap(&database.admin_url, &without).await.unwrap();
+    assert!(PgConnection::connect(database.service_url.as_str()).await.is_ok());
+}
+
+#[tokio::test]
+async fn applies_each_migration_once_and_all_or_nothing() {
+    let database = Database::ready().await;
+    let directory = TempDir::new().unwrap();
+    let write = |name: &str, sql: &str| fs::write(directory.path().join(name), sql).unwrap();
+    write(
+        "2_second.sql",
+        "insert into notes values (2); create policy p on notes using (auth.uid() is null);",
+    );
+    write("1_first.sql", "create table notes (id int); insert into notes values (1);");
+    write("README.md", "not a migration");
+    write("x_name.sql", "not a migration");
+
+    let applied = migrate(&database.admin_url, directory.path()).await;
+    assert_eq!(applied.unwrap(), ["1_first", "2_second"]);
+    let again = migrate(&database.admin_url, directory.path()).await;
+    assert!(again.unwrap().is_empty());
+
+    write("3_broken.sql", "insert into notes values (3); select nope;");
+    let broken = migrate(&database.admin_url, directory.path()).await;
+    let message = broken.unwrap_err().to_string();
+    assert!(message.starts_with("migration 3_broken: "), "{message}");
+    assert_eq!(database.scalar("select count(*) from notes").await, json!(2));
+}
+
+#[tokio::test]
+async fn says_which_file_it_cannot_read() {
+    let database = Database::ready().await;
+    let directory = TempDir::new().unwrap();
+    let missing = directory.path().join("missing");
+    let error = migrate(&database.admin_url, &missing).await.unwrap_err();
+    assert!(error.to_string().contains("missing: "));
+
+    fs::create_dir(directory.path().join("1_folder.sql")).unwrap();
+    let error = migrate(&database.admin_url, directory.path()).await.unwrap_err();
+    assert!(error.to_string().contains("1_folder.sql: "));
+
+    let nowhere = "postgres://nobody@127.0.0.1:1/none";
+    let error = bootstrap(nowhere, &database.service_url).await.unwrap_err();
+    assert!(error.to_string().starts_with("database: "));
+}

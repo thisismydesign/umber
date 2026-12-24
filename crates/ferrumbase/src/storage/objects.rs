@@ -556,7 +556,8 @@ impl Storage {
             *bare.method_mut() = request.method().clone();
             // An `If-Modified-Since` is answered by the etag above or not at all: a file's time is not the object's.
             // A part of what the client has the rest of; if that has been replaced, it needs the whole again.
-            let still_same = header(request.headers(), "if-range").is_none_or(|seen| seen == etag);
+            let condition = request.headers().get(header::IF_RANGE);
+            let still_same = condition.is_none_or(|seen| seen.as_bytes() == etag.as_bytes());
             let range = request.headers().get(header::RANGE).filter(|_| still_same);
             if let Some(range) = range {
                 bare.headers_mut().insert(header::RANGE, range.clone());
@@ -767,12 +768,12 @@ async fn insert(
 async fn short_text(
     mut field: axum::extract::multipart::Field<'_>,
 ) -> Result<String, StorageError> {
-    const MAX: usize = 64 * 1024;
+    const MAX: usize = 1024 * 1024;
     let mut text = vec![];
     while let Some(chunk) = field.chunk().await.map_err(|e| StorageError::invalid(e.to_string()))? {
         text.extend_from_slice(&chunk);
         if text.len() > MAX {
-            return Err(StorageError::too_large());
+            return Err(StorageError::invalid("A field of the form is too long"));
         }
     }
     Ok(String::from_utf8_lossy(&text).into_owned())

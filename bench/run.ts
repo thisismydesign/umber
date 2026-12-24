@@ -79,7 +79,7 @@ async function supabase(full: boolean): Promise<Target> {
   const config = join(workdir, "supabase/config.toml");
   let text = readFileSync(config, "utf8").replace("ferrumbase-reference", "ferrumbase-bench");
   if (full) {
-    const ports = { studio: 56423, local_smtp: 56424, analytics: 56427 };
+    const ports = { studio: 26423, local_smtp: 26424, analytics: 26427 };
     text = text.replace(/\[(studio|local_smtp|analytics)\]\nenabled = false/g, (_, name) => {
       return `[${name}]\nenabled = true\nport = ${ports[name as keyof typeof ports]}`;
     });
@@ -120,9 +120,9 @@ async function supabase(full: boolean): Promise<Target> {
 
 async function ferrumbase(backend: Backend): Promise<Target> {
   const container = "ferrumbase-bench-postgres";
-  sh("docker", "run", "-d", "--name", container, "-p", "127.0.0.1:56500:5432",
+  sh("docker", "run", "-d", "--name", container, "-p", "127.0.0.1:26500:5432",
     "-e", "POSTGRES_PASSWORD=postgres", POSTGRES); // prettier-ignore
-  process.env.TEST_DATABASE_URL = "postgres://postgres:postgres@127.0.0.1:56500/postgres";
+  process.env.TEST_DATABASE_URL = "postgres://postgres:postgres@127.0.0.1:26500/postgres";
   // The image starts the server twice, so only the TCP port says it is the lasting one.
   const ready = async () => {
     const client = new pg.Client(process.env.TEST_DATABASE_URL);

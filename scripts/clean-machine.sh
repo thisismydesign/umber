@@ -6,7 +6,7 @@ binary=$(realpath "${1:-$(dirname "$0")/../target/release/ferrumbase}")
 cd "$(dirname "$0")/.."
 
 name=ferrumbase-clean-machine
-port=${PORT:-56600}
+port=${PORT:-26600}
 export COMPAT_URL=http://127.0.0.1:$port
 export COMPAT_PUBLISHABLE_KEY=sb_publishable_clean COMPAT_SECRET_KEY=sb_secret_clean
 trap 'docker rm -f "$name" >/dev/null' EXIT

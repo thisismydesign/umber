@@ -163,7 +163,7 @@ async fn holds_little_of_a_request_that_is_not_a_file() {
     );
     let call = app.call("POST", &format!("/storage/v1/object/images/{id}/a.png")).token(&token);
     let call = call.header("content-type", "multipart/form-data; boundary=X").body(form);
-    assert_eq!(refusal(&call.send().await), refused("413", "EntityTooLarge"));
+    assert_eq!(refusal(&call.send().await), refused("400", "InvalidRequest"));
 }
 
 #[tokio::test]

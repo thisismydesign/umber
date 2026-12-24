@@ -89,6 +89,9 @@ compare("reads", [
 ]);
 
 compare("filters", [
+  "/underscored?_id=eq.1",
+  "/underscored?_id=in.(1,2)&_data->>k=eq.b&select=_id",
+  "/underscored?or=(_id.eq.2,plain.eq.z)",
   "/animals?select=id&legs=eq.4&order=id",
   "/animals?select=id&legs=neq.4",
   "/animals?select=id&weight=gt.1&weight=lt.10",
@@ -243,6 +246,12 @@ compare("calls functions", [
 
 const BACK = { Prefer: "return=representation" };
 compare("writes", [
+  {
+    path: "/underscored?_id=eq.1&select=_id",
+    method: "DELETE",
+    headers: { Prefer: "return=representation" },
+  },
+  "/underscored",
   { path: "/keepers", body: { id: 10, name: "Zed" } },
   { path: "/keepers", body: { id: 11 }, headers: { Prefer: "return=headers-only" } },
   {

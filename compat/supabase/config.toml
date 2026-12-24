@@ -1,8 +1,8 @@
-# The reference: `supabase start --workdir compat`, on ports of its own so it can run beside another project's stack.
+# The reference: `supabase start --workdir compat`, on ports of its own, below those the system hands out itself, so it can run beside another project's stack.
 project_id = "ferrumbase-reference"
 
 [api]
-port = 56421
+port = 26421
 schemas = ["public"]
 extra_search_path = ["public", "extensions"]
 max_rows = 1000
@@ -10,8 +10,8 @@ max_rows = 1000
 auto_expose_new_tables = false
 
 [db]
-port = 56422
-shadow_port = 56420
+port = 26422
+shadow_port = 26420
 major_version = 17
 
 [db.seed]

@@ -66,6 +66,7 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Decimals come with zeros up to four places, `4.5000` for `4.50`, and whole floats as `-2.0`. They are the same JSON numbers.
 - CSV writes timestamps, lists and objects as JSON does, not as PostgreSQL does.
 - A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).
+- Of a function's rows, a filter on a column whose name begins with `_` is taken for an argument and does not filter.
 - A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token. Status and code agree.
 - Auth keeps no audit log.

@@ -95,25 +95,35 @@ impl Context {
             });
         }
         // A user has one such token at a time, so whoever asks at the same moment may have replaced it.
-        let mut session = self.mint_through_link(email).await;
-        for _ in 0..4 {
-            match &session {
-                Err(error) if error.code == "otp_expired" => {}
-                _ => break,
+        const ATTEMPTS: usize = 5;
+        let mut attempt = 1;
+        loop {
+            match self.mint_through_link(email).await {
+                Err(error) if error.code == "otp_expired" && attempt < ATTEMPTS => attempt += 1,
+                minted => return minted,
             }
-            session = self.mint_through_link(email).await;
         }
-        session
     }
 
     async fn mint_through_link(&self, email: &str) -> Result<Session, ServiceError> {
         #[derive(Deserialize)]
         struct Link {
+            id: Uuid,
             hashed_token: String,
+            verification_type: String,
         }
         let body = json!({ "type": "magiclink", "email": email });
         let link: Link =
             self.call(Method::POST, "/auth/v1/admin/generate_link", Some(body)).await?;
+        if link.verification_type != "magiclink" {
+            // There was nobody by that address, and asking has just made somebody.
+            self.delete_user(link.id).await?;
+            return Err(ServiceError {
+                status: StatusCode::NOT_FOUND,
+                code: "user_not_found".into(),
+                message: "User not found".into(),
+            });
+        }
         let body = json!({ "type": "magiclink", "token_hash": link.hashed_token });
         self.call(Method::POST, "/auth/v1/verify", Some(body)).await
     }

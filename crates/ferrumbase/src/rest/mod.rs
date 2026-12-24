@@ -20,6 +20,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use postrust_auth::{JwtCache, JwtConfig, JwtKeys};
+use postrust_core::api_request::parse_query_params;
 use postrust_core::api_request::query_params::parse_select;
 use postrust_core::{AppConfig, SchemaCache};
 use serde_json::json;
@@ -133,7 +134,7 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
         });
     }
     let mut request = request;
-    if let Some(uri) = without_quotes(request.uri()) {
+    if let Some(uri) = legible(request.uri()) {
         *request.uri_mut() = uri;
     }
     if let Some(error) = unreadable_select(request.uri()) {
@@ -171,22 +172,45 @@ fn unreadable_select(uri: &Uri) -> Option<postrust_core::Error> {
     parse_select(&select).err()
 }
 
-/// The query with the names in `columns` bare, if it has any that are not.
+/// Whether a request's filters narrow the rows it is about, rather than what is embedded in them.
+pub fn restricts_rows(uri: &Uri) -> Option<bool> {
+    let read = legible(uri);
+    let uri = read.as_ref().unwrap_or(uri);
+    let query = parse_query_params(uri.query().unwrap_or_default(), false).ok()?;
+    let trees = query.logic.iter().any(|(embedded, _)| embedded.is_empty());
+    Some(trees || !query.filters_root.is_empty())
+}
+
+/// The query as the engine can read it, if it is not already.
 ///
-/// The JavaScript client quotes each name it sends there, and the engine takes the quotes for part of the name.
-fn without_quotes(uri: &Uri) -> Option<Uri> {
-    let query = uri.query().filter(|query| query.contains("columns="))?;
+/// It takes the quotes the JavaScript client puts around each name in `columns` for part of the name, and leaves out
+/// a filter on a column whose name begins with `_` without a word, unless that is quoted.
+fn legible(uri: &Uri) -> Option<Uri> {
+    let query = uri.query().filter(|query| {
+        query.contains("columns=") || query.split('&').any(|pair| pair.starts_with('_'))
+    })?;
+    let calls_function = uri.path().starts_with("/rpc/");
     let pairs = query.split('&').map(|pair| {
-        let Some(names) = pair.strip_prefix("columns=") else { return pair.to_owned() };
-        let names = names.replace('+', " ");
-        let names = percent_decode_str(&names).decode_utf8_lossy();
-        let bare = names.split(',').map(|name| {
-            let inner = name.trim().strip_prefix('"').and_then(|name| name.strip_suffix('"'));
-            utf8_percent_encode(inner.unwrap_or(name), NON_ALPHANUMERIC).to_string()
-        });
-        format!("columns={}", bare.collect::<Vec<_>>().join(","))
+        if let Some(names) = pair.strip_prefix("columns=") {
+            return format!("columns={}", without_quotes(names));
+        }
+        let end = pair.find(['=', '-', '%', '.']).unwrap_or(pair.len());
+        match pair.starts_with('_') && !calls_function {
+            true => format!("%22{}%22{}", &pair[..end], &pair[end..]),
+            false => pair.to_owned(),
+        }
     });
     format!("{}?{}", uri.path(), pairs.collect::<Vec<_>>().join("&")).parse().ok()
+}
+
+fn without_quotes(names: &str) -> String {
+    let names = names.replace('+', " ");
+    let names = percent_decode_str(&names).decode_utf8_lossy();
+    let bare = names.split(',').map(|name| {
+        let inner = name.trim().strip_prefix('"').and_then(|name| name.strip_suffix('"'));
+        utf8_percent_encode(inner.unwrap_or(name), NON_ALPHANUMERIC).to_string()
+    });
+    bare.collect::<Vec<_>>().join(",")
 }
 
 /// The last differences between the engine's answers and PostgREST's.

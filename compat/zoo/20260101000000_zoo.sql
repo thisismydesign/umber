@@ -73,6 +73,7 @@ create table public.notes (
   foreign key (animal_id, day) references public.visits (animal_id, day)
 );
 create table public.nothing_unique (a integer, b text);
+create table public.underscored (_id integer primary key, _data jsonb, plain text);
 create table public.hidden (id integer primary key);
 create table public.read_only (id integer primary key);
 
@@ -127,4 +128,5 @@ insert into public.visits values (1, '2026-01-01', 5), (1, '2026-01-02', 7), (2,
 insert into public.notes values (1, '2026-01-01', 1, 'sunny'), (1, '2026-01-01', 2, 'busy');
 insert into public.nothing_unique values (1, 'x'), (1, 'x'), (2, null);
 insert into public.read_only values (1);
+insert into public.underscored values (1, '{"k": "a"}', 'x'), (2, '{"k": "b"}', 'y');
 refresh materialized view public.census;

@@ -82,7 +82,10 @@ async fn starts_each_migration_afresh() {
     let directory = TempDir::new().unwrap();
     let write = |name: &str, sql: &str| fs::write(directory.path().join(name), sql).unwrap();
     // As pg_dump begins a file, and as a careless one ends.
-    write("1_dump.sql", "select set_config('search_path', '', false); set role anon;");
+    write(
+        "1_dump.sql",
+        "select set_config('search_path', '', false); set session authorization anon;",
+    );
     write("2_next.sql", "create table notes (id int);");
     let applied = migrate(&database.admin_url, directory.path()).await;
     assert_eq!(applied.unwrap(), ["1_dump", "2_next"]);

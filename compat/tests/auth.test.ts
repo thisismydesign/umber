@@ -384,7 +384,8 @@ describe("one-time links", () => {
     const { action_link } = await magicLink(email);
     // A scanner that looks at a link before its reader does leaves it to be used.
     assert.equal((await fetch(action_link, { method: "HEAD", redirect: "manual" })).ok, false);
-    await http(action_link, { key: null });
+    const first = await http(action_link, { key: null });
+    assert.match(first.headers.get("location") ?? "", /access_token=/);
     const used = await http(action_link, { key: null });
     assert.match(used.headers.get("location") ?? "", /error_code=otp_expired/);
   });

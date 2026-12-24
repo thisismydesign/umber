@@ -29,7 +29,9 @@ async fn auth(user: &str) -> Backend {
     let link = |Json(body): Json<Value>| async move {
         match body["email"].as_str() {
             Some("unlucky@example.test") => Err(StatusCode::INTERNAL_SERVER_ERROR),
-            _ => Ok(Json(json!({ "hashed_token": "h" }))),
+            _ => Ok(Json(json!({
+                "id": uuid::Uuid::nil(), "hashed_token": "h", "verification_type": "magiclink",
+            }))),
         }
     };
     let session = json!({ "access_token": "a", "refresh_token": "r", "expires_at": 1 });

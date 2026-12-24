@@ -1,3 +1,4 @@
+use axum::extract::Path;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::routing::{any, get, post};
@@ -144,6 +145,10 @@ async fn guards_what_supabase_guards_around_the_rest_api() {
         ("/rest/v1/lists?select=id&limit=1", StatusCode::BAD_REQUEST),
         ("/rest/v1/lists?select=id,items(id)&items.id=eq.1", StatusCode::BAD_REQUEST),
         ("/rest/v1/lists?items.or=(a.eq.1)", StatusCode::BAD_REQUEST),
+        ("/rest/v1/lists?%22items%22.id=eq.1", StatusCode::BAD_REQUEST),
+        ("/rest/v1/lists?select=id,not:items(id)&not.id=eq.1", StatusCode::BAD_REQUEST),
+        ("/rest/v1/lists?_id=eq.1", through),
+        ("/rest/v1/lists?id=nonsense", through),
         ("/rest/v1/lists?not.or=(id.eq.1)", through),
         ("/rest/v1/lists?data-%3E%3Ea.b=eq.1", through),
         ("/rest/v1/lists?%22a.b%22=eq.1", through),
@@ -227,7 +232,11 @@ async fn lets_handlers_use_whichever_auth_service_answers() {
             }
         }
     };
-    let link = Json(json!({ "hashed_token": "h" }));
+    let link = move |Json(body): Json<Value>| async move {
+        let known = body["email"] == "ada@example.test";
+        let (id, kind) = if known { (id, "magiclink") } else { (Uuid::nil(), "signup") };
+        Json(json!({ "id": id, "hashed_token": "h", "verification_type": kind }))
+    };
     // Twice somebody else's link has replaced this one's.
     let replaced = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(2));
     let verify = move |Json(body): Json<Value>| async move {
@@ -243,9 +252,11 @@ async fn lets_handlers_use_whichever_auth_service_answers() {
         .route("/base/admin/users", post(create))
         .route(
             "/base/admin/users/{id}",
-            get(move || async { Json(user) }).delete(|| async { "not JSON" }),
+            get(move || async { Json(user) }).delete(|Path(gone): Path<Uuid>| async move {
+                if gone.is_nil() { "{}" } else { "not JSON" }
+            }),
         )
-        .route("/base/admin/generate_link", post(|| async { link }))
+        .route("/base/admin/generate_link", post(link))
         .route("/base/verify", post(verify));
     let auth = listen(upstream).await;
     let rest = echo().await;
@@ -264,6 +275,11 @@ async fn lets_handlers_use_whichever_auth_service_answers() {
     let taken = taken.await.unwrap_err();
     assert_eq!((taken.code.as_str(), taken.status.as_u16()), ("email_exists", 422));
     assert_eq!(app.context.user(id).await.unwrap().email, "ada@example.test");
+    // Asking for a link has just created them, so they are removed again.
+    assert_eq!(
+        app.context.mint_session("typo@example.test").await.unwrap_err().code,
+        "user_not_found"
+    );
     let minted = app.context.mint_session("ada@example.test").await.unwrap();
     assert_eq!((minted.refresh_token.as_str(), minted.expires_at), ("r", 9));
     // An answer that is not what the service promises is an error, not a panic.

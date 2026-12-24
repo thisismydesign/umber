@@ -14,6 +14,7 @@ use tower_http::cors::{AllowHeaders, AllowMethods, Any, CorsLayer};
 
 use crate::keys::{ApiKeys, KeyRole};
 use crate::plain_urls::Peer;
+use crate::rest;
 
 /// The address a request came from; an extension on every request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,17 +153,8 @@ pub async fn guard_unfiltered(request: Request, next: Next) -> Response {
         Method::DELETE => "DELETE",
         _ => return next.run(request).await,
     };
-    const MODIFIERS: [&str; 6] = ["select", "columns", "order", "limit", "offset", "on_conflict"];
-    let query = request.uri().query().unwrap_or_default();
-    // `items.id` narrows what is embedded in the answer, not what is written.
-    let about_embedded = |name: &str| {
-        let column = name.strip_prefix("not.").unwrap_or(name);
-        let column = column.split("->").next().unwrap_or_default();
-        !column.starts_with('"') && column.contains('.')
-    };
-    let filtered = url::form_urlencoded::parse(query.as_bytes())
-        .any(|(name, _)| !MODIFIERS.contains(&name.as_ref()) && !about_embedded(&name));
-    if filtered {
+    // One it cannot read is the service's to refuse.
+    if rest::restricts_rows(request.uri()).unwrap_or(true) {
         return next.run(request).await;
     }
     let body = json!({

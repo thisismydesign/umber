@@ -146,11 +146,11 @@ impl User {
             "update auth.users set updated_at = now(),
                raw_app_meta_data = case when $2::jsonb is null then raw_app_meta_data else (
                  select coalesce(jsonb_object_agg(key, value), '{}')
-                 from jsonb_each(coalesce(raw_app_meta_data, '{}') || $2) where value <> 'null'
+                 from jsonb_each(case jsonb_typeof(raw_app_meta_data) when 'object' then raw_app_meta_data else '{}' end || $2) where value <> 'null'
                ) end,
                raw_user_meta_data = case when $3::jsonb is null then raw_user_meta_data else (
                  select coalesce(jsonb_object_agg(key, value), '{}')
-                 from jsonb_each(coalesce(raw_user_meta_data, '{}') || $3) where value <> 'null'
+                 from jsonb_each(case jsonb_typeof(raw_user_meta_data) when 'object' then raw_user_meta_data else '{}' end || $3) where value <> 'null'
                ) end
              where id = $1",
         )

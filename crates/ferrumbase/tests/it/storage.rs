@@ -5,11 +5,17 @@ use ferrumbase::sqlx::{self, Connection, PgConnection};
 use futures_util::stream;
 use serde_json::{Value, json};
 
-use crate::support::{Answer, App, JWT_SECRET, SECRET_KEY, sign};
+use ferrumbase_testing::{Answer, App, JWT_SECRET, SECRET_KEY, sign};
 
 const PNG: &[u8] = b"\x89PNG and more";
 
-impl App {
+trait StorageCalls {
+    async fn put_png(&self, token: &str, path: &str) -> Answer;
+    async fn storage(&self, method: &str, path: &str, token: &str, body: Value) -> Answer;
+    fn files(&self) -> usize;
+}
+
+impl StorageCalls for App {
     async fn put_png(&self, token: &str, path: &str) -> Answer {
         self.call("POST", &format!("/storage/v1/object/images/{path}"))
             .token(token)

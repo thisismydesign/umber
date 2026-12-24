@@ -4,7 +4,7 @@ use axum::routing::{any, get};
 use ferrumbase::{Access, Caller, ClientAddr, Context};
 use serde_json::{Value, json};
 
-use crate::support::{App, PUBLISHABLE_KEY, sign};
+use ferrumbase_testing::{App, PUBLISHABLE_KEY, sign};
 
 #[tokio::test]
 async fn mounts_an_applications_handlers() {

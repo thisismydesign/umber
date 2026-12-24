@@ -1,0 +1,25 @@
+[package]
+name = "stash"
+description = "Stash's backend on Ferrumbase: the handlers of its Edge Function, in Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+ferrumbase.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ferrumbase-testing.workspace = true
+futures-util.workspace = true
+
+[lints]
+workspace = true

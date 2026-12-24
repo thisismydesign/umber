@@ -1,6 +1,6 @@
 //! A backend on a disposable database, called without a network.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::Router;
 use axum::body::Body;
@@ -165,8 +165,17 @@ impl App {
         configure: impl FnOnce(&mut Config),
         extend: impl FnOnce(Ferrumbase) -> Ferrumbase,
     ) -> Self {
+        Self::on(&fixture(), configure, extend).await
+    }
+
+    /// As [`App::with`], on an application's own schema.
+    pub async fn on(
+        migrations: &Path,
+        configure: impl FnOnce(&mut Config),
+        extend: impl FnOnce(Ferrumbase) -> Ferrumbase,
+    ) -> Self {
         let database = Database::ready().await;
-        migrate(&database.admin_url, &fixture()).await.unwrap();
+        migrate(&database.admin_url, migrations).await.unwrap();
         let storage = TempDir::new().unwrap();
         let mut config = config(database.service_url.as_str());
         config.storage_dir = storage.path().into();

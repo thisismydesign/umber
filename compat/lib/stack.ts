@@ -36,6 +36,8 @@ export type Options = {
   migrations?: string;
   /** Defaults to the release build of the server. */
   binary?: string;
+  /** What prepares the database, when `binary` only serves. */
+  migrate?: string;
   env?: Record<string, string>;
   /** Serve here rather than on a free port. */
   port?: number;
@@ -137,7 +139,7 @@ async function startFerrumbase(
       DATABASE_URL: as("authenticator", SERVICE_PASSWORD),
     };
     const migrations = options.migrations ?? join(ROOT, "compat/supabase/migrations");
-    await run(binary, ["migrate", migrations], { env });
+    await run(options.migrate ?? binary, ["migrate", migrations], { env });
 
     const processes: Record<string, number> = {};
     const port = options.port ?? (await freePort());

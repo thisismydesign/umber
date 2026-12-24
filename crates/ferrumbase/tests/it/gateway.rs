@@ -6,7 +6,7 @@ use ferrumbase::{Backend, Caller};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::support::{App, PUBLISHABLE_KEY, SECRET_KEY, sign};
+use ferrumbase_testing::{App, PUBLISHABLE_KEY, SECRET_KEY, sign};
 
 async fn listen(router: Router) -> Backend {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -50,7 +50,7 @@ fn role(answer: &Value) -> String {
     let token = answer["authorization"].as_str().unwrap();
     let mut validation = jsonwebtoken::Validation::default();
     validation.validate_aud = false;
-    let key = jsonwebtoken::DecodingKey::from_secret(crate::support::JWT_SECRET.as_bytes());
+    let key = jsonwebtoken::DecodingKey::from_secret(ferrumbase_testing::JWT_SECRET.as_bytes());
     let token = token.strip_prefix("Bearer ").unwrap();
     let claims = jsonwebtoken::decode::<Value>(token, &key, &validation).unwrap();
     claims.claims["role"].as_str().unwrap().into()

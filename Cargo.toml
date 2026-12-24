@@ -11,6 +11,7 @@ repository = "https://github.com/thisismydesign/ferrumbase"
 
 [workspace.dependencies]
 ferrumbase = { path = "crates/ferrumbase" }
+ferrumbase-testing = { path = "crates/ferrumbase-testing" }
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"

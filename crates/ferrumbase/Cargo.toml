@@ -33,6 +33,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+ferrumbase-testing.workspace = true
 futures-util.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

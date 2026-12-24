@@ -5,7 +5,7 @@ use ferrumbase::{bootstrap, migrate};
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::support::Database;
+use ferrumbase_testing::Database;
 
 #[tokio::test]
 async fn prepares_a_database_as_often_as_asked() {

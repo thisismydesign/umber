@@ -5,4 +5,3 @@ mod config;
 mod functions;
 mod gateway;
 mod storage;
-mod support;

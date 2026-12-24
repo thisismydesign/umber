@@ -15,6 +15,7 @@ crates/ferrumbase/          the library: gateway, storage, functions, database b
 crates/ferrumbase/sql/      what a plain database needs; auth.sql is generated, see scripts/auth-schema.sh
 crates/ferrumbase/tests/it/ integration tests, each on a disposable database
 crates/ferrumbase-server/   the `ferrumbase` binary
+crates/ferrumbase-testing/  the harness those tests and the examples share
 examples/                   applications on the library; anything about one application belongs here
 compat/                     black-box tests in TypeScript with the real client, run against Supabase and every backend
 scripts/                    coverage gate, reference service binaries, generators
@@ -34,6 +35,7 @@ pnpm install && pnpm run lint && pnpm run typecheck
 cargo build --release && scripts/fetch-services.sh
 pnpm run compat gotrue_postgrest               # this server, with GoTrue and PostgREST behind it
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
+node compat/stash.ts gotrue_postgrest          # Stash's own Playwright specs against examples/stash
 COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, with the servers' logs
 ```
 

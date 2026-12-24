@@ -555,7 +555,10 @@ impl Storage {
             let mut bare = Request::new(HttpBody::empty());
             *bare.method_mut() = request.method().clone();
             // An `If-Modified-Since` is answered by the etag above or not at all: a file's time is not the object's.
-            if let Some(range) = request.headers().get(header::RANGE) {
+            // A part of what the client has the rest of; if that has been replaced, it needs the whole again.
+            let still_same = header(request.headers(), "if-range").is_none_or(|seen| seen == etag);
+            let range = request.headers().get(header::RANGE).filter(|_| still_same);
+            if let Some(range) = range {
                 bare.headers_mut().insert(header::RANGE, range.clone());
             }
             let served = ServeFile::new(&path).oneshot(bare).await;
@@ -626,11 +629,11 @@ impl Storage {
         while let Some(field) = form.next_field().await.map_err(|e| bad(&e))? {
             match (field.name(), field.file_name()) {
                 (Some("cacheControl"), None) => {
-                    let value = field.text().await.map_err(|e| bad(&e))?;
+                    let value = short_text(field).await?;
                     cache_control = format!("max-age={value}");
                 }
                 (Some("metadata"), None) => {
-                    let value = field.text().await.map_err(|e| bad(&e))?;
+                    let value = short_text(field).await?;
                     user_metadata = serde_json::from_str(&value).ok();
                 }
                 (_, None) => {}
@@ -651,7 +654,7 @@ impl Storage {
         let rules = Rules::of(target.bucket, &mut *tx).await?;
         drop(tx);
         let mut tx = self.begin(target.caller, "storage.object.upload").await?;
-        insert(&mut tx, target, "", &json!({}), None).await?;
+        insert(&mut tx, target, Uuid::new_v4(), "", &json!({}), None).await?;
         tx.rollback().await?;
         Ok(rules)
     }
@@ -680,8 +683,8 @@ impl Storage {
 
         let mut tx = self.begin(&Caller::service(), "storage.object.upload").await?;
         lock(&mut tx, [(bucket, name); 2]).await?;
-        let replaced: Option<Option<String>> = sqlx::query_scalar(
-            "select version from storage.objects where bucket_id = $1 and name = $2",
+        let replaced: Option<(Uuid, Option<String>)> = sqlx::query_as(
+            "select id, version from storage.objects where bucket_id = $1 and name = $2",
         )
         .bind(bucket)
         .bind(name)
@@ -689,13 +692,14 @@ impl Storage {
         .await?;
         crate::db::become_caller(&mut tx, target.caller).await?;
         let user_metadata = description.user_metadata.as_ref();
-        let id = insert(&mut tx, target, &version, &metadata, user_metadata).await?;
+        let id = replaced.as_ref().map_or_else(Uuid::new_v4, |(id, _)| *id);
+        insert(&mut tx, target, id, &version, &metadata, user_metadata).await?;
         self.files.keep(&draft, bucket, name, &version).await?;
         if let Err(error) = tx.commit().await {
             self.files.remove(bucket, name, &version).await;
             return Err(error.into());
         }
-        if let Some(Some(old)) = replaced {
+        if let Some((_, Some(old))) = replaced {
             self.files.remove(bucket, name, &old).await;
         }
         Ok(id)
@@ -727,24 +731,26 @@ impl Storage {
     }
 }
 
+/// Asks for nothing back: that would need a policy to read, and a bucket may be for dropping files into only.
 async fn insert(
     tx: &mut Transaction<'static, Postgres>,
     target: &Target<'_>,
+    id: Uuid,
     version: &str,
     metadata: &Value,
     user_metadata: Option<&Value>,
-) -> Result<Uuid, sqlx::Error> {
+) -> Result<(), sqlx::Error> {
     const INSERT: &str = "insert into storage.objects
-        (bucket_id, name, owner, owner_id, version, metadata, user_metadata)
-        values ($1, $2, $3, $4, $5, $6, $7) returning id";
+        (id, bucket_id, name, owner, owner_id, version, metadata, user_metadata)
+        values ($1, $2, $3, $4, $5, $6, $7, $8)";
     const UPSERT: &str = "insert into storage.objects
-        (bucket_id, name, owner, owner_id, version, metadata, user_metadata)
-        values ($1, $2, $3, $4, $5, $6, $7)
+        (id, bucket_id, name, owner, owner_id, version, metadata, user_metadata)
+        values ($1, $2, $3, $4, $5, $6, $7, $8)
         on conflict (bucket_id, name) do update set
           owner = excluded.owner, owner_id = excluded.owner_id, version = excluded.version,
-          metadata = excluded.metadata, user_metadata = excluded.user_metadata, updated_at = now()
-        returning id";
-    sqlx::query_scalar(if target.upsert { UPSERT } else { INSERT })
+          metadata = excluded.metadata, user_metadata = excluded.user_metadata, updated_at = now()";
+    sqlx::query(if target.upsert { UPSERT } else { INSERT })
+        .bind(id)
         .bind(target.bucket)
         .bind(target.name)
         .bind(target.owner.and_then(|owner| owner.parse::<Uuid>().ok()))
@@ -752,8 +758,24 @@ async fn insert(
         .bind(version)
         .bind(metadata)
         .bind(user_metadata)
-        .fetch_one(&mut **tx)
-        .await
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// A form's field that describes the file; the file alone may be long.
+async fn short_text(
+    mut field: axum::extract::multipart::Field<'_>,
+) -> Result<String, StorageError> {
+    const MAX: usize = 64 * 1024;
+    let mut text = vec![];
+    while let Some(chunk) = field.chunk().await.map_err(|e| StorageError::invalid(e.to_string()))? {
+        text.extend_from_slice(&chunk);
+        if text.len() > MAX {
+            return Err(StorageError::too_large());
+        }
+    }
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

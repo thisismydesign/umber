@@ -65,7 +65,7 @@ impl Auth {
         }
     }
 
-    pub fn router(self) -> Router {
+    pub fn router(self: Arc<Self>) -> Router {
         let mut router = Router::new()
             .route("/health", get(health))
             .route("/settings", get(settings))
@@ -75,7 +75,13 @@ impl Auth {
             .route("/token", post(sessions::token))
             .route("/logout", post(sessions::logout))
             .route("/user", get(sessions::read_self).put(sessions::update_self))
-            .route("/verify", get(links::follow).post(links::verify))
+            .route(
+                "/verify",
+                get(links::follow)
+                    // Whoever only looks, such as a mail scanner, must not spend the token.
+                    .head(async || StatusCode::METHOD_NOT_ALLOWED)
+                    .post(links::verify),
+            )
             .route("/admin/users", get(users::list).post(users::create))
             .route("/admin/users/{id}", get(users::read).put(users::update).delete(users::delete))
             .route("/admin/generate_link", post(links::generate));
@@ -91,9 +97,7 @@ impl Auth {
         for path in ["/sso", "/sso/{*rest}"] {
             router = router.route(path, any(async || AuthError::unsupported("SSO")));
         }
-        router
-            .fallback(async || (StatusCode::NOT_FOUND, "404 page not found\n"))
-            .with_state(Arc::new(self))
+        router.fallback(async || (StatusCode::NOT_FOUND, "404 page not found\n")).with_state(self)
     }
 
     /// Calls from this process carry no address, and are not guesses.

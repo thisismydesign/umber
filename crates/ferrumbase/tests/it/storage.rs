@@ -152,6 +152,21 @@ async fn reads_the_forms_browsers_send() {
 }
 
 #[tokio::test]
+async fn holds_little_of_a_request_that_is_not_a_file() {
+    let app = App::start().await;
+    let (id, token) = app.user().await;
+    let long = "x".repeat(3 << 20);
+    let listing = app.storage("POST", "/object/list/images", &token, json!({ "prefix": long }));
+    assert_eq!(refusal(&listing.await), refused("400", "InvalidRequest"));
+    let form = format!(
+        "--X\r\nContent-Disposition: form-data; name=\"cacheControl\"\r\n\r\n{long}\r\n--X--\r\n"
+    );
+    let call = app.call("POST", &format!("/storage/v1/object/images/{id}/a.png")).token(&token);
+    let call = call.header("content-type", "multipart/form-data; boundary=X").body(form);
+    assert_eq!(refusal(&call.send().await), refused("413", "EntityTooLarge"));
+}
+
+#[tokio::test]
 async fn takes_metadata_with_a_raw_body() {
     let app = App::start().await;
     let (id, token) = app.user().await;
@@ -237,7 +252,7 @@ async fn manages_buckets() {
     assert_eq!(bucket["allowed_mime_types"], json!(["text/*"]));
     assert_eq!(bucket["public"], true);
     let all = storage("GET", "/bucket", json!({})).await.json();
-    assert_eq!(all.as_array().map(Vec::len), Some(3));
+    assert_eq!(all.as_array().map(Vec::len), Some(4));
 
     let upload = app
         .call("POST", "/storage/v1/object/docs/a/b.txt")
@@ -498,6 +513,11 @@ async fn serves_public_files_safely() {
     assert_eq!(same.status, StatusCode::NOT_MODIFIED);
     let part = get("open/dir/plain").header("range", "bytes=1-2").send().await;
     assert_eq!((part.status.as_u16(), part.bytes), (206, b"el".to_vec()));
+    let resume = async |seen: &str| {
+        let call = get("open/dir/plain").header("range", "bytes=1-2");
+        call.header("if-range", seen).send().await.status.as_u16()
+    };
+    assert_eq!((resume(&etag).await, resume("\"replaced\"").await), (206, 200));
     for (path, code) in
         [("images/x", "NoSuchBucket"), ("none/x", "NoSuchBucket"), ("open/x", "NoSuchKey")]
     {

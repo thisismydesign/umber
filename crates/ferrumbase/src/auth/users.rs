@@ -134,26 +134,29 @@ impl User {
         sessions::end(db, self.id, except).await
     }
 
-    /// Merges the way GoTrue does: a key given as null goes, the rest replace theirs.
+    /// Merges the way GoTrue does: a key given as null goes, the rest replace theirs. In one statement on the row as
+    /// it is then, so that nobody's older copy undoes another's change.
     pub async fn merge_metadata(
         &self,
         db: &mut PgConnection,
         app: Option<&Map<String, Value>>,
         user: Option<&Map<String, Value>>,
     ) -> Result<(), sqlx::Error> {
-        let merged = |current: &Value, changes: Option<&Map<String, Value>>| {
-            let mut merged = current.as_object().cloned().unwrap_or_default();
-            merged.extend(changes.into_iter().flatten().map(|(k, v)| (k.clone(), v.clone())));
-            merged.retain(|_, value| !value.is_null());
-            Value::Object(merged)
-        };
         sqlx::query(
-            "update auth.users set raw_app_meta_data = $2, raw_user_meta_data = $3, updated_at = now()
+            "update auth.users set updated_at = now(),
+               raw_app_meta_data = case when $2::jsonb is null then raw_app_meta_data else (
+                 select coalesce(jsonb_object_agg(key, value), '{}')
+                 from jsonb_each(coalesce(raw_app_meta_data, '{}') || $2) where value <> 'null'
+               ) end,
+               raw_user_meta_data = case when $3::jsonb is null then raw_user_meta_data else (
+                 select coalesce(jsonb_object_agg(key, value), '{}')
+                 from jsonb_each(coalesce(raw_user_meta_data, '{}') || $3) where value <> 'null'
+               ) end
              where id = $1",
         )
         .bind(self.id)
-        .bind(merged(&self.app_metadata, app))
-        .bind(merged(&self.user_metadata, user))
+        .bind(app.map(sqlx::types::Json))
+        .bind(user.map(sqlx::types::Json))
         .execute(db)
         .await?;
         Ok(())

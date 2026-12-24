@@ -59,10 +59,7 @@ pub async fn address(
     next: Next,
 ) -> Response {
     let peer = match request.extensions().get::<ConnectInfo<Peer>>() {
-        Some(ConnectInfo(peer)) => {
-            peer.measure(&request);
-            peer.address.ip()
-        }
+        Some(ConnectInfo(peer)) => peer.address.ip(),
         None => request
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
@@ -157,8 +154,14 @@ pub async fn guard_unfiltered(request: Request, next: Next) -> Response {
     };
     const MODIFIERS: [&str; 6] = ["select", "columns", "order", "limit", "offset", "on_conflict"];
     let query = request.uri().query().unwrap_or_default();
+    // `items.id` narrows what is embedded in the answer, not what is written.
+    let about_embedded = |name: &str| {
+        let column = name.strip_prefix("not.").unwrap_or(name);
+        let column = column.split("->").next().unwrap_or_default();
+        !column.starts_with('"') && column.contains('.')
+    };
     let filtered = url::form_urlencoded::parse(query.as_bytes())
-        .any(|(name, _)| !MODIFIERS.contains(&name.as_ref()));
+        .any(|(name, _)| !MODIFIERS.contains(&name.as_ref()) && !about_embedded(&name));
     if filtered {
         return next.run(request).await;
     }

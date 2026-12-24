@@ -382,6 +382,8 @@ describe("one-time links", () => {
     assert.ok(session.get("refresh_token"));
     assert.equal((await open("https://evil.example/")).origin, "http://localhost:3000");
     const { action_link } = await magicLink(email);
+    // A scanner that looks at a link before its reader does leaves it to be used.
+    assert.equal((await fetch(action_link, { method: "HEAD", redirect: "manual" })).ok, false);
     await http(action_link, { key: null });
     const used = await http(action_link, { key: null });
     assert.match(used.headers.get("location") ?? "", /error_code=otp_expired/);

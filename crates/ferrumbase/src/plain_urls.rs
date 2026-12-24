@@ -5,7 +5,8 @@
 //!
 //! Only a request line may be touched: changing a body would change its length, and move where the next request
 //! starts. A line is therefore rewritten only where one provably begins, which is at the start of a connection, and
-//! after a request whose head and body, as hyper itself measured them, add up to exactly the bytes handed over.
+//! after a request whose head and body, as hyper itself measured them, add up to exactly the bytes handed over. Once
+//! hyper has seen more requests than lines were found, as when a client sends two at once, none is rewritten again.
 
 use std::io;
 use std::net::SocketAddr;
@@ -14,8 +15,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 
+use axum::body::HttpBody;
+use axum::extract::ConnectInfo;
 use axum::extract::connect_info::Connected;
-use axum::http::Request;
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::serve::{IncomingStream, Listener};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
@@ -26,18 +30,35 @@ pub struct PlainUrls(pub TcpListener);
 #[derive(Clone)]
 pub struct Peer {
     pub address: SocketAddr,
-    body_length: Arc<AtomicU64>,
+    seen: Arc<Seen>,
 }
 
-/// Until hyper has parsed the head, and for a body sent in chunks.
+/// What hyper has made of a connection so far.
+#[derive(Default)]
+struct Seen {
+    requests: AtomicU64,
+    /// Of the last request.
+    body_length: AtomicU64,
+}
+
+impl Seen {
+    fn request(&self, body_length: u64) {
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        self.body_length.store(body_length, Ordering::Relaxed);
+    }
+}
+
+/// For a body sent in chunks.
 const UNKNOWN: u64 = u64::MAX;
 
-impl Peer {
-    /// Must see each request before anything reads its body.
-    pub fn measure(&self, request: &Request<axum::body::Body>) {
-        let length = axum::body::HttpBody::size_hint(request.body()).exact();
-        self.body_length.store(length.unwrap_or(UNKNOWN), Ordering::Relaxed);
-    }
+/// Reports every request before anything else can answer it, so it MUST be the outermost layer.
+pub async fn measure(
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    peer.seen.request(request.body().size_hint().exact().unwrap_or(UNKNOWN));
+    next.run(request).await
 }
 
 impl Listener for PlainUrls {
@@ -58,7 +79,7 @@ impl Listener for PlainUrls {
 
 impl Connected<IncomingStream<'_, PlainUrls>> for Peer {
     fn connect_info(stream: IncomingStream<'_, PlainUrls>) -> Self {
-        Self { address: *stream.remote_addr(), body_length: stream.io().body_length.clone() }
+        Self { address: *stream.remote_addr(), seen: stream.io().seen.clone() }
     }
 }
 
@@ -67,7 +88,9 @@ const MAX_LINE: usize = 64 * 1024;
 
 pub struct PlainUrlStream<S> {
     stream: S,
-    body_length: Arc<AtomicU64>,
+    seen: Arc<Seen>,
+    /// Requests whose first line was found.
+    started: u64,
     /// The start of a request, held until its first line is complete.
     line: Option<Vec<u8>>,
     /// Read, and rewritten if need be, but not handed over yet.
@@ -84,7 +107,8 @@ impl<S> PlainUrlStream<S> {
     fn new(stream: S) -> Self {
         Self {
             stream,
-            body_length: Arc::new(AtomicU64::new(UNKNOWN)),
+            seen: Arc::default(),
+            started: 1,
             line: Some(vec![]),
             ready: vec![],
             handed: 0,
@@ -96,8 +120,10 @@ impl<S> PlainUrlStream<S> {
 
     /// Whether the last request has been handed over entirely, and nothing after it.
     fn between_requests(&self) -> bool {
-        let body = self.body_length.load(Ordering::Relaxed);
+        let body = self.seen.body_length.load(Ordering::Relaxed);
+        let current = self.seen.requests.load(Ordering::Relaxed) == self.started;
         self.head_length
+            .filter(|_| current)
             .and_then(|head| head.checked_add(body))
             .is_some_and(|length| length == self.delivered)
     }
@@ -107,7 +133,7 @@ impl<S> PlainUrlStream<S> {
         self.delivered = 0;
         self.head_length = None;
         self.matched = 0;
-        self.body_length.store(UNKNOWN, Ordering::Relaxed);
+        self.started += 1;
     }
 
     fn count(&mut self, bytes: &[u8]) {
@@ -241,11 +267,12 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
-    /// What hyper would read of `chunks`, reporting `body` as each request's length once its head has arrived.
+    /// What hyper would read of `chunks`, reporting a body of `body` bytes for each head that has arrived.
     async fn read(chunks: &[&str], body: u64) -> String {
         let (mut client, server) = duplex(1 << 20);
         let mut server = PlainUrlStream::new(server);
         let mut all = String::new();
+        let mut reported = 0;
         for chunk in chunks {
             client.write_all(chunk.as_bytes()).await.unwrap();
             let mut buffer = [0; 4096];
@@ -254,8 +281,10 @@ mod tests {
             if let Ok(some) = some {
                 all.push_str(std::str::from_utf8(&buffer[..some.unwrap()]).unwrap());
             }
-            if server.head_length.is_some() {
-                server.body_length.store(body, Ordering::Relaxed);
+            let heads = all.matches(" HTTP/1.1\r\n").count();
+            while reported < heads && server.head_length.is_some() {
+                server.seen.request(body);
+                reported += 1;
             }
         }
         drop(client);
@@ -297,6 +326,17 @@ mod tests {
         ] {
             assert_eq!(read(&chunks, length).await, chunks.concat());
         }
+    }
+
+    #[tokio::test]
+    async fn gives_up_on_a_connection_that_ran_ahead() {
+        // The second head comes with the first, and says its body is as long as itself: lengths alone would agree.
+        let first = "GET /a HTTP/1.1\r\n\r\n";
+        let second = "POST /b HTTP/1.1\r\nContent-Length: 40\r\n\r\n";
+        assert_eq!(second.len(), 40);
+        let both = [first, second].concat();
+        let body = "GET /x>y HTTP/1.1\r\n\r\n";
+        assert_eq!(read(&[&both, body], 40).await, [&both, body].concat());
     }
 
     #[tokio::test]

@@ -3,6 +3,8 @@
 //! Calls go through the same routes a remote client's do, without leaving the process, so they hold whichever
 //! backend answers them.
 
+use std::sync::Arc;
+
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
@@ -14,6 +16,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use crate::auth::Auth;
 use crate::db::{self, Caller};
 
 /// Passed to an application when it registers its handlers.
@@ -25,6 +28,8 @@ pub struct Context {
     pub site_url: String,
     pub publishable_key: String,
     pub(crate) secret_key: String,
+    /// When this process answers Auth.
+    pub(crate) auth: Option<Arc<Auth>>,
     pub(crate) services: Router,
     pub(crate) pool: PgPool,
 }
@@ -80,8 +85,28 @@ impl Context {
         self.call::<Value>(Method::DELETE, &path, None).await.map(drop)
     }
 
-    /// Signs a user in without their password, and without sending mail.
+    /// Signs an existing user in without their password, and without sending mail.
     pub async fn mint_session(&self, email: &str) -> Result<Session, ServiceError> {
+        if let Some(auth) = &self.auth {
+            return auth.mint(email).await.map_err(|error| ServiceError {
+                status: error.status,
+                code: error.code.into(),
+                message: error.message,
+            });
+        }
+        // A user has one such token at a time, so whoever asks at the same moment may have replaced it.
+        let mut session = self.mint_through_link(email).await;
+        for _ in 0..4 {
+            match &session {
+                Err(error) if error.code == "otp_expired" => {}
+                _ => break,
+            }
+            session = self.mint_through_link(email).await;
+        }
+        session
+    }
+
+    async fn mint_through_link(&self, email: &str) -> Result<Session, ServiceError> {
         #[derive(Deserialize)]
         struct Link {
             hashed_token: String,

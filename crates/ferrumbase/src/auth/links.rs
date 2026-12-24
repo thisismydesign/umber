@@ -15,6 +15,7 @@ use super::error::AuthError;
 use super::sessions::{Device, Issued, Method};
 use super::users::{NewUser, User, address};
 use super::{Admin, Auth, Input, Shared};
+use crate::client::Session;
 
 const CONFIRMATION: &str = "confirmation_token";
 const RECOVERY: &str = "recovery_token";
@@ -183,6 +184,19 @@ impl Auth {
         let issued = self.open_session(&mut tx, &user, Method::OneTimeToken, device).await?;
         tx.commit().await?;
         Ok(Some(issued))
+    }
+
+    /// A session for a user this process vouches for. Spends no token, so it disturbs none that is out.
+    pub async fn mint(&self, email: &str) -> Result<Session, AuthError> {
+        let mut tx = self.pool.begin().await?;
+        let user = User::by_email(&mut tx, &email.trim().to_lowercase()).await?;
+        let user = user.ok_or_else(AuthError::no_user)?;
+        user.confirm_email(&mut tx).await?;
+        let device = Device::default();
+        let issued = self.open_session(&mut tx, &user, Method::OneTimeToken, &device).await?;
+        tx.commit().await?;
+        let Issued { access_token, refresh_token, expires_at, .. } = issued;
+        Ok(Session { access_token, refresh_token, expires_at })
     }
 
     /// Where a link may return to: an allowed address, or the web app.

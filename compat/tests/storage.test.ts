@@ -104,6 +104,14 @@ describe("uploading", () => {
     }
   });
 
+  test("needs no right to read, only to add", async () => {
+    const inbox = client().storage.from("inbox");
+    const name = `${randomUUID()}.txt`;
+    assert.equal((await inbox.upload(name, PNG)).error, null);
+    assert.equal(refusal((await inbox.download(name)).error), "404");
+    assert.equal((await inbox.createSignedUploadUrl(`${name}.2`)).error, null);
+  });
+
   test("lets a signed link upload one file", async () => {
     const path = `${ada.id}/${randomUUID()}.png`;
     const signed = await images(ada).createSignedUploadUrl(path);

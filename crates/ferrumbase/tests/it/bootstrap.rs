@@ -77,6 +77,18 @@ async fn applies_each_migration_once_and_all_or_nothing() {
 }
 
 #[tokio::test]
+async fn starts_each_migration_afresh() {
+    let database = Database::ready().await;
+    let directory = TempDir::new().unwrap();
+    let write = |name: &str, sql: &str| fs::write(directory.path().join(name), sql).unwrap();
+    // As pg_dump begins a file, and as a careless one ends.
+    write("1_dump.sql", "select set_config('search_path', '', false); set role anon;");
+    write("2_next.sql", "create table notes (id int);");
+    let applied = migrate(&database.admin_url, directory.path()).await;
+    assert_eq!(applied.unwrap(), ["1_dump", "2_next"]);
+}
+
+#[tokio::test]
 async fn says_which_file_it_cannot_read() {
     let database = Database::ready().await;
     let directory = TempDir::new().unwrap();

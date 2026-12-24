@@ -188,6 +188,27 @@ async fn lets_users_change_themselves() {
 }
 
 #[tokio::test]
+async fn keeps_an_administrators_change_made_meanwhile() {
+    let app = App::start().await;
+    let user = app.new_user("ada@x.test").await;
+    let session = app.sign_in("ada@x.test").await;
+    let path = format!("/users/{}", text(&user["id"]));
+    let grant = json!({ "app_metadata": { "admin": true } });
+    app.admin("PUT", &path, grant).await;
+    // Hashing keeps the user's request busy while the administrator's passes it.
+    let change = json!({ "password": "another password", "data": { "a": 1 } });
+    let changing = app.me("PUT", text(&session["access_token"]), change);
+    let revoking = async {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        app.admin("PUT", &path, json!({ "app_metadata": { "admin": null } })).await
+    };
+    let (changed, _) = tokio::join!(changing, revoking);
+    assert_eq!(changed.json()["user_metadata"]["a"], 1);
+    let after = app.admin("GET", &path, json!({})).await.json();
+    assert_eq!(after["app_metadata"]["admin"], Value::Null);
+}
+
+#[tokio::test]
 async fn administers_users() {
     let app = App::start().await;
     let id = "11111111-1111-4111-8111-111111111111";
@@ -412,6 +433,8 @@ async fn returns_from_a_link_only_where_allowed() {
     ] {
         assert_eq!(open(wanted).await, given, "{wanted}");
     }
+    let looked = app.call("HEAD", "/auth/v1/verify?type=magiclink&token=x").send().await;
+    assert_eq!(looked.status, StatusCode::METHOD_NOT_ALLOWED);
     let spent = app.call("GET", "/auth/v1/verify?type=magiclink&token=x").send().await;
     assert!(spent.header("location").contains("#error=access_denied&error_code=otp_expired"));
     let bare = app.call("GET", "/auth/v1/verify").send().await;
@@ -469,6 +492,15 @@ async fn serves_handlers_that_manage_accounts() {
     let session = app.context.mint_session("ada@x.test").await.unwrap();
     let me = app.me("GET", &session.access_token, json!({})).await;
     assert_eq!(me.json()["id"], json!(user.id));
+    let recovery = app.link(json!({ "type": "recovery", "email": "ada@x.test" })).await;
+    let minting = (0..8).map(|_| app.context.mint_session("ada@x.test"));
+    let minted = futures_util::future::join_all(minting).await;
+    assert!(minted.iter().all(Result::is_ok));
+    // None of those spent the link that was out.
+    let opening = json!({ "type": "recovery", "token_hash": recovery["hashed_token"] });
+    assert_eq!(app.auth("/verify", opening).await.status, StatusCode::OK);
+    let nobody = app.context.mint_session("nobody@x.test").await.unwrap_err();
+    assert_eq!(nobody.code, "user_not_found");
     app.context.delete_user(user.id).await.unwrap();
     assert_eq!(app.context.user(user.id).await.unwrap_err().code, "user_not_found");
 }

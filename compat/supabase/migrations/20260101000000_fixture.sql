@@ -81,7 +81,10 @@ grant execute on function public.shared_list(text), public.whoami(), public.add(
 grant execute on function public.share_list(uuid), public.put_items(uuid, jsonb) to authenticated, service_role;
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('images', 'images', false, 1000, '{image/png,image/jpeg}'), ('open', 'open', true, null, null);
+values ('images', 'images', false, 1000, '{image/png,image/jpeg}'), ('open', 'open', true, null, null),
+  ('inbox', 'inbox', false, null, null);
+-- Drop a file in; nobody without a secret key sees what is there.
+create policy "anyone drops files" on storage.objects for insert to anon with check (bucket_id = 'inbox');
 create policy "owner manages own images" on storage.objects
   for all to authenticated
   using (bucket_id = 'images' and (storage.foldername(name))[1] = auth.uid()::text)

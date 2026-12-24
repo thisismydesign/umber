@@ -67,9 +67,6 @@ pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<String>, M
         .map_err(|source| MigrateError::Read { path: directory.to_owned(), source })?;
     files.sort();
     let mut connection = connect(admin_url).await?;
-    sqlx::raw_sql(r#"set search_path = "$user", public, extensions"#)
-        .execute(&mut connection)
-        .await?;
     let done: Vec<String> =
         sqlx::query_scalar("select version from supabase_migrations.schema_migrations")
             .fetch_all(&mut connection)
@@ -100,8 +97,12 @@ async fn apply(
     name: &str,
     sql: &str,
 ) -> Result<(), sqlx::Error> {
+    // What one migration sets for its session is not meant for the next, nor for the ledger.
+    const FRESH: &str = r#"reset role; reset all; set search_path = "$user", public, extensions"#;
     let mut tx = connection.begin().await?;
+    sqlx::raw_sql(FRESH).execute(&mut *tx).await?;
     sqlx::raw_sql(AssertSqlSafe(sql.to_owned())).execute(&mut *tx).await?;
+    sqlx::raw_sql(FRESH).execute(&mut *tx).await?;
     sqlx::query(
         "insert into supabase_migrations.schema_migrations (version, name, statements) values ($1, $2, array[$3])",
     )

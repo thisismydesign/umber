@@ -142,6 +142,11 @@ async fn guards_what_supabase_guards_around_the_rest_api() {
     for (path, status) in [
         ("/rest/v1/lists", StatusCode::BAD_REQUEST),
         ("/rest/v1/lists?select=id&limit=1", StatusCode::BAD_REQUEST),
+        ("/rest/v1/lists?select=id,items(id)&items.id=eq.1", StatusCode::BAD_REQUEST),
+        ("/rest/v1/lists?items.or=(a.eq.1)", StatusCode::BAD_REQUEST),
+        ("/rest/v1/lists?not.or=(id.eq.1)", through),
+        ("/rest/v1/lists?data-%3E%3Ea.b=eq.1", through),
+        ("/rest/v1/lists?%22a.b%22=eq.1", through),
         ("/rest/v1/lists?id=eq.1", through),
         ("/rest/v1/lists?or=(id.eq.1,id.eq.2)", through),
     ] {
@@ -223,9 +228,16 @@ async fn lets_handlers_use_whichever_auth_service_answers() {
         }
     };
     let link = Json(json!({ "hashed_token": "h" }));
+    // Twice somebody else's link has replaced this one's.
+    let replaced = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(2));
     let verify = move |Json(body): Json<Value>| async move {
         assert_eq!(body, json!({ "type": "magiclink", "token_hash": "h" }));
-        Json(session)
+        let ordering = std::sync::atomic::Ordering::Relaxed;
+        if replaced.try_update(ordering, ordering, |left| left.checked_sub(1)).is_ok() {
+            let expired = json!({ "error_code": "otp_expired", "msg": "Expired" });
+            return (StatusCode::FORBIDDEN, Json(expired)).into_response();
+        }
+        Json(session).into_response()
     };
     let upstream = Router::new()
         .route("/base/admin/users", post(create))

@@ -53,7 +53,7 @@ use functions::Functions;
 use gateway::Addressing;
 use jwt::Jwt;
 use keys::ApiKeys;
-use plain_urls::{Peer, PlainUrls};
+use plain_urls::{Peer, PlainUrls, measure};
 use proxy::Proxy;
 use rest::Rest;
 use storage::Storage;
@@ -73,11 +73,14 @@ impl Ferrumbase {
         let jwt = Jwt::new(&config.jwt_secret, &config.previous_jwt_secrets);
         let keys = Arc::new(ApiKeys::new(&config, jwt.clone()));
 
+        let mut native_auth = None;
         let auth = match &config.auth {
             Backend::Native => {
                 let url = config.database_url_as("supabase_auth_admin");
                 let pool = db::pool(&url, config.max_connections)?;
-                Auth::new(&config, pool, jwt.clone()).router()
+                let auth = Arc::new(Auth::new(&config, pool, jwt.clone()));
+                native_auth = Some(auth.clone());
+                auth.router()
             }
             Backend::Proxy(upstream) => proxied(upstream),
         };
@@ -101,6 +104,7 @@ impl Ferrumbase {
                 site_url: config.site_url,
                 publishable_key: config.publishable_keys[0].clone(),
                 secret_key: config.secret_keys[0].clone(),
+                auth: native_auth,
                 services,
                 pool,
             },
@@ -150,7 +154,8 @@ impl Ferrumbase {
 
     /// Serves until the process is asked to stop, then finishes the requests under way.
     pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
-        let service = self.router().into_make_service_with_connect_info::<Peer>();
+        let service =
+            self.router().layer(from_fn(measure)).into_make_service_with_connect_info::<Peer>();
         axum::serve(PlainUrls(listener), service).with_graceful_shutdown(stopped()).await
     }
 }

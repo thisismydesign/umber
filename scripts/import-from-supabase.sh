@@ -12,6 +12,7 @@
 # already out keep working too.
 set -euo pipefail
 : "${SOURCE_DATABASE_URL:?}" "${TARGET_DATABASE_URL:?}"
+if [ -n "${SOURCE_STORAGE_DIR:-}" ]; then : "${TARGET_STORAGE_DIR:?}"; fi
 
 source() { psql "$SOURCE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -q "$@"; }
 target() { psql "$TARGET_DATABASE_URL" -X -v ON_ERROR_STOP=1 -q "$@"; }
@@ -52,11 +53,13 @@ for schema in ${SCHEMAS:-public}; do
   echo "\\i $work/$schema.sql" >> "$work/import.sql"
 done
 echo "commit;" >> "$work/import.sql"
-target -f "$work/import.sql" > /dev/null
 
+# Files first: without rows they are harmless, and this can run again.
 if [ -n "${SOURCE_STORAGE_DIR:-}" ]; then
-  mkdir -p "${TARGET_STORAGE_DIR:?}"
+  mkdir -p "$TARGET_STORAGE_DIR"
   cp -a "$SOURCE_STORAGE_DIR/." "$TARGET_STORAGE_DIR/"
 fi
+target -f "$work/import.sql" > /dev/null
+
 echo "Imported $(target -Atc 'select count(*) from auth.users') users and" \
   "$(target -Atc 'select count(*) from storage.objects') files"

@@ -262,6 +262,13 @@ describe("writing", () => {
         [400, "21000", `${verb} requires a WHERE clause`],
       );
     }
+    // A filter on what is embedded in the answer is none on what is deleted.
+    const embedded = await http("/rest/v1/lists?select=id,items(id)&items.amount=eq.1", {
+      method: "DELETE",
+      token,
+      headers: { Prefer: "return=representation" },
+    });
+    assert.deepEqual([embedded.status, embedded.body.code], [400, "21000"]);
   });
 });
 

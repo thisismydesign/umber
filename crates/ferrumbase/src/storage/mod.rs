@@ -53,6 +53,7 @@ impl Storage {
 
     pub fn router(self) -> Router {
         Router::new()
+            // Uploads are measured as they are written; everything else is JSON, under the usual limit.
             .route("/status", get(|| async { StatusCode::OK }))
             .route("/bucket", get(buckets::list).post(buckets::create))
             .route("/bucket/{id}", get(buckets::get).put(buckets::update).delete(buckets::delete))
@@ -64,7 +65,9 @@ impl Storage {
             .route("/object/sign/{bucket}/{*name}", get(objects::read_signed).post(objects::sign))
             .route(
                 "/object/upload/sign/{bucket}/{*name}",
-                put(objects::upload_signed).post(objects::sign_upload),
+                put(objects::upload_signed)
+                    .post(objects::sign_upload)
+                    .layer(DefaultBodyLimit::disable()),
             )
             .route("/object/public/{bucket}/{*name}", get(objects::read_public))
             .route("/object/authenticated/{bucket}/{*name}", get(objects::read))
@@ -76,11 +79,11 @@ impl Storage {
                 get(objects::read)
                     .post(objects::upload)
                     .put(objects::replace)
-                    .delete(objects::remove_one),
+                    .delete(objects::remove_one)
+                    .layer(DefaultBodyLimit::disable()),
             )
             .fallback(fallback)
             .layer(from_fn_with_state(self.file_size_limit, read_out))
-            .layer(DefaultBodyLimit::disable())
             .with_state(Arc::new(self))
     }
 

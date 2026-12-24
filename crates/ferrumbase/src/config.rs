@@ -97,7 +97,7 @@ impl Config {
             otp_expiry: 3600,
             min_password_length: 8,
             enable_signup: false,
-            auth_rate_limit: 100,
+            auth_rate_limit: 30,
             trust_forwarded_for: false,
             storage_dir: "storage".into(),
             file_size_limit: 50 * 1024 * 1024,
@@ -206,6 +206,18 @@ impl Config {
             let url = Url::parse(url).map_err(|e| ConfigError::Invalid(name, e.to_string()))?;
             if !matches!(url.scheme(), "http" | "https") {
                 return Err(ConfigError::Invalid(name, "want an http or https URL".into()));
+            }
+        }
+        for allowed in &self.redirect_urls {
+            // `https://app.example*` would also match `https://app.example.evil`.
+            let host_ends = allowed.split_once("://").is_some_and(|(_, rest)| {
+                rest.find('*').is_none_or(|star| rest[..star].contains('/'))
+            });
+            if !host_ends {
+                return Err(ConfigError::Invalid(
+                    "FERRUMBASE_REDIRECT_URLS",
+                    format!("{allowed}: want a URL, with `*` only after the host's slash"),
+                ));
             }
         }
         for (name, empty) in [

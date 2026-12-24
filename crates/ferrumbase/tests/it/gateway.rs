@@ -265,6 +265,6 @@ async fn lets_handlers_use_whichever_auth_service_answers() {
 #[tokio::test]
 async fn says_when_a_service_has_no_backend_yet() {
     let app = App::start().await;
-    let answer = app.call("GET", "/auth/v1/user").key(PUBLISHABLE_KEY);
+    let answer = app.call("GET", "/rest/v1/lists").key(PUBLISHABLE_KEY);
     assert_eq!(answer.send().await.status, StatusCode::NOT_IMPLEMENTED);
 }

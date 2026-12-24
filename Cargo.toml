@@ -15,6 +15,7 @@ ferrumbase-testing = { path = "crates/ferrumbase-testing" }
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
+bcrypt = "0.19"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"

@@ -29,6 +29,12 @@
 | `FERRUMBASE_REDIRECT_URLS` | | Other addresses auth links may return to; a trailing `*` matches the rest |
 | `FERRUMBASE_AUTH_URL`, `FERRUMBASE_REST_URL` | | GoTrue and PostgREST, when they answer instead of this process |
 | `FERRUMBASE_FUNCTIONS` | | `name=http://127.0.0.1:9000,…`: functions served by other processes |
+| `FERRUMBASE_JWT_EXPIRY` | `3600` | Seconds an access token lasts |
+| `FERRUMBASE_REFRESH_REUSE_INTERVAL` | `10` | Seconds a used refresh token still answers |
+| `FERRUMBASE_OTP_EXPIRY` | `3600` | Seconds a one-time token lasts |
+| `FERRUMBASE_MIN_PASSWORD_LENGTH` | `8` | |
+| `FERRUMBASE_ENABLE_SIGNUP` | `false` | Public sign-up, with no address confirmed |
+| `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins and verifications per address in five minutes; `0` is no limit. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
 | `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default |
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
 | `FERRUMBASE_MAX_CONNECTIONS` | `10` | Per database role |
@@ -43,6 +49,8 @@
 - To rotate the JWT secret, move it to `FERRUMBASE_PREVIOUS_JWT_SECRETS` and set a new one. Sessions and storage links signed before stay valid until they expire; then drop it.
 
 ## With GoTrue and PostgREST
+
+Either can answer in this server's place: set its URL. The database is the same, so changing over is stopping one and starting the other, in both directions; sessions and passwords carry over. `compat/restart.test.ts` does it.
 
 Both run as native binaries on private addresses; `scripts/fetch-services.sh` downloads the versions the suite tests. Order matters:
 

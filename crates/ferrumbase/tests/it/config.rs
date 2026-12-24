@@ -90,6 +90,8 @@ fn says_what_is_wrong_with_a_value() {
         ("FERRUMBASE_SCHEMAS", ",", "FERRUMBASE_SCHEMAS is required"),
         ("FERRUMBASE_PUBLIC_URL", "api.example", "relative URL"),
         ("FERRUMBASE_SITE_URL", "ftp://app.example", "want an http or https URL"),
+        ("FERRUMBASE_REDIRECT_URLS", "https://a.example*", "after the host's slash"),
+        ("FERRUMBASE_REDIRECT_URLS", "a.example/*", "want a URL"),
         ("FERRUMBASE_FUNCTIONS", "prices", "want name=url"),
         ("FERRUMBASE_FUNCTIONS", "prices=ftp://x", "want http://host:port"),
         ("FERRUMBASE_AUTH_URL", "https://auth", "want http://host:port"),

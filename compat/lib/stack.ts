@@ -30,6 +30,8 @@ export type Stack = {
   /** By name, for measuring. */
   processes: Record<string, number>;
   stop: () => Promise<void>;
+  /** Stops every process and starts another combination on the same database and files. */
+  restart: (backend: Backend, env?: Record<string, string>) => Promise<void>;
 };
 
 export type Options = {
@@ -66,6 +68,7 @@ async function startReference(): Promise<Stack> {
     databaseUrl: status.DB_URL,
     processes: {},
     stop: async () => void (await cli("stop", "--no-backup")),
+    restart: () => Promise.reject(new Error("The reference has only one combination")),
   };
 }
 
@@ -103,20 +106,28 @@ async function startFerrumbase(
   const { username, password } = new URL(adminUrl);
   const databaseUrl = as(username, password);
   const storage = await mkdtemp(join(tmpdir(), "ferrumbase-storage-"));
-  const children: ChildProcess[] = [];
+  const port = options.port ?? (await freePort());
+  const url = `http://127.0.0.1:${port}`;
+  const processes: Record<string, number> = {};
+  let children: ChildProcess[] = [];
 
   const admin = async (sql: string) => {
     const client = new pg.Client(adminUrl);
     await client.connect();
     await client.query(sql).finally(() => client.end());
   };
-  const stop = async () => {
+  const quit = async () => {
     for (const child of children.toReversed()) {
       if (child.exitCode !== null) continue;
       const gone = new Promise((done) => child.once("exit", done));
       child.kill("SIGTERM");
       await gone;
     }
+    children = [];
+    for (const name of Object.keys(processes)) delete processes[name];
+  };
+  const stop = async () => {
+    await quit();
     await admin(`drop database if exists ${database} with (force)`);
     await rm(storage, { recursive: true, force: true });
   };
@@ -131,19 +142,12 @@ async function startFerrumbase(
     return child.pid!;
   };
 
-  try {
-    await admin(`create database ${database}`);
-    const env = {
-      ...process.env,
-      ADMIN_DATABASE_URL: databaseUrl,
-      DATABASE_URL: as("authenticator", SERVICE_PASSWORD),
-    };
-    const migrations = options.migrations ?? join(ROOT, "compat/supabase/migrations");
-    await run(options.migrate ?? binary, ["migrate", migrations], { env });
-
-    const processes: Record<string, number> = {};
-    const port = options.port ?? (await freePort());
-    const url = `http://127.0.0.1:${port}`;
+  const env = {
+    ...process.env,
+    ADMIN_DATABASE_URL: databaseUrl,
+    DATABASE_URL: as("authenticator", SERVICE_PASSWORD),
+  };
+  const serve = async (services: { auth: string; rest: string }, extra = {}) => {
     const upstream: Record<string, string> = {};
     if (services.auth === "gotrue") {
       const at = await freePort();
@@ -192,9 +196,17 @@ async function startFerrumbase(
         FERRUMBASE_AUTH_RATE_LIMIT: "0",
         ...upstream,
         ...options.env,
+        ...extra,
       },
       `${url}/healthz`,
     );
+  };
+
+  try {
+    await admin(`create database ${database}`);
+    const migrations = options.migrations ?? join(ROOT, "compat/supabase/migrations");
+    await run(options.migrate ?? binary, ["migrate", migrations], { env });
+    await serve(services);
     return {
       url,
       publishableKey: PUBLISHABLE_KEY,
@@ -202,6 +214,12 @@ async function startFerrumbase(
       databaseUrl,
       processes,
       stop,
+      restart: async (backend, extra) => {
+        const services = BACKENDS[backend];
+        if (!services) throw new Error("Only this server's own combinations share a database");
+        await quit();
+        await serve(services, extra);
+      },
     };
   } catch (error) {
     await stop();

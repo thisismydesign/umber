@@ -176,6 +176,15 @@ describe("the signed-in user", () => {
     assert.equal((await signIn("another password")).error, null);
   });
 
+  test("ends their other sessions with a new password", async () => {
+    const { email, db, session } = await newUser();
+    const other = await client().auth.signInWithPassword({ email, password: PASSWORD });
+    assert.equal((await db.auth.updateUser({ password: "another password" })).error, null);
+    const status = async (token: string) => (await http("/auth/v1/user", { token })).status;
+    assert.equal(await status(session.access_token), 200);
+    assert.equal(await status(other.data.session!.access_token), 403);
+  });
+
   test("is signed out here, elsewhere or everywhere", async () => {
     const { email, db, session } = await newUser();
     const other = client();
@@ -272,6 +281,45 @@ describe("administration", () => {
     ]);
     assert.deepEqual(await create({}), [400, "validation_failed"]);
     assert.deepEqual(await create({ email: "not an address" }), [400, "validation_failed"]);
+    const long = { email: anyEmail(), password: "a".repeat(73) };
+    assert.deepEqual(await create(long), [400, "validation_failed"]);
+  });
+
+  test("keeps out users who are banned or have not confirmed their address", async () => {
+    const [banned, unconfirmed] = [anyEmail(), anyEmail()];
+    const made = await admin.auth.admin.createUser({
+      email: banned,
+      password: PASSWORD,
+      email_confirm: true,
+      ban_duration: "1h",
+    });
+    await admin.auth.admin.createUser({ email: unconfirmed, password: PASSWORD });
+    const signIn = async (email: string) =>
+      (await client().auth.signInWithPassword({ email, password: PASSWORD })).error?.code;
+    assert.equal(await signIn(banned), "user_banned");
+    assert.equal(await signIn(unconfirmed), "email_not_confirmed");
+    await admin.auth.admin.updateUserById(made.data.user!.id, { ban_duration: "none" });
+    assert.equal(await signIn(banned), undefined);
+  });
+
+  test("takes password hashes from elsewhere", async () => {
+    const email = anyEmail();
+    // bcrypt of "password123", cost 10.
+    const password_hash = "$2a$10$ofh6nGFKLyL.nutmZZu3xep.ZRiV8eFZOovGzgtQamKT2qharvPxu";
+    const made = await admin.auth.admin.createUser({ email, password_hash, email_confirm: true });
+    assert.equal(made.error, null);
+    const signedIn = await client().auth.signInWithPassword({ email, password: "password123" });
+    assert.equal(signedIn.error, null);
+  });
+
+  test("merges metadata, and drops what is set to null", async () => {
+    const { id } = await newUser();
+    const update = async (user_metadata: object) => {
+      const { data } = await admin.auth.admin.updateUserById(id, { user_metadata });
+      return data.user?.user_metadata;
+    };
+    await update({ email_verified: null, a: { b: 1 }, c: 1 });
+    assert.deepEqual(await update({ a: null, d: 2 }), { c: 1, d: 2 });
   });
 
   test("pages through users", async () => {

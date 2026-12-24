@@ -14,6 +14,7 @@
 //! # }
 //! ```
 
+mod auth;
 mod bootstrap;
 mod client;
 mod config;
@@ -46,6 +47,7 @@ pub use gateway::ClientAddr;
 pub use keys::{PUBLISHABLE_PREFIX, SECRET_PREFIX, generate as generate_key};
 pub use sqlx;
 
+use auth::Auth;
 use functions::Functions;
 use gateway::Addressing;
 use jwt::Jwt;
@@ -70,7 +72,11 @@ impl Ferrumbase {
         let keys = Arc::new(ApiKeys::new(&config, jwt.clone()));
 
         let auth = match &config.auth {
-            Backend::Native => unavailable("Auth"),
+            Backend::Native => {
+                let url = config.database_url_as("supabase_auth_admin");
+                let pool = db::pool(&url, config.max_connections)?;
+                Auth::new(&config, pool, jwt.clone()).router()
+            }
             Backend::Proxy(upstream) => proxied(upstream),
         };
         let rest = match &config.rest {

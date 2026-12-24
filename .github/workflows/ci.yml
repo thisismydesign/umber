@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [supabase, gotrue_postgrest]
+        backend: [supabase, gotrue_postgrest, postgrest]
     services:
       postgres: *postgres
     steps:
@@ -78,6 +78,8 @@ jobs:
         env:
           SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
       - run: pnpm run compat ${{ matrix.backend }}
+      - run: pnpm run compat:restart
+        if: matrix.backend == 'postgrest'
 
   # An application's own browser and agent tests, unchanged, against its example here.
   stash:
@@ -85,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [gotrue_postgrest]
+        backend: [gotrue_postgrest, postgrest]
     services:
       postgres: *postgres
     steps:

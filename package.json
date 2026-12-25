@@ -13,9 +13,10 @@
     "compat": "node compat/run.ts",
     "compat:restart": "node --test compat/restart.test.ts",
     "compat:import": "node --test compat/import.test.ts",
+    "compat:huddle": "node --test compat/huddle.test.ts",
     "compat:differential": "node --test compat/differential.test.ts",
-    "lint": "prettier --check bench compat package.json",
-    "lint:fix": "prettier --write bench compat package.json",
+    "lint": "prettier --check bench compat examples/huddle/web package.json",
+    "lint:fix": "prettier --write bench compat examples/huddle/web package.json",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
@@ -23,6 +24,7 @@
     "@types/node": "^24.10.0",
     "@types/pg": "^8.15.0",
     "pg": "^8.16.0",
+    "playwright-core": "1.64.1",
     "prettier": "^3.8.4",
     "typescript": "^5.9.0"
   }

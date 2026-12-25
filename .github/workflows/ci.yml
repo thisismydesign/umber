@@ -118,6 +118,28 @@ jobs:
           name: ${{ matrix.app }}-${{ matrix.backend }}-traces
           path: .bin/${{ matrix.app }}/test-results/
 
+  # Two people use the example application in a browser.
+  huddle:
+    runs-on: ubuntu-latest
+    services:
+      postgres: *postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run compat:huddle
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: huddle-screenshots
+          path: .bin/huddle/
+
   # From Supabase to this server with the documented script.
   import:
     runs-on: ubuntu-latest

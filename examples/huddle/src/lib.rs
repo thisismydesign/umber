@@ -1,0 +1,115 @@
+//! Huddle's page, and the one thing a browser cannot ask the services for itself: a list's calendar feed.
+
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use chrono::{NaiveDate, Utc};
+use ferrumbase::sqlx;
+use ferrumbase::{Access, Caller, Context, Ferrumbase};
+use serde_json::json;
+use uuid::Uuid;
+
+/// Mounts the calendar at `/functions/v1/calendar/<token>`.
+pub fn extend(app: Ferrumbase) -> Ferrumbase {
+    app.function("calendar", Access::Public, |context| {
+        Router::new().route("/{token}", get(calendar)).with_state(context)
+    })
+}
+
+/// The page beside the API it uses, on one address.
+pub fn site(app: Ferrumbase) -> Router {
+    let app = extend(app);
+    pages(app.context()).fallback_service(app.router())
+}
+
+fn pages(context: &Context) -> Router {
+    let config = Json(json!({ "key": context.publishable_key }));
+    let typed = |kind: &'static str| [(header::CONTENT_TYPE, kind)];
+    let (script, style) = (|| typed("text/javascript"), || typed("text/css"));
+    let (page, client) = ((script(), include_str!("../web/app.js")), script());
+    let style = (style(), include_str!("../web/style.css"));
+    Router::new()
+        .route("/", get(async || Html(include_str!("../web/index.html"))))
+        .route("/app.js", get(async move || page))
+        .route("/style.css", get(async move || style))
+        .route("/config.json", get(async move || config))
+        .route("/supabase.js", get(async move || (client, supabase_js().await)))
+}
+
+/// The client as `pnpm install` left it, so the page needs no other site.
+async fn supabase_js() -> String {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../node_modules/@supabase/supabase-js/dist/umd/supabase.js"
+    );
+    let missing = "throw new Error('Run `pnpm install` first')";
+    tokio::fs::read_to_string(path).await.unwrap_or(missing.into())
+}
+
+/// Id, title, notes and day.
+type Due = (Uuid, String, String, NaiveDate);
+
+/// Open tasks with a date, for a calendar to subscribe to. It cannot sign in, so the address is the secret.
+async fn calendar(State(context): State<Context>, Path(token): Path<String>) -> Response {
+    match due(&context, token.trim_end_matches(".ics")).await {
+        Ok(Some((name, tasks))) => {
+            let kind = [(header::CONTENT_TYPE, "text/calendar; charset=utf-8")];
+            (kind, feed(&name, &tasks)).into_response()
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, "No such calendar").into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    }
+}
+
+async fn due(context: &Context, token: &str) -> Result<Option<(String, Vec<Due>)>, sqlx::Error> {
+    let mut tx = context.begin(&Caller::service()).await?;
+    let list: Option<(Uuid, String)> =
+        sqlx::query_as("select id, name from public.lists where calendar_token = $1")
+            .bind(token)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((list, name)) = list else { return Ok(None) };
+    let tasks = sqlx::query_as(
+        "select id, title, notes, due from public.tasks
+         where list_id = $1 and due is not null and not done order by due, created_at",
+    )
+    .bind(list)
+    .fetch_all(&mut *tx)
+    .await?;
+    Ok(Some((name, tasks)))
+}
+
+/// iCalendar, RFC 5545: whole-day events, lines ended by CRLF.
+fn feed(name: &str, tasks: &[Due]) -> String {
+    let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+    let mut lines = vec![
+        "BEGIN:VCALENDAR".into(),
+        "VERSION:2.0".into(),
+        "PRODID:-//Ferrumbase//Huddle//EN".into(),
+        format!("X-WR-CALNAME:{}", escaped(name)),
+    ];
+    for (id, title, notes, day) in tasks {
+        lines.extend([
+            "BEGIN:VEVENT".into(),
+            format!("UID:{}@huddle", id),
+            format!("DTSTAMP:{stamp}"),
+            format!("DTSTART;VALUE=DATE:{}", day.format("%Y%m%d")),
+            format!("SUMMARY:{}", escaped(title)),
+            format!("DESCRIPTION:{}", escaped(notes)),
+            "END:VEVENT".into(),
+        ]);
+    }
+    lines.push("END:VCALENDAR\r\n".into());
+    lines.join("\r\n")
+}
+
+fn escaped(text: &str) -> String {
+    let mut text = text.replace("\r\n", "\n");
+    for (plain, quoted) in [("\\", r"\\"), (";", r"\;"), (",", r"\,"), ("\n", r"\n"), ("\r", r"\n")]
+    {
+        text = text.replace(plain, quoted);
+    }
+    text
+}

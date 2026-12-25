@@ -1,0 +1,20 @@
+# Huddle
+
+Task lists people share: assign, date, comment, attach a photo, search, invite by link, subscribe from a calendar. A panel beside the page shows each request it makes, so what the server does is in plain sight.
+
+```bash
+examples/huddle/run.sh    # needs Rust, pnpm and Docker; then open http://127.0.0.1:8000
+```
+
+`ADMIN_DATABASE_URL` uses a PostgreSQL of your own instead of one in Docker.
+
+| Feature | Where it is used |
+| --- | --- |
+| Auth | Accounts and sessions |
+| Row security | A list and all on it, for its members only: `migrations/` |
+| REST | Tasks with who they are for and a count of comments, a computed `progress`, full-text search, CSV |
+| Functions in the database | `join_list`, which an invitation calls |
+| Storage | Photos in a private bucket, by signed link |
+| Handlers in Rust | The calendar feed: `src/lib.rs` |
+
+`pnpm run compat:huddle` has two people use it in a browser.

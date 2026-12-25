@@ -39,6 +39,7 @@ pnpm run compat gotrue_postgrest               # with GoTrue and PostgREST behin
 pnpm run compat postgrest                      # with PostgREST behind it
 pnpm run compat:differential                   # the same requests to PostgREST and this server, answers compared whole
 pnpm run compat:restart                        # what survives a restart and a change of backend
+pnpm run compat:huddle                         # two people use examples/huddle in a browser; screenshots in .bin/huddle
 pnpm run compat:import                         # moving an application over from Supabase
 scripts/clean-machine.sh                       # the suite on a machine with PostgreSQL and the binary alone
 node bench/run.ts                              # see docs/benchmarks.md
@@ -52,6 +53,7 @@ COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, 
 - MUST NOT read `.env`; document new variables in `.env.example` and `docs/deploy.md`.
 - Tests MUST use disposable databases, made-up users and local secrets.
 - Every line of the product MUST be covered; a line that cannot be reached SHOULD NOT exist.
+- A feature SHOULD be used in `examples/huddle` and by its browser test.
 - A difference from Supabase MUST be either fixed or listed in `docs/compatibility.md`. New behaviour MUST first pass in `compat/` against Supabase itself.
 - What is not supported MUST fail and say so.
 - Row security in PostgreSQL decides who sees what; Rust code MUST NOT second-guess it.

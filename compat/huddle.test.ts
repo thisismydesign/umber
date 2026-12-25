@@ -1,0 +1,178 @@
+// Two people use Huddle in a browser, against a disposable database.
+
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { after, before, test } from "node:test";
+import { crc32, deflateSync } from "node:zlib";
+import { type Browser, type Page, chromium } from "playwright-core";
+import { type Stack, start } from "./lib/stack.ts";
+
+const root = resolve(import.meta.dirname, "..");
+const shots = join(root, ".bin/huddle");
+let stack: Stack;
+let browser: Browser;
+let ada: Page;
+let bo: Page;
+const problems: string[] = [];
+
+before(async () => {
+  stack = await start("native", {
+    binary: join(root, "target/release/huddle"),
+    migrate: join(root, "target/release/ferrumbase"),
+    migrations: join(root, "examples/huddle/migrations"),
+    env: { FERRUMBASE_ENABLE_SIGNUP: "true" },
+  });
+  // Runners ship Chrome.
+  browser = await chromium.launch({ channel: process.env.CI ? "chrome" : undefined });
+  await mkdir(shots, { recursive: true });
+  [ada, bo] = [await visit("Ada"), await visit("Bo")];
+});
+after(async () => {
+  await browser?.close();
+  await stack?.stop();
+});
+
+async function visit(name: string) {
+  const context = await browser.newContext({ viewport: { width: 1360, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  page.on("pageerror", (error) => problems.push(`${name}: ${error.message}`));
+  page.on("console", (line) => {
+    if (line.type() === "error") problems.push(`${name}: ${line.text()}`);
+  });
+  await page.goto(stack.url);
+  return page;
+}
+
+async function signUp(page: Page, name: string) {
+  await page.getByLabel("Your name").fill(name);
+  await page.getByLabel("Email").fill(`${name.toLowerCase()}@example.test`);
+  await page.getByLabel("Password").fill("a long password");
+  await page.getByRole("button", { name: "Create account" }).click();
+}
+
+const task = (page: Page, title: string) => page.locator(".tasks li").filter({ hasText: title });
+const shot = (page: Page, name: string) => page.screenshot({ path: join(shots, `${name}.png`) });
+
+test("starts a list and puts tasks on it", async () => {
+  await signUp(ada, "Ada");
+  await ada.getByLabel("New list").fill("Trip to Rome");
+  await ada.getByRole("button", { name: "Add list" }).click();
+  for (const title of ["Book a train", "Find a flat near Testaccio", "Pack, lightly"]) {
+    await ada.getByLabel("New task").fill(title);
+    await ada.getByRole("button", { name: "Add", exact: true }).click();
+    await task(ada, title).waitFor();
+  }
+  await ada.getByText("0/3").waitFor();
+});
+
+test("gives a task notes, a day, somebody and a photo", async () => {
+  await ada.getByRole("button", { name: "Book a train" }).click();
+  await ada
+    .getByLabel("Photo")
+    .setInputFiles({ name: "map.png", mimeType: "image/png", buffer: png(600, 400) });
+  await ada.getByText("Photo added").waitFor();
+  await ada.getByLabel("Notes").fill("Before the prices go up");
+  await ada.getByLabel("Due").fill("2027-03-01");
+  await ada.getByRole("combobox", { name: "For" }).selectOption("Ada");
+  await ada.getByRole("button", { name: "Save" }).click();
+  await task(ada, "Book a train").getByText("2027-03-01").waitFor();
+  const photo = task(ada, "Book a train").locator("img");
+  await photo.waitFor();
+  const width = await photo.evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    return image.naturalWidth;
+  });
+  assert.equal(width, 600);
+});
+
+test("lets somebody in by invitation, and nobody without one", async () => {
+  await signUp(bo, "Bo");
+  await bo.getByRole("heading", { name: "Start a list" }).waitFor();
+  assert.equal(await bo.locator("nav .list").count(), 0);
+  await bo.goto(`${stack.url}/#join=${"0".repeat(32)}`);
+  await bo.reload();
+  await bo.getByText("no longer good").waitFor();
+  const code = (await rest(ada, "lists?select=invite_code"))[0].invite_code;
+  await bo.goto(`${stack.url}/#join=${code}`);
+  await bo.reload();
+  await task(bo, "Book a train").locator("img").waitFor();
+  assert.equal(await bo.locator(".people .avatar").count(), 2);
+});
+
+test("shows one what the other did", async () => {
+  await task(bo, "Find a flat").getByRole("checkbox").check();
+  await bo.getByText("1/3").waitFor();
+  await bo.getByRole("button", { name: "Pack, lightly" }).click();
+  await bo.getByLabel("Comment").fill("One bag each?");
+  await bo.getByLabel("Comment").press("Enter");
+  await bo.getByRole("button", { name: "Cancel" }).click();
+  await ada.reload();
+  await ada.getByText("1/3").waitFor();
+  assert.equal(await task(ada, "Find a flat").count(), 0);
+  await task(ada, "Pack, lightly").getByText("1 comment").waitFor();
+  await ada.getByRole("button", { name: "Pack, lightly" }).click();
+  await ada.getByText("One bag each?").waitFor();
+  await ada.getByRole("button", { name: "Cancel" }).click();
+  await shot(ada, "list");
+});
+
+test("searches, and hands the list to a calendar", async () => {
+  await ada.getByLabel("Search").fill("prices");
+  await task(ada, "Pack, lightly").waitFor({ state: "detached" });
+  assert.equal(await ada.locator(".tasks li").count(), 1);
+  const token = (await rest(ada, "lists?select=calendar_token"))[0].calendar_token;
+  const feed = await fetch(`${stack.url}/functions/v1/calendar/${token}.ics`);
+  assert.match(await feed.text(), /DTSTART;VALUE=DATE:20270301\r\nSUMMARY:Book a train/);
+});
+
+test("signs out, and in again", async () => {
+  await ada.getByRole("button", { name: "Sign out" }).click();
+  await ada.getByLabel("Email").fill("ada@example.test");
+  await ada.getByLabel("Password").fill("not it at all");
+  await ada.getByRole("button", { name: "Sign in" }).click();
+  await ada.getByText("Invalid login credentials").waitFor();
+  problems.splice(0, problems.length, ...problems.filter((line) => !line.includes("400")));
+  await ada.getByLabel("Password").fill("a long password");
+  await ada.getByRole("button", { name: "Sign in" }).click();
+  await task(ada, "Book a train").waitFor();
+});
+
+test("asks for nothing that fails", () => assert.deepEqual(problems, []));
+
+/** As the page would, with its own session. */
+const rest = (page: Page, path: string) =>
+  page.evaluate(async (path) => {
+    const stored = Object.keys(localStorage).find((name) => name.endsWith("-auth-token"))!;
+    const { access_token } = JSON.parse(localStorage[stored]);
+    const { key } = await (await fetch("/config.json")).json();
+    const headers = { apikey: key, authorization: `Bearer ${access_token}` };
+    return (await fetch(`/rest/v1/${path}`, { headers })).json();
+  }, path);
+
+/** A picture of a gradient. */
+function png(width: number, height: number): Buffer {
+  const rows = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++)
+      rows.set([(x * 255) / width, (y * 255) / height, 140], y * (width * 3 + 1) + 1 + x * 3);
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const parts = [
+    part("IHDR", head),
+    part("IDAT", deflateSync(rows)),
+    part("IEND", Buffer.alloc(0)),
+  ];
+  return Buffer.concat([signature, ...parts]);
+}
+function part(kind: string, data: Buffer): Buffer {
+  const body = Buffer.concat([Buffer.from(kind), data]);
+  const [length, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+  length.writeUInt32BE(data.length);
+  sum.writeUInt32BE(crc32(body));
+  return Buffer.concat([length, body, sum]);
+}

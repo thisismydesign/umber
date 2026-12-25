@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Huddle</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/supabase.js" defer></script>
+    <script src="/app.js" type="module"></script>
+  </head>
+  <body>
+    <main id="app"></main>
+    <aside id="wire" aria-label="What the page asks the server">
+      <header>
+        <h2>Under the hood</h2>
+        <button id="wire-toggle" aria-expanded="true">Hide</button>
+      </header>
+      <ol id="calls"></ol>
+    </aside>
+    <dialog id="task"></dialog>
+    <div id="toast" role="status"></div>
+  </body>
+</html>

@@ -83,7 +83,9 @@ async function supabase(full: boolean): Promise<Target> {
     text = text.replace(/\[(studio|local_smtp|analytics)\]\nenabled = false/g, (_, name) => {
       return `[${name}]\nenabled = true\nport = ${ports[name as keyof typeof ports]}`;
     });
-    text = text.replace(/\[(realtime|edge_runtime)\]\nenabled = false/g, "[$1]\nenabled = true");
+  } else {
+    const extras = /\[(realtime|edge_runtime|storage\.image_transformation)\]\nenabled = true/g;
+    text = text.replace(extras, "[$1]\nenabled = false");
   }
   writeFileSync(config, text);
   const cli = (...args: string[]) => run("supabase", [...args, "--workdir", workdir]);

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Huddle on this machine: its own PostgreSQL in Docker, or the one ADMIN_DATABASE_URL names. Keys stay in .huddle.env.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+[ -d node_modules ] || pnpm install --frozen-lockfile
+if [ -z "${ADMIN_DATABASE_URL:-}" ]; then
+  docker start huddle-pg 2>/dev/null || docker run -d --name huddle-pg \
+    -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:26432:5432 postgres:17
+  until docker exec huddle-pg pg_isready -qh 127.0.0.1; do sleep 0.5; done
+  export ADMIN_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:26432/postgres
+fi
+cargo build --release -p ferrumbase-server -p huddle
+env=examples/huddle/.huddle.env
+[ -f $env ] || {
+  (umask 077 && target/release/ferrumbase keys > $env)
+  echo "DATABASE_PASSWORD=$(openssl rand -hex 16)" >> $env
+}
+set -a
+. $env
+DATABASE_URL="postgres://authenticator:$DATABASE_PASSWORD@${ADMIN_DATABASE_URL##*@}"
+FERRUMBASE_ENABLE_SIGNUP=${FERRUMBASE_ENABLE_SIGNUP:-true}
+FERRUMBASE_STORAGE_DIR=${FERRUMBASE_STORAGE_DIR:-examples/huddle/storage}
+FERRUMBASE_LISTEN=${FERRUMBASE_LISTEN:-127.0.0.1:8000}
+FERRUMBASE_PUBLIC_URL=${FERRUMBASE_PUBLIC_URL:-http://$FERRUMBASE_LISTEN}
+FERRUMBASE_SITE_URL=${FERRUMBASE_SITE_URL:-$FERRUMBASE_PUBLIC_URL}
+exec target/release/huddle

@@ -31,4 +31,6 @@ Idle, it takes 10 MiB beside PostgreSQL's 61, where a trimmed local Supabase tak
 
 ## Running it
 
+[Huddle](examples/huddle) is a small application to try it with: `examples/huddle/run.sh`.
+
 See [`docs/deploy.md`](docs/deploy.md) to deploy, [`docs/technical.md`](docs/technical.md) for how it is put together and [`AGENTS.md`](AGENTS.md) to work on it.

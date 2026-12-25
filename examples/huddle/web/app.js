@@ -1,0 +1,522 @@
+// Huddle: shared task lists. Every feature of the backend it uses shows up in the panel on the right.
+
+const { key } = await (await fetch("/config.json")).json();
+const settings = await (await fetch("/auth/v1/settings", { headers: { apikey: key } })).json();
+const $ = (id) => document.getElementById(id);
+
+/** An element; text goes in as text, so nothing people write can become markup. */
+function h(tag, props = {}, ...children) {
+  const element = Object.assign(document.createElement(tag), props);
+  for (const [name, value] of Object.entries(props.data ?? {})) element.dataset[name] = value;
+  if (props.label) element.setAttribute("aria-label", props.label);
+  element.append(...children.flat().filter((child) => child !== null && child !== false));
+  return element;
+}
+
+// The panel
+
+const SERVICES = {
+  auth: "Auth",
+  rest: "Data",
+  storage: "Storage",
+  functions: "Function",
+  graphql: "GraphQL",
+};
+function report(service, what, outcome = "") {
+  const time = new Date().toLocaleTimeString();
+  $("calls").prepend(
+    h(
+      "li",
+      { data: { service } },
+      h("b", {}, service),
+      h("code", {}, what),
+      h("small", {}, `${outcome} ${time}`),
+    ),
+  );
+  while ($("calls").children.length > 60) $("calls").lastChild.remove();
+}
+async function reported(input, init) {
+  const since = performance.now();
+  const response = await fetch(input, init);
+  const url = new URL(input.url ?? input, location.origin);
+  const [, service, , ...rest] = url.pathname.split("/");
+  const query = decodeURIComponent(url.search).replace(/token=[^&]+/, "token=…");
+  const path = `${init?.method ?? "GET"} /${rest.join("/")}${query}`;
+  const took = `${response.status} · ${Math.round(performance.now() - since)} ms ·`;
+  report(SERVICES[service] ?? service, path.length > 160 ? `${path.slice(0, 160)}…` : path, took);
+  return response;
+}
+
+const db = supabase.createClient(location.origin, key, { global: { fetch: reported } });
+
+function toast(message) {
+  $("toast").textContent = message;
+  $("toast").classList.add("shown");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => $("toast").classList.remove("shown"), 4000);
+}
+/** The data of an answer, or an end to whatever was going on. */
+async function ok(request) {
+  const { data, error } = await request;
+  if (error) {
+    toast(error.message);
+    throw error;
+  }
+  return data;
+}
+
+// What is on screen
+
+const state = { me: null, lists: [], list: null, tasks: [], members: [], view: "open", search: "" };
+const thumbnails = new Map();
+
+const mine = () =>
+  state.members.find((member) => member.user_id === state.me.id)?.profile.name ?? "Someone";
+const initials = (name) =>
+  name
+    .split(/\s+/)
+    .map((word) => word[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+const hue = (id) => [...id].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 360, 7);
+const avatar = (id, name) =>
+  h("span", { className: "avatar", title: name, style: `--hue:${hue(id)}` }, initials(name));
+
+function signIn() {
+  const form = h("form", { className: "card" });
+  const field = (name, type, label, extra = {}) =>
+    h("label", {}, label, h("input", { name, type, ...extra }));
+  const submit = async (kind) => {
+    const { name, email, password } = Object.fromEntries(new FormData(form));
+    const options = { data: { name }, emailRedirectTo: location.href };
+    if (kind === "in") await ok(db.auth.signInWithPassword({ email, password }));
+    if (kind === "up") {
+      const { session } = await ok(db.auth.signUp({ email, password, options }));
+      if (!session) toast("Check your mail to confirm the address.");
+    }
+    if (kind === "link") {
+      await ok(db.auth.signInWithOtp({ email, options }));
+      toast("Check your mail for the link.");
+    }
+    if (kind === "guest") await ok(db.auth.signInAnonymously({ options: { data: { name } } }));
+  };
+  const button = (kind, text, quiet = true) =>
+    h(
+      "button",
+      {
+        type: "button",
+        className: quiet ? "quiet" : "",
+        onclick: () => submit(kind).catch(() => {}),
+      },
+      text,
+    );
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    submit("in").catch(() => {});
+  };
+  form.append(
+    h("h1", {}, "Huddle"),
+    h("p", {}, "Task lists you share."),
+    field("name", "text", "Your name (when new)", { autocomplete: "name", maxLength: 60 }),
+    field("email", "email", "Email", { autocomplete: "email", required: true }),
+    field("password", "password", "Password", { autocomplete: "current-password", minLength: 8 }),
+    h(
+      "div",
+      { className: "row" },
+      h("button", {}, "Sign in"),
+      !settings.disable_signup && button("up", "Create account"),
+      !settings.mailer_autoconfirm && button("link", "Mail me a link"),
+      settings.external.anonymous_users && button("guest", "Look around as a guest"),
+    ),
+  );
+  $("app").replaceChildren(form);
+}
+
+async function loadLists() {
+  state.lists = await ok(
+    db
+      .from("lists")
+      .select("id,name,owner,invite_code,calendar_token,progress")
+      .order("created_at"),
+  );
+}
+
+async function open(id) {
+  state.list = state.lists.find((list) => list.id === id) ?? state.lists[0] ?? null;
+  state.tasks = [];
+  state.members = [];
+  if (state.list) {
+    await Promise.all([loadTasks(), loadMembers()]);
+  }
+  render();
+}
+
+async function loadMembers() {
+  const query = db
+    .from("members")
+    .select("user_id,profile:profiles(name)")
+    .eq("list_id", state.list.id)
+    .order("joined_at");
+  state.members = await ok(query);
+}
+
+async function loadTasks() {
+  let query = db
+    .from("tasks")
+    .select("*,assigned:profiles!assignee(name),comments(count)")
+    .eq("list_id", state.list.id)
+    .order("done")
+    .order("due", { nullsFirst: false })
+    .order("created_at");
+  if (state.view === "open") query = query.eq("done", false);
+  if (state.view === "mine") query = query.eq("assignee", state.me.id);
+  if (state.search)
+    query = query.textSearch("search", state.search, { type: "websearch", config: "simple" });
+  state.tasks = await ok(query);
+  await loadThumbnails();
+}
+
+async function loadThumbnails() {
+  const wanted = state.tasks
+    .map((task) => task.photo)
+    .filter((name) => name && !thumbnails.has(name));
+  await Promise.all(
+    wanted.map(async (name) => {
+      const { data } = await db.storage.from("photos").createSignedUrl(name, 3600);
+      if (data) thumbnails.set(name, data.signedUrl);
+    }),
+  );
+}
+
+// Doing things
+
+async function addList(form) {
+  const name = form.name.value.trim();
+  if (!name) return;
+  const list = await ok(db.from("lists").insert({ name }).select().single());
+  await loadLists();
+  await open(list.id);
+}
+
+async function addTask(form) {
+  const title = form.title.value.trim();
+  if (!title) return;
+  form.reset();
+  await ok(db.from("tasks").insert({ list_id: state.list.id, title }));
+  await refreshed();
+}
+
+async function refreshed() {
+  await Promise.all([loadTasks(), loadLists()]);
+  render();
+}
+
+const change = async (task, values) => {
+  await ok(db.from("tasks").update(values).eq("id", task.id));
+  await refreshed();
+};
+
+async function attach(task, file) {
+  const name = `${state.list.id}/${crypto.randomUUID()}.${file.name.split(".").pop().replace(/\W/g, "") || "png"}`;
+  await ok(db.storage.from("photos").upload(name, file, { contentType: file.type }));
+  await ok(db.from("tasks").update({ photo: name }).eq("id", task.id));
+  if (task.photo) await db.storage.from("photos").remove([task.photo]);
+  await refreshed();
+}
+
+async function download() {
+  const csv = await ok(
+    db
+      .from("tasks")
+      .select("title,notes,done,due")
+      .eq("list_id", state.list.id)
+      .order("created_at")
+      .csv(),
+  );
+  const link = h("a", {
+    href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })),
+    download: `${state.list.name}.csv`,
+  });
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+async function copy(text, what) {
+  await navigator.clipboard.writeText(text).catch(() => prompt(what, text));
+  toast(`${what} copied`);
+}
+
+// Showing them
+
+function render() {
+  if (!state.me) return signIn();
+  const kept = document.activeElement?.name;
+  const typed = kept && ["title", "search"].includes(kept) ? document.activeElement.value : null;
+  $("app").replaceChildren(sidebar(), state.list ? board() : welcome());
+  if (typed !== null) {
+    const field = $("app").querySelector(`[name=${kept}]`);
+    if (field) {
+      field.value = typed;
+      field.focus();
+    }
+  }
+}
+
+function sidebar() {
+  const lists = state.lists.map((list) =>
+    h(
+      "button",
+      {
+        className: list.id === state.list?.id ? "list current" : "list",
+        onclick: () => open(list.id).catch(() => {}),
+      },
+      h("span", {}, list.name),
+      h("small", {}, `${list.progress.done}/${list.progress.all}`),
+    ),
+  );
+  const form = h(
+    "form",
+    { className: "row" },
+    h("input", { name: "name", placeholder: "New list", label: "New list", maxLength: 80 }),
+    h("button", { label: "Add list" }, "+"),
+  );
+  form.onsubmit = (event) => (event.preventDefault(), addList(form).catch(() => {}));
+  return h(
+    "nav",
+    {},
+    h("h1", {}, "Huddle"),
+    lists,
+    form,
+    h("button", { className: "quiet", onclick: () => db.auth.signOut() }, "Sign out"),
+  );
+}
+
+const welcome = () =>
+  h(
+    "section",
+    { className: "empty" },
+    h("h2", {}, "Start a list"),
+    h("p", {}, "Name one on the left, then invite somebody to it."),
+  );
+
+function board() {
+  const list = state.list;
+  const people = state.members.map(({ user_id, profile }) => avatar(user_id, profile.name));
+  const add = h(
+    "form",
+    { className: "row add" },
+    h("input", {
+      name: "title",
+      placeholder: "What needs doing?",
+      label: "New task",
+      maxLength: 200,
+      autocomplete: "off",
+    }),
+    h("button", {}, "Add"),
+  );
+  add.onsubmit = (event) => (event.preventDefault(), addTask(add).catch(() => {}));
+  const views = [
+    ["open", "Open"],
+    ["mine", "Mine"],
+    ["all", "All"],
+  ].map(([view, text]) =>
+    h(
+      "button",
+      {
+        className: state.view === view ? "chip current" : "chip",
+        onclick: () => ((state.view = view), refreshed().catch(() => {})),
+      },
+      text,
+    ),
+  );
+  const search = h("input", {
+    name: "search",
+    type: "search",
+    placeholder: "Search",
+    label: "Search",
+    value: state.search,
+  });
+  search.oninput = () => {
+    clearTimeout(search.timer);
+    search.timer = setTimeout(
+      () => ((state.search = search.value.trim()), refreshed().catch(() => {})),
+      250,
+    );
+  };
+  const invite = `${location.origin}/#join=${list.invite_code}`;
+  const feed = `${location.origin}/functions/v1/calendar/${list.calendar_token}.ics`;
+  return h(
+    "section",
+    {},
+    h(
+      "header",
+      { className: "row" },
+      h("h2", {}, list.name),
+      h("div", { className: "people" }, people),
+    ),
+    h(
+      "div",
+      { className: "row tools" },
+      views,
+      search,
+      h("button", { className: "quiet", onclick: () => copy(invite, "Invitation") }, "Invite"),
+      h(
+        "button",
+        { className: "quiet", onclick: () => copy(feed, "Calendar address") },
+        "Calendar",
+      ),
+      h("button", { className: "quiet", onclick: () => download().catch(() => {}) }, "CSV"),
+    ),
+    add,
+    h("ul", { className: "tasks" }, state.tasks.map(row)),
+    !state.tasks.length &&
+      h("p", { className: "empty" }, state.search ? "Nothing matches." : "Nothing here. Enjoy it."),
+  );
+}
+
+function row(task) {
+  const comments = task.comments[0].count;
+  const late = task.due && !task.done && task.due < new Date().toISOString().slice(0, 10);
+  return h(
+    "li",
+    { className: task.done ? "done" : "" },
+    h("input", {
+      type: "checkbox",
+      checked: task.done,
+      label: `Done: ${task.title}`,
+      onchange: (event) => change(task, { done: event.target.checked }).catch(() => {}),
+    }),
+    task.photo &&
+      thumbnails.has(task.photo) &&
+      h("img", { src: thumbnails.get(task.photo), alt: "", width: 40, height: 40 }),
+    h("button", { className: "title", onclick: () => details(task).catch(() => {}) }, task.title),
+    comments > 0 && h("small", {}, comments === 1 ? "1 comment" : `${comments} comments`),
+    task.due && h("small", { className: late ? "late" : "" }, task.due),
+    task.assignee && task.assigned && avatar(task.assignee, task.assigned.name),
+  );
+}
+
+async function details(task) {
+  const comments = await ok(
+    db
+      .from("comments")
+      .select("id,body,created_at,by:profiles(id,name)")
+      .eq("task_id", task.id)
+      .order("id"),
+  );
+  const form = h("form", { method: "dialog" });
+  const people = state.members.map(({ user_id, profile }) =>
+    h("option", { value: user_id, selected: user_id === task.assignee }, profile.name),
+  );
+  const photo = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif" });
+  photo.onchange = () =>
+    attach(task, photo.files[0])
+      .then(() => toast("Photo added"))
+      .catch(() => {});
+  const said = h(
+    "ol",
+    { className: "comments" },
+    comments.map((comment) =>
+      h("li", {}, avatar(comment.by.id, comment.by.name), h("p", {}, comment.body)),
+    ),
+  );
+  const say = h("input", { placeholder: "Comment, then Enter", label: "Comment", maxLength: 2000 });
+  say.onkeydown = async (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const body = say.value.trim();
+    if (!body) return;
+    say.value = "";
+    await ok(db.from("comments").insert({ task_id: task.id, body })).catch(() => {});
+    said.append(h("li", {}, avatar(state.me.id, mine()), h("p", {}, body)));
+  };
+  const remove = async () => {
+    await ok(db.from("tasks").delete().eq("id", task.id));
+    if (task.photo) await db.storage.from("photos").remove([task.photo]);
+    $("task").close();
+    await refreshed();
+  };
+  form.append(
+    h(
+      "label",
+      {},
+      "Task",
+      h("input", { name: "title", value: task.title, required: true, maxLength: 200 }),
+    ),
+    h(
+      "label",
+      {},
+      "Notes",
+      h("textarea", { name: "notes", value: task.notes, maxLength: 5000, rows: 3 }),
+    ),
+    h(
+      "div",
+      { className: "row" },
+      h("label", {}, "Due", h("input", { name: "due", type: "date", value: task.due ?? "" })),
+      h(
+        "label",
+        {},
+        "For",
+        h("select", { name: "assignee" }, h("option", { value: "" }, "Anyone"), people),
+      ),
+    ),
+    h("label", {}, "Photo", photo),
+    said,
+    say,
+    h(
+      "div",
+      { className: "row" },
+      h("button", {}, "Save"),
+      h(
+        "button",
+        { type: "button", className: "quiet", onclick: () => $("task").close() },
+        "Cancel",
+      ),
+      h(
+        "button",
+        { type: "button", className: "quiet danger", onclick: () => remove().catch(() => {}) },
+        "Delete",
+      ),
+    ),
+  );
+  form.onsubmit = () => {
+    const { title, notes, due, assignee } = Object.fromEntries(new FormData(form));
+    change(task, { title, notes, due: due || null, assignee: assignee || null }).catch(() => {});
+  };
+  $("task").replaceChildren(form);
+  $("task").showModal();
+}
+
+// Starting
+
+let started;
+/** The client reports the same session more than once. */
+async function start(session) {
+  const id = session?.user.id ?? null;
+  if (id === started) return;
+  started = id;
+  state.me = session?.user ?? null;
+  if (!state.me) return render();
+  const code =
+    new URLSearchParams(location.hash.slice(1)).get("join") ?? sessionStorage.getItem("join");
+  let joined = null;
+  if (code) {
+    history.replaceState(null, "", "/");
+    sessionStorage.removeItem("join");
+    joined = await ok(db.rpc("join_list", { code }).maybeSingle()).catch(() => null);
+    toast(joined ? `You joined ${joined.name}` : "That invitation is no longer good.");
+  }
+  await loadLists();
+  await open(joined?.id);
+}
+
+const invited = new URLSearchParams(location.hash.slice(1)).get("join");
+if (invited) sessionStorage.setItem("join", invited);
+$("wire-toggle").onclick = () => {
+  const hidden = $("wire").classList.toggle("hidden");
+  $("wire-toggle").textContent = hidden ? "Show" : "Hide";
+  $("wire-toggle").setAttribute("aria-expanded", String(!hidden));
+};
+// Not inside the callback, which holds the client's lock while it runs.
+db.auth.onAuthStateChange((_, session) => void setTimeout(() => start(session).catch(() => {})));

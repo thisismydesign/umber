@@ -20,3 +20,7 @@ node_modules/
 
 # Claude
 CLAUDE.local.md
+
+# Huddle, the example
+examples/huddle/.huddle.env
+examples/huddle/storage/

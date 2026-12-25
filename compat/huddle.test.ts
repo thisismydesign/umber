@@ -289,6 +289,8 @@ test("lets somebody in by mail alone", async () => {
     // This server was given no Edge Functions.
     assert.equal(await cy.getByRole("button", { name: "Digest" }).count(), 0);
     await shot(cy, "mailed");
+    // Left open, it would look for a server that is gone.
+    await cy.context().close();
   } finally {
     await other.stop();
     await mail.stop();

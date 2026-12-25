@@ -153,6 +153,8 @@ export async function startProvider() {
         id_token_signing_alg_values_supported: ["RS256"],
       });
     if (pathname === "/jwks") return json(200, { keys: [jwk] });
+    // Chrome asks every site for one.
+    if (pathname === "/favicon.ico") return void response.writeHead(204).end();
     const person = tokens.get((request.headers.authorization ?? "").replace("Bearer ", ""));
     if (!person) return json(401, { message: "Bad credentials" });
     const body = describe(pathname, person);

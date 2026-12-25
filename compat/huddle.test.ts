@@ -50,7 +50,7 @@ async function visit(name: string, url = stack.url) {
   page.setDefaultTimeout(10_000);
   page.on("pageerror", (error) => problems.push(`${name}: ${error.message}`));
   page.on("console", (line) => {
-    if (line.type() === "error") problems.push(`${name}: ${line.text()}`);
+    if (line.type() === "error") problems.push(`${name}: ${line.text()} ${line.location().url}`);
   });
   await page.goto(url);
   return page;

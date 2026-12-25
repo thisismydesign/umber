@@ -8,6 +8,7 @@ Purpose: the shape of the system and the principles every change MUST respect. I
 client ── /auth/v1 ──────┐
        ── /rest/v1 ──────┤ gateway ── native, or a reference service at a private address
        ── /storage/v1 ───┤             └─ PostgreSQL (roles, policies, functions)
+       ── /realtime/v1 ──┤
        ── /functions/v1 ─┘             └─ local disk (object contents)
 ```
 
@@ -46,4 +47,5 @@ client ── /auth/v1 ──────┐
 - **No default grants.** Supabase projects may give `anon` and `authenticated` every privilege on new tables. Here a role reaches what a migration grants it. Migrations that already grant explicitly behave the same on both.
 - **Sign-up is off by default.** There is no mail, so an address cannot be confirmed; an application that turns sign-up on accepts that.
 - **URLs as typed.** hyper refuses `data->>key=eq.x` unless `>` is encoded, and agents send it as written. `serve` encodes it on the way in, only where a request line provably starts.
+- **Realtime cuts off who cannot keep up.** Each connection has a queue with an end. Waiting for it would hold up a whole channel, and leaving a message out would go unnoticed; a client that is cut off comes back and is told the state anew.
 - **Contents are written once.** Each upload is a new version; the row that points at it changes in the transaction policies approve, and the old version goes after the commit. A crash can leave an unreferenced file, never a row without one.

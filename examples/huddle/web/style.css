@@ -160,7 +160,7 @@ section > header {
   color: var(--accent);
 }
 .add {
-  margin: 0.75rem 0;
+  margin-top: 0.75rem;
   flex-wrap: nowrap;
 }
 .add input {
@@ -299,4 +299,13 @@ dialog form {
     border: 0;
     border-bottom: 1px solid var(--line);
   }
+}
+.avatar.away {
+  opacity: 0.35;
+}
+#typing {
+  height: 1.2rem;
+  margin: 0.2rem 0;
+  color: var(--soft);
+  font-size: 0.85rem;
 }

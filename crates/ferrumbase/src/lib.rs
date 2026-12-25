@@ -25,6 +25,7 @@ mod jwt;
 mod keys;
 mod plain_urls;
 mod proxy;
+mod realtime;
 mod rest;
 mod storage;
 
@@ -55,6 +56,7 @@ use jwt::Jwt;
 use keys::ApiKeys;
 use plain_urls::{Peer, PlainUrls, measure};
 use proxy::Proxy;
+use realtime::{Connections, Realtime};
 use rest::Rest;
 use storage::Storage;
 
@@ -64,6 +66,7 @@ pub struct Ferrumbase {
     jwt: Jwt,
     addressing: Arc<Addressing>,
     functions: Functions,
+    connections: Connections,
 }
 
 impl Ferrumbase {
@@ -90,11 +93,14 @@ impl Ferrumbase {
         }
         .layer(from_fn(gateway::guard_unfiltered));
         let storage = Storage::new(&config, pool.clone(), jwt.clone()).router();
+        let realtime = Realtime::new(&config, jwt.clone());
+        let connections = realtime.connections();
 
         let services = Router::new()
             .nest_service("/auth/v1", auth)
             .nest_service("/rest/v1", rest)
             .nest_service("/storage/v1", storage)
+            .nest_service("/realtime/v1", realtime.router())
             .layer(from_fn(gateway::guard_description))
             .layer(from_fn_with_state(keys, gateway::authorize));
         let upstreams = config.function_upstreams.into_iter();
@@ -117,6 +123,7 @@ impl Ferrumbase {
                 upstreams: upstreams.map(|(name, upstream)| (name, Proxy::new(upstream))).collect(),
                 ..Functions::default()
             },
+            connections,
         })
     }
 
@@ -154,9 +161,17 @@ impl Ferrumbase {
 
     /// Serves until the process is asked to stop, then finishes the requests under way.
     pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
+        let connections = self.connections.clone();
+        let sockets = connections.clone();
+        let asked = async move {
+            stopped().await;
+            sockets.stop();
+        };
         let service =
             self.router().layer(from_fn(measure)).into_make_service_with_connect_info::<Peer>();
-        axum::serve(PlainUrls(listener), service).with_graceful_shutdown(stopped()).await
+        axum::serve(PlainUrls(listener), service).with_graceful_shutdown(asked).await?;
+        connections.stopped().await;
+        Ok(())
     }
 }
 

@@ -1,6 +1,6 @@
 # Compatibility
 
-Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19. `compat/` holds the tests.
+Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19, Realtime 2.147.1. `compat/` holds the tests.
 
 ## Auth
 
@@ -41,6 +41,15 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | MIME types and size limits, per bucket and server | yes |
 | Image transformation, resumable uploads, S3, versioning, `list-v2`, analytics and vector buckets | `501` |
 
+## Realtime
+
+| | |
+| --- | --- |
+| Channels over WebSocket, both of the client's protocols; heartbeat, new access tokens, expiry | yes |
+| Broadcast, JSON and binary, to the others or to everyone, acknowledged or not; over HTTP, one or several | yes |
+| Presence: state, changes, several devices under a key | yes |
+| Private channels, broadcasts from the database, replay; Postgres changes | refused, by name |
+
 ## Applications
 
 Their own browser and agent tests run unchanged in CI (`compat/app.ts`):
@@ -70,8 +79,14 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token. Status and code agree.
 - Auth keeps no audit log.
+- Realtime runs in one process: two servers on a database do not share channels.
+- Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind.
+- A message longer than `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB unless set, closes the connection. The reference takes 3 MB, and refuses the message alone.
+- A presence state holds at most 16 KiB, all of a channel's together as much as a message; a `track` past that is refused. One client with enough sockets can fill a channel, and keep newcomers from being seen in it. A topic and a presence key hold 255 bytes. A state's own `phx_ref` is dropped.
+- A broadcast whose payload is not an object is refused, not acknowledged and left undelivered.
+- A refused channel is told at once, not after five seconds.
 - Argon2 and scrypt password hashes do not match anything; those users need a new password.
 
 ## Out of scope
 
-Studio, Realtime, GraphQL, OAuth, MFA, sending mail and SMS, Edge Functions' JavaScript runtime.
+Studio, GraphQL, OAuth, MFA, sending mail and SMS, Edge Functions' JavaScript runtime.

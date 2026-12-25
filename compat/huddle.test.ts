@@ -108,7 +108,7 @@ test("shows one what the other did", async () => {
   await bo.getByLabel("Comment").fill("One bag each?");
   await bo.getByLabel("Comment").press("Enter");
   await bo.getByRole("button", { name: "Cancel" }).click();
-  await ada.reload();
+  // Nobody reloads anything.
   await ada.getByText("1/3").waitFor();
   assert.equal(await task(ada, "Find a flat").count(), 0);
   await task(ada, "Pack, lightly").getByText("1 comment").waitFor();
@@ -116,6 +116,21 @@ test("shows one what the other did", async () => {
   await ada.getByText("One bag each?").waitFor();
   await ada.getByRole("button", { name: "Cancel" }).click();
   await shot(ada, "list");
+});
+
+test("shows who is here and who is typing", async () => {
+  const here = (page: Page) => page.locator(".people .avatar:not(.away)");
+  await here(ada).nth(1).waitFor();
+  await here(bo).nth(1).waitFor();
+  await bo.getByLabel("New task").pressSequentially("Ice");
+  await ada.getByText("Bo typing…").waitFor();
+  await shot(ada, "live");
+  await ada.getByText("Bo typing…").waitFor({ state: "detached" });
+  await bo.goto("about:blank");
+  await ada.locator(".people .avatar.away").waitFor();
+  assert.equal(await here(ada).count(), 1);
+  await bo.goto(stack.url);
+  await here(ada).nth(1).waitFor();
 });
 
 test("searches, and hands the list to a calendar", async () => {

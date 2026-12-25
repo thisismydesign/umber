@@ -4,7 +4,7 @@
 
 - PostgreSQL 15 or newer, and a superuser to prepare it. The roles it creates belong to the whole cluster, so two deployments SHOULD NOT share one.
 - The `ferrumbase` binary: `cargo build --release`, or the `ferrumbase-x86_64-linux` artifact of a CI run, which needs glibc 2.35 or newer. A musl build works, but its allocator makes pages of rows more than ten times slower.
-- A reverse proxy for TLS, or a tunnel.
+- A reverse proxy for TLS, or a tunnel. For Realtime it MUST pass WebSocket upgrades on, and SHOULD keep the query string out of its logs: the API key is in it.
 
 ## From nothing
 
@@ -53,6 +53,9 @@ The API is at `http://127.0.0.1:8000`; give a client that and the publishable ke
 | `FERRUMBASE_MAX_CONNECTIONS` | `10` | Per database role |
 | `FERRUMBASE_STORAGE_DIR` | `storage` | Object contents |
 | `FERRUMBASE_FILE_SIZE_LIMIT` | 50 MiB | Bytes |
+| `FERRUMBASE_REALTIME_MAX_CONNECTIONS` | `1000` | Open WebSockets; `0` turns Realtime off. Each takes a file descriptor, so the limit on those (`ulimit -n`, `LimitNOFILE`) MUST leave some hundreds beyond this |
+| `FERRUMBASE_REALTIME_MAX_EVENTS` | `100` | Messages a second, over ten seconds, from one WebSocket, or from one address over HTTP without a secret key; `0` is no limit |
+| `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE` | 256 KiB | Bytes; also of all presence in one channel. A client may lag behind by sixteen such messages before it is cut off |
 | `FERRUMBASE_TRUST_FORWARDED_FOR` | `false` | Take the client's address from the last entry of `X-Forwarded-For`. Only behind a proxy that sets it |
 | `RUST_LOG` | `info` | |
 
@@ -64,7 +67,7 @@ The API is at `http://127.0.0.1:8000`; give a client that and the publishable ke
 ## Backup, restart, rollback
 
 - State is the database and `FERRUMBASE_STORAGE_DIR`. A backup of one without the other loses files or leaves rows without them; copy the database first.
-- The process keeps nothing of its own. Stopping it finishes the requests under way; sessions, links and files are there when it is back.
+- The process keeps nothing of its own but Realtime's channels. Stopping it finishes the requests under way and closes WebSockets, whose clients join again by themselves; sessions, links and files are there when it is back.
 - To roll back a release, run the older binary: `migrate` only ever adds.
 
 ## Moving from Supabase

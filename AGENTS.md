@@ -11,7 +11,7 @@ A Supabase-compatible backend: a Rust library, and a thin server around it, over
 ## Layout
 
 ```
-crates/ferrumbase/          the library: gateway, auth, rest, storage, functions, database bootstrap
+crates/ferrumbase/          the library: gateway, auth, rest, storage, realtime, functions, database bootstrap
 crates/ferrumbase/sql/      what a plain database needs; auth.sql is generated, see scripts/auth-schema.sh
 crates/ferrumbase/tests/it/ integration tests, each on a disposable database
 crates/ferrumbase-server/   the `ferrumbase` binary

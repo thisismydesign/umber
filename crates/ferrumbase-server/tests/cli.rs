@@ -99,8 +99,22 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     connection.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
 
+    let mut socket = TcpStream::connect(address).unwrap();
+    let request = "GET /realtime/v1/websocket?apikey=sb_publishable_test HTTP/1.1\r\nHost: x\r\n\
+                   Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                   Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    socket.write_all(request.as_bytes()).unwrap();
+    let mut start = [0; 12];
+    socket.read_exact(&mut start).unwrap();
+    assert_eq!(&start, b"HTTP/1.1 101");
+
     let stop = Command::new("kill").arg(serving.id().to_string()).status();
     assert!(stop.unwrap().success());
     assert!(serving.wait().unwrap().success());
+    // Its last word is a WebSocket's close frame: going away.
+    let mut rest = vec![];
+    socket.read_to_end(&mut rest).unwrap();
+    let closing = [&[0x88, 24, 0x03, 0xe9][..], b"Realtime is restarting"].concat();
+    assert!(rest.ends_with(&closing), "{rest:?}");
     query(&format!("drop database {database} with (force)"));
 }

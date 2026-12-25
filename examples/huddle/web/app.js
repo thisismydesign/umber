@@ -67,7 +67,18 @@ async function ok(request) {
 
 // What is on screen
 
-const state = { me: null, lists: [], list: null, tasks: [], members: [], view: "open", search: "" };
+const state = {
+  me: null,
+  lists: [],
+  list: null,
+  tasks: [],
+  members: [],
+  online: new Map(),
+  typing: new Map(),
+  view: "open",
+  search: "",
+};
+let channel = null;
 const thumbnails = new Map();
 
 const mine = () =>
@@ -80,8 +91,12 @@ const initials = (name) =>
     .join("")
     .toUpperCase();
 const hue = (id) => [...id].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 360, 7);
-const avatar = (id, name) =>
-  h("span", { className: "avatar", title: name, style: `--hue:${hue(id)}` }, initials(name));
+const avatar = (id, name, here = true) =>
+  h(
+    "span",
+    { className: here ? "avatar" : "avatar away", title: name, style: `--hue:${hue(id)}` },
+    initials(name),
+  );
 
 function signIn() {
   const form = h("form", { className: "card" });
@@ -117,7 +132,7 @@ function signIn() {
   };
   form.append(
     h("h1", {}, "Huddle"),
-    h("p", {}, "Task lists you share."),
+    h("p", {}, "Task lists you share, live."),
     field("name", "text", "Your name (when new)", { autocomplete: "name", maxLength: 60 }),
     field("email", "email", "Email", { autocomplete: "email", required: true }),
     field("password", "password", "Password", { autocomplete: "current-password", minLength: 8 }),
@@ -143,11 +158,13 @@ async function loadLists() {
 }
 
 async function open(id) {
+  leave();
   state.list = state.lists.find((list) => list.id === id) ?? state.lists[0] ?? null;
   state.tasks = [];
   state.members = [];
   if (state.list) {
     await Promise.all([loadTasks(), loadMembers()]);
+    follow(state.list.id);
   }
   render();
 }
@@ -189,6 +206,57 @@ async function loadThumbnails() {
   );
 }
 
+/** Who is here, who is typing, and that somebody changed something. */
+function follow(list) {
+  const joined = db.channel(`list:${list}`, { config: { presence: { key: state.me.id } } });
+  channel = joined;
+  joined
+    .on("presence", { event: "sync" }, async () => {
+      state.online = new Map(Object.entries(joined.presenceState()));
+      report("Realtime", "presence", `${state.online.size} here ·`);
+      const known = new Set(state.members.map((member) => member.user_id));
+      if ([...state.online.keys()].some((id) => !known.has(id))) await loadMembers();
+      if (channel === joined) render();
+    })
+    .on("broadcast", { event: "typing" }, ({ payload }) => {
+      report("Realtime", "typing");
+      const name = String(payload.name).slice(0, 60);
+      clearTimeout(state.typing.get(name));
+      const over = () => (state.typing.delete(name), renderTyping());
+      state.typing.set(name, setTimeout(over, 2500));
+      renderTyping();
+    })
+    .on("broadcast", { event: "changed" }, () => {
+      report("Realtime", "changed");
+      refreshed().catch(() => {});
+    })
+    .subscribe((status) => {
+      report("Realtime", `channel ${status}`);
+      if (status === "SUBSCRIBED") joined.track({ at: Date.now() });
+    });
+}
+
+function leave() {
+  if (channel) db.removeChannel(channel);
+  channel = null;
+  state.online.clear();
+  state.typing.clear();
+}
+
+const tell = (event) => channel?.send({ type: "broadcast", event, payload: { name: mine() } });
+
+let lastTyped = 0;
+function typing() {
+  if (Date.now() - lastTyped < 1500) return;
+  lastTyped = Date.now();
+  tell("typing");
+}
+
+function renderTyping() {
+  const names = [...state.typing.keys()];
+  if ($("typing")) $("typing").textContent = names.length ? `${names.join(", ")} typing…` : "";
+}
+
 // Doing things
 
 async function addList(form) {
@@ -204,6 +272,12 @@ async function addTask(form) {
   if (!title) return;
   form.reset();
   await ok(db.from("tasks").insert({ list_id: state.list.id, title }));
+  await changed();
+}
+
+/** Shows one's own change, and lets the others know. */
+async function changed() {
+  tell("changed");
   await refreshed();
 }
 
@@ -214,7 +288,7 @@ async function refreshed() {
 
 const change = async (task, values) => {
   await ok(db.from("tasks").update(values).eq("id", task.id));
-  await refreshed();
+  await changed();
 };
 
 async function attach(task, file) {
@@ -222,7 +296,7 @@ async function attach(task, file) {
   await ok(db.storage.from("photos").upload(name, file, { contentType: file.type }));
   await ok(db.from("tasks").update({ photo: name }).eq("id", task.id));
   if (task.photo) await db.storage.from("photos").remove([task.photo]);
-  await refreshed();
+  await changed();
 }
 
 async function download() {
@@ -302,7 +376,9 @@ const welcome = () =>
 
 function board() {
   const list = state.list;
-  const people = state.members.map(({ user_id, profile }) => avatar(user_id, profile.name));
+  const people = state.members.map(({ user_id, profile }) =>
+    avatar(user_id, profile.name, state.online.has(user_id)),
+  );
   const add = h(
     "form",
     { className: "row add" },
@@ -312,6 +388,7 @@ function board() {
       label: "New task",
       maxLength: 200,
       autocomplete: "off",
+      oninput: typing,
     }),
     h("button", {}, "Add"),
   );
@@ -369,6 +446,7 @@ function board() {
       h("button", { className: "quiet", onclick: () => download().catch(() => {}) }, "CSV"),
     ),
     add,
+    h("p", { id: "typing" }),
     h("ul", { className: "tasks" }, state.tasks.map(row)),
     !state.tasks.length &&
       h("p", { className: "empty" }, state.search ? "Nothing matches." : "Nothing here. Enjoy it."),
@@ -428,14 +506,15 @@ async function details(task) {
     const body = say.value.trim();
     if (!body) return;
     say.value = "";
-    await ok(db.from("comments").insert({ task_id: task.id, body })).catch(() => {});
+    await ok(db.from("comments").insert({ task_id: task.id, body }));
+    changed().catch(() => {});
     said.append(h("li", {}, avatar(state.me.id, mine()), h("p", {}, body)));
   };
   const remove = async () => {
     await ok(db.from("tasks").delete().eq("id", task.id));
     if (task.photo) await db.storage.from("photos").remove([task.photo]);
     $("task").close();
-    await refreshed();
+    await changed();
   };
   form.append(
     h(
@@ -497,7 +576,10 @@ async function start(session) {
   if (id === started) return;
   started = id;
   state.me = session?.user ?? null;
-  if (!state.me) return render();
+  if (!state.me) {
+    leave();
+    return render();
+  }
   const code =
     new URLSearchParams(location.hash.slice(1)).get("join") ?? sessionStorage.getItem("join");
   let joined = null;

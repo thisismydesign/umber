@@ -100,7 +100,13 @@ pub async fn authorize(
     next: Next,
 ) -> Response {
     if !is_public(request.method(), request.uri().path()) {
-        let Some(key) = header_str(request.headers(), &API_KEY) else {
+        // A browser cannot add a header to a WebSocket's request.
+        let asked = request.uri().path() == "/realtime/v1/websocket";
+        let in_query = request.uri().query().filter(|_| asked).and_then(|query| {
+            let mut pairs = url::form_urlencoded::parse(query.as_bytes());
+            Some(pairs.find(|(name, _)| name == "apikey")?.1.into_owned())
+        });
+        let Some(key) = header_str(request.headers(), &API_KEY).or(in_query.as_deref()) else {
             return refuse("No API key found in request", "No `apikey` request header was found.");
         };
         let Some(role) = keys.role_of(key) else {

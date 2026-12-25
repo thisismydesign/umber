@@ -18,6 +18,7 @@ use std::task::{Context, Poll, ready};
 use axum::body::HttpBody;
 use axum::extract::ConnectInfo;
 use axum::extract::connect_info::Connected;
+use axum::http::header;
 use axum::middleware::Next;
 use axum::response::Response;
 use axum::serve::{IncomingStream, Listener};
@@ -57,7 +58,13 @@ pub async fn measure(
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    peer.seen.request(request.body().size_hint().exact().unwrap_or(UNKNOWN));
+    // What follows a WebSocket's request is not another one.
+    let switches = request
+        .headers()
+        .get(header::UPGRADE)
+        .is_some_and(|to| to.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let length = request.body().size_hint().exact().filter(|_| !switches);
+    peer.seen.request(length.unwrap_or(UNKNOWN));
     next.run(request).await
 }
 

@@ -56,6 +56,12 @@ pub struct Config {
     pub storage_dir: PathBuf,
     /// Bytes; a bucket's own limit applies when it is lower.
     pub file_size_limit: u64,
+    /// Open sockets; 0 turns Realtime off.
+    pub realtime_max_connections: u32,
+    /// Messages a second from one of them, over ten seconds; 0 is no limit.
+    pub realtime_max_events: u32,
+    /// Bytes.
+    pub realtime_max_message_size: usize,
     /// Functions served by another process, by name.
     pub function_upstreams: BTreeMap<String, Uri>,
 }
@@ -101,6 +107,9 @@ impl Config {
             trust_forwarded_for: false,
             storage_dir: "storage".into(),
             file_size_limit: 50 * 1024 * 1024,
+            realtime_max_connections: 1000,
+            realtime_max_events: 100,
+            realtime_max_message_size: 256 * 1024,
             function_upstreams: BTreeMap::new(),
         };
         config.check()?;
@@ -176,6 +185,9 @@ impl Config {
             "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
             "FERRUMBASE_TRUST_FORWARDED_FOR" => trust_forwarded_for,
             "FERRUMBASE_FILE_SIZE_LIMIT" => file_size_limit,
+            "FERRUMBASE_REALTIME_MAX_CONNECTIONS" => realtime_max_connections,
+            "FERRUMBASE_REALTIME_MAX_EVENTS" => realtime_max_events,
+            "FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE" => realtime_max_message_size,
         }
         if let Some(value) = var("FERRUMBASE_MAX_ROWS") {
             let rows = parse("FERRUMBASE_MAX_ROWS", &value)?;

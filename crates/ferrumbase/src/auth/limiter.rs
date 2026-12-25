@@ -39,7 +39,7 @@ impl Limiter {
 }
 
 /// One subscriber holds a whole IPv6 /64, so it counts as one address.
-fn network(address: IpAddr) -> IpAddr {
+pub fn network(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) >> 64 << 64).into()),
         v4 => v4,

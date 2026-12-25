@@ -5,5 +5,6 @@ mod bootstrap;
 mod config;
 mod functions;
 mod gateway;
+mod realtime;
 mod rest;
 mod storage;

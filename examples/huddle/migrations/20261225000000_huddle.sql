@@ -94,7 +94,7 @@ create function public.join_list(code text) returns setof public.lists
 language sql security definer set search_path = '' rows 1
 as $$
   insert into public.members (list_id, user_id)
-    select id, auth.uid() from public.lists where invite_code = code on conflict do nothing;
+    select id, auth.uid() from public.lists where invite_code = code for share on conflict do nothing;
   select * from public.lists where invite_code = code;
 $$;
 
@@ -106,6 +106,14 @@ as $$
     invite_code = replace(gen_random_uuid()::text, '-', ''),
     calendar_token = replace(gen_random_uuid()::text, '-', '')
   where id = list and owner = auth.uid();
+$$;
+
+-- In this order and together, or somebody asking to join in a loop is back before the old invitation ends.
+create function public.remove_member(list uuid, person uuid) returns void
+language sql set search_path = ''
+as $$
+  select public.renew_links(list);
+  delete from public.members where list_id = list and user_id = person;
 $$;
 
 -- A computed column: `select=*,progress`.
@@ -155,7 +163,7 @@ grant select, delete, insert (id, list_id, title, notes, due, assignee, photo),
 grant select, insert (task_id, body) on public.comments to authenticated;
 grant all on all tables in schema public to service_role;
 revoke all on all functions in schema public from public, anon;
-grant execute on function public.is_member(uuid), public.owns(uuid), public.renew_links(uuid), public.shares_a_list_with(uuid), public.owns_photo_folder(text),
+grant execute on function public.is_member(uuid), public.owns(uuid), public.renew_links(uuid), public.remove_member(uuid, uuid), public.shares_a_list_with(uuid), public.owns_photo_folder(text),
   public.join_list(text), public.progress(public.lists) to authenticated, service_role;
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

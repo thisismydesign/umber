@@ -142,9 +142,17 @@ test("shows who is here and who is typing", async () => {
   const here = (page: Page) => page.locator(".people .avatar:not(.away)");
   await here(ada).nth(1).waitFor();
   await here(bo).nth(1).waitFor();
+  await ada.getByLabel("New list").fill("Half a na");
   await bo.getByLabel("New task").pressSequentially("Ice");
   await ada.getByText("Bo typing…").waitFor();
   await shot(ada, "live");
+  await task(bo, "Book a train").getByRole("checkbox").check();
+  await counted(ada, "2/3");
+  await task(bo, "Book a train").waitFor({ state: "detached" });
+  await bo.getByRole("button", { name: "All" }).click();
+  await task(bo, "Book a train").getByRole("checkbox").uncheck();
+  await counted(ada, "1/3");
+  assert.equal(await ada.getByLabel("New list").inputValue(), "Half a na");
   await ada.getByText("Bo typing…").waitFor({ state: "detached" });
   await bo.goto("about:blank");
   await ada.locator(".people .avatar.away").waitFor();

@@ -164,8 +164,10 @@ async function open(id) {
   state.tasks = [];
   state.members = [];
   if (state.list) {
+    const wanted = state.list.id;
     await Promise.all([loadTasks(), loadMembers()]);
-    follow(state.list.id);
+    if (state.list?.id !== wanted) return;
+    follow(wanted);
   }
   render();
 }
@@ -315,8 +317,7 @@ async function attach(task, file) {
 /** Out for good: the links they may have kept stop working. */
 async function removeMember({ user_id, profile }) {
   if (!confirm(`Remove ${profile.name} from ${state.list.name}?`)) return;
-  await ok(db.from("members").delete().match({ list_id: state.list.id, user_id }));
-  await ok(db.rpc("renew_links", { list: state.list.id }));
+  await ok(db.rpc("remove_member", { list: state.list.id, person: user_id }));
   await loadMembers();
   await changed();
 }
@@ -356,7 +357,8 @@ async function copy(text, what) {
 function render() {
   if (!state.me) return signIn();
   const kept = document.activeElement?.name;
-  const typed = kept && ["title", "search"].includes(kept) ? document.activeElement.value : null;
+  const typed =
+    kept && ["title", "search", "name"].includes(kept) ? document.activeElement.value : null;
   $("app").replaceChildren(sidebar(), state.list ? board() : welcome());
   if (typed !== null) {
     const field = $("app").querySelector(`[name=${kept}]`);
@@ -626,11 +628,11 @@ async function start(session) {
     return render();
   }
   const code =
-    new URLSearchParams(location.hash.slice(1)).get("join") ?? sessionStorage.getItem("join");
+    new URLSearchParams(location.hash.slice(1)).get("join") ?? localStorage.getItem("join");
   let joined = null;
   if (code) {
     history.replaceState(null, "", "/");
-    sessionStorage.removeItem("join");
+    localStorage.removeItem("join");
     joined = await ok(db.rpc("join_list", { code }).maybeSingle()).catch(() => null);
     toast(joined ? `You joined ${joined.name}` : "That invitation is no longer good.");
   }
@@ -639,7 +641,8 @@ async function start(session) {
 }
 
 const invited = new URLSearchParams(location.hash.slice(1)).get("join");
-if (invited) sessionStorage.setItem("join", invited);
+// A link in a mail opens another tab.
+if (invited) localStorage.setItem("join", invited);
 // An invitation opened in this tab changes nothing but the end of the address.
 addEventListener("hashchange", () => location.hash.startsWith("#join=") && location.reload());
 $("wire-toggle").onclick = () => {

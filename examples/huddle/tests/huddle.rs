@@ -63,6 +63,7 @@ async fn shows_a_list_to_its_members_only_and_leaves_it_to_its_owner() {
         reach(&app, token, "POST", "rpc/join_list", json!({ "code": code })).await
     };
     assert_eq!(join(&cy, &json!("a guess")).await, 0);
+    assert_eq!(app.database.scalar("select count(*) from public.members").await, 1);
     assert_eq!(
         (join(&bo, &list["invite_code"]).await, join(&cy, &list["invite_code"]).await),
         (1, 1)
@@ -99,6 +100,9 @@ async fn shows_a_list_to_its_members_only_and_leaves_it_to_its_owner() {
         assert_eq!(reach(&app, stranger, "PATCH", &everything, json!({ "name": "Mine" })).await, 0);
     }
 
+    let said = app.database.scalar("select count(*) from public.comments");
+    assert_eq!(said.await, 1);
+
     let renew = async |token: &str| {
         let call = app.call("POST", "/rest/v1/rpc/renew_links").token(token);
         call.json(json!({ "list": id })).send().await.status
@@ -109,6 +113,26 @@ async fn shows_a_list_to_its_members_only_and_leaves_it_to_its_owner() {
     assert_eq!(join(&bo, &list["invite_code"]).await, 0);
     let feed = format!("/functions/v1/calendar/{}.ics", list["calendar_token"].as_str().unwrap());
     assert_eq!(app.call("GET", &feed).send().await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn keeps_out_whoever_is_removed_while_asking_to_join() {
+    let app = huddle().await;
+    let ((_, ada), (bo_id, bo)) = (app.user().await, app.user().await);
+    let list = new_list(&app, &ada).await;
+    let person = json!({ "list": list["id"], "person": bo_id });
+    for _ in 0..10 {
+        let code = app.database.scalar("select invite_code from public.lists").await;
+        let knock = async || {
+            for _ in 0..20 {
+                reach(&app, &bo, "POST", "rpc/join_list", json!({ "code": code })).await;
+            }
+        };
+        let remove = app.call("POST", "/rest/v1/rpc/remove_member").token(&ada);
+        let (removed, ()) = tokio::join!(remove.json(person.clone()).send(), knock());
+        assert_eq!(removed.status, StatusCode::NO_CONTENT);
+        assert_eq!(app.database.scalar("select count(*) from public.members").await, 1);
+    }
 }
 
 #[tokio::test]

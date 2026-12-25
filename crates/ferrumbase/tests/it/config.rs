@@ -49,6 +49,7 @@ fn reads_every_variable() {
         ("FERRUMBASE_REST_URL", "http://127.0.0.1:3000/"),
         ("FERRUMBASE_MAX_ROWS", "0"),
         ("FERRUMBASE_MAX_CONNECTIONS", "3"),
+        ("FERRUMBASE_SHUTDOWN_GRACE", "4"),
         ("FERRUMBASE_JWT_EXPIRY", "60"),
         ("FERRUMBASE_REFRESH_REUSE_INTERVAL", "5"),
         ("FERRUMBASE_OTP_EXPIRY", "120"),
@@ -75,6 +76,7 @@ fn reads_every_variable() {
     assert!(matches!(config.rest, Backend::Proxy(_)));
     assert_eq!(config.max_rows, None);
     assert_eq!((config.max_connections, config.jwt_expiry), (3, 60));
+    assert_eq!(config.shutdown_grace, 4);
     assert_eq!((config.refresh_reuse_interval, config.otp_expiry), (5, 120));
     assert_eq!((config.min_password_length, config.auth_rate_limit), (12, 7));
     assert!(config.enable_signup && config.trust_forwarded_for);

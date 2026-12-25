@@ -58,6 +58,7 @@ The API is at `http://127.0.0.1:8000`; give a client that and the publishable ke
 | `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default |
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
 | `FERRUMBASE_MAX_CONNECTIONS` | `10` | Per database role |
+| `FERRUMBASE_SHUTDOWN_GRACE` | `30` | Seconds the requests under way have to finish once the server is asked to stop. What stops it SHOULD wait longer; `docker stop` waits 10 |
 | `FERRUMBASE_STORAGE_DIR` | `storage` | Object contents |
 | `FERRUMBASE_FILE_SIZE_LIMIT` | 50 MiB | Bytes |
 | `FERRUMBASE_REALTIME_MAX_CONNECTIONS` | `1000` | Open WebSockets; `0` turns Realtime off. Each takes a file descriptor, so the limit on those (`ulimit -n`, `LimitNOFILE`) MUST leave some hundreds beyond this |

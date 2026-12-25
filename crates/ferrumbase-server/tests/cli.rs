@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const SECRETS: [(&str, &str); 3] = [
     ("FERRUMBASE_JWT_SECRET", "a-secret-for-tests-that-is-long-enough"),
@@ -86,7 +87,7 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     assert!(migrate(&["migrate", fixture]).contains("Applied 20260101000000_fixture"));
 
     let mut serving = ferrumbase(&["serve"]);
-    serving.envs(urls).envs(SECRETS).stdout(Stdio::piped());
+    serving.envs(urls).envs(SECRETS).env("FERRUMBASE_SHUTDOWN_GRACE", "1").stdout(Stdio::piped());
     let mut serving = serving.spawn().unwrap();
     let mut line = String::new();
     let mut output = BufReader::new(serving.stdout.take().unwrap());
@@ -108,9 +109,16 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     socket.read_exact(&mut start).unwrap();
     assert_eq!(&start, b"HTTP/1.1 101");
 
+    // Never finishes its request, and must not keep the server from ending.
+    let mut dawdler = TcpStream::connect(address).unwrap();
+    dawdler.write_all(b"GET /healthz HTTP/1.1\r\nHost: ").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+
     let stop = Command::new("kill").arg(serving.id().to_string()).status();
     assert!(stop.unwrap().success());
+    let since = Instant::now();
     assert!(serving.wait().unwrap().success());
+    assert!(since.elapsed() < Duration::from_secs(10));
     // Its last word is a WebSocket's close frame: going away.
     let mut rest = vec![];
     socket.read_to_end(&mut rest).unwrap();

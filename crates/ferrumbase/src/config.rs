@@ -40,6 +40,8 @@ pub struct Config {
     pub max_rows: Option<u32>,
     /// Database connections per service role.
     pub max_connections: u32,
+    /// Seconds the requests under way have to finish once the server is asked to stop.
+    pub shutdown_grace: u32,
     pub auth: Backend,
     pub rest: Backend,
     /// Seconds an access token lasts.
@@ -102,6 +104,7 @@ impl Config {
             schemas: vec!["public".into()],
             max_rows: Some(1000),
             max_connections: 10,
+            shutdown_grace: 30,
             auth: Backend::Native,
             rest: Backend::Native,
             jwt_expiry: 3600,
@@ -185,6 +188,7 @@ impl Config {
         }
         parsed! {
             "FERRUMBASE_MAX_CONNECTIONS" => max_connections,
+            "FERRUMBASE_SHUTDOWN_GRACE" => shutdown_grace,
             "FERRUMBASE_JWT_EXPIRY" => jwt_expiry,
             "FERRUMBASE_REFRESH_REUSE_INTERVAL" => refresh_reuse_interval,
             "FERRUMBASE_OTP_EXPIRY" => otp_expiry,

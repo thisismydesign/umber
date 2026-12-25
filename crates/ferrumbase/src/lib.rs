@@ -30,6 +30,7 @@ mod rest;
 mod storage;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
@@ -68,6 +69,7 @@ pub struct Ferrumbase {
     addressing: Arc<Addressing>,
     functions: Functions,
     connections: Connections,
+    shutdown_grace: u32,
 }
 
 impl Ferrumbase {
@@ -106,6 +108,7 @@ impl Ferrumbase {
             .layer(from_fn_with_state(keys, gateway::authorize));
         let upstreams = config.function_upstreams.into_iter();
         Ok(Self {
+            shutdown_grace: config.shutdown_grace,
             context: Context {
                 public_url: config.public_url.clone(),
                 site_url: config.site_url,
@@ -160,17 +163,30 @@ impl Ferrumbase {
             .layer(gateway::cors())
     }
 
-    /// Serves until the process is asked to stop, then finishes the requests under way.
+    /// Serves until the process is asked to stop, then finishes the requests under way, as far as
+    /// [`Config::shutdown_grace`] allows.
     pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
         let connections = self.connections.clone();
         let sockets = connections.clone();
-        let asked = async move {
+        let (asked, stopping) = tokio::sync::oneshot::channel();
+        let stop = async move {
             stopped().await;
             sockets.stop();
+            let _ = asked.send(());
+        };
+        let grace = Duration::from_secs(self.shutdown_grace.into());
+        // A client that never finishes its request would otherwise keep the server from ending.
+        let overdue = async move {
+            let _ = stopping.await;
+            tokio::time::sleep(grace).await;
         };
         let service =
             self.router().layer(from_fn(measure)).into_make_service_with_connect_info::<Peer>();
-        axum::serve(PlainUrls(listener), service).with_graceful_shutdown(asked).await?;
+        let serving = axum::serve(PlainUrls(listener), service).with_graceful_shutdown(stop);
+        tokio::select! {
+            served = serving.into_future() => served?,
+            () = overdue => tracing::warn!("gave up on requests still under way"),
+        }
         connections.stopped().await;
         Ok(())
     }

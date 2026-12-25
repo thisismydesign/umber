@@ -90,7 +90,7 @@ impl Gateway {
         self.last()["Body"].rsplit(' ').next().unwrap().into()
     }
 
-    async fn app(&self, vars: &[(&str, &str)], configure: impl FnOnce(&mut Config)) -> App {
+    pub async fn app(&self, vars: &[(&str, &str)], configure: impl FnOnce(&mut Config)) -> App {
         let mut all = vec![
             ("PROVIDER", "twilio"),
             ("ACCOUNT", "AC1"),

@@ -6,6 +6,7 @@ import { after, before, test } from "node:test";
 import { type SupabaseClient, createClient } from "@supabase/supabase-js";
 import { Upload } from "tus-js-client";
 import { Authenticator } from "./lib/authenticator.ts";
+import { Passkey } from "./lib/passkey.ts";
 import { type Backend, JWT_SECRET, type Stack, start } from "./lib/stack.ts";
 
 const BACKEND: Backend = "native";
@@ -15,7 +16,14 @@ const PNG = new Blob(["png"], { type: "image/png" });
 let stack: Stack;
 const client = () => createClient(stack.url, stack.publishableKey, options);
 
-before(async () => void (stack = await start(BACKEND)));
+const gotrue = {
+  ...{ GOTRUE_PASSKEY_ENABLED: "true", GOTRUE_MFA_WEB_AUTHN_ENROLL_ENABLED: "true" },
+  ...{ GOTRUE_MFA_WEB_AUTHN_VERIFY_ENABLED: "true", GOTRUE_WEBAUTHN_RP_ID: "localhost" },
+  GOTRUE_WEBAUTHN_RP_DISPLAY_NAME: "Compat",
+  GOTRUE_WEBAUTHN_RP_ORIGINS: "http://localhost:3000",
+};
+
+before(async () => void (stack = await start(BACKEND, { gotrue })));
 after(() => stack.stop());
 
 /** An account with a session, a row and a file. */
@@ -92,6 +100,58 @@ test("GoTrue and PostgREST take over the database, and hand it back", async () =
   await stack.restart(BACKEND);
   await check(ours);
   await check(theirs);
+});
+
+test("passkeys and security keys work wherever they were made", async () => {
+  const [id, name, origins] = ["localhost", "Compat", "http://localhost:3000"];
+  const env = {
+    ...{ FERRUMBASE_ENABLE_PASSKEYS: "true", FERRUMBASE_MFA_WEBAUTHN_ENROLL: "true" },
+    ...{ FERRUMBASE_MFA_WEBAUTHN_VERIFY: "true", FERRUMBASE_WEBAUTHN_RP_NAME: name },
+  };
+  const made: { email: string; passkey: Passkey; key: Passkey; factorId: string }[] = [];
+  const webauthn = { rpId: id, rpOrigins: [origins] };
+  const answer = async (db: SupabaseClient, factorId: string, key: Passkey) => {
+    const { data } = await db.auth.mfa.challenge({ factorId, webauthn });
+    const { type, credential_options } = data!.webauthn as any;
+    const { challenge, user } = credential_options.publicKey;
+    const text = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+    const asked = {
+      challenge: text(challenge),
+      rpId: id,
+      rp: { id },
+      user: { id: user && text(user.id) },
+    };
+    key.count++;
+    const credential = type === "create" ? key.create(asked) : key.get(asked);
+    const credential_response = { ...credential, toJSON: () => credential };
+    const given = { type, rpId: id, credential_response } as any;
+    return db.auth.mfa.verify({ factorId, challengeId: data!.id, webauthn: given });
+  };
+  for (const backend of [BACKEND, "gotrue_postgrest", BACKEND] as const) {
+    await stack.restart(backend, env);
+    for (const { email, passkey, key, factorId } of made) {
+      const db = client();
+      const { data } = await db.auth.passkey.startAuthentication();
+      const credential = passkey.get(data!.options as any);
+      const challengeId = data!.challenge_id;
+      const entered = await db.auth.passkey.verifyAuthentication({ challengeId, credential });
+      assert.equal(entered.data?.user?.email, email, entered.error?.message);
+      assert.equal((await db.auth.signInWithPassword({ email, password })).error, null);
+      assert.equal((await answer(db, factorId, key)).error, null);
+    }
+    const { email } = await settle();
+    const db = client();
+    assert.equal((await db.auth.signInWithPassword({ email, password })).error, null);
+    const [passkey, key] = [new Passkey(origins), new Passkey(origins)];
+    const { data } = await db.auth.passkey.startRegistration();
+    const credential = passkey.create(data!.options as any);
+    const kept = { challengeId: data!.challenge_id, credential };
+    assert.equal((await db.auth.passkey.verifyRegistration(kept)).error, null);
+    const enrolled = await db.auth.mfa.enroll({ factorType: "webauthn", friendlyName: "key" });
+    const factorId = enrolled.data!.id;
+    assert.equal((await answer(db, factorId, key)).error, null);
+    made.push({ email, passkey, key, factorId });
+  }
 });
 
 test("a code made here opens in GoTrue, and only once", async () => {

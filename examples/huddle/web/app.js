@@ -122,6 +122,9 @@ function providers(text, go) {
     });
 }
 
+/** Where both the server and the browser have them; browsers do on `localhost` and over https. */
+const passkeys = settings.passkeys_enabled && "PublicKeyCredential" in window;
+
 function signIn() {
   const form = h("form", { className: "card" });
   const field = (name, type, label, extra = {}) =>
@@ -138,6 +141,7 @@ function signIn() {
       await ok(db.auth.signInWithOtp({ email, options }));
       toast("Check your mail for the link.");
     }
+    if (kind === "passkey") await ok(db.auth.signInWithPasskey());
     if (kind === "guest") await ok(db.auth.signInAnonymously({ options: { data: { name } } }));
   };
   const button = (kind, text, quiet = true) =>
@@ -165,6 +169,7 @@ function signIn() {
       { className: "row" },
       h("button", {}, "Sign in"),
       !settings.disable_signup && button("up", "Create account"),
+      passkeys && button("passkey", "Sign in with a passkey"),
       !settings.mailer_autoconfirm && button("link", "Mail me a link"),
       settings.external.anonymous_users && button("guest", "Look around as a guest"),
       providers("Sign in with", (wanted) => db.auth.signInWithOAuth(wanted)),
@@ -651,6 +656,35 @@ function showCodes({ codes }) {
   );
 }
 
+/** The ones they have, and a button to make another. */
+async function passkeyList() {
+  const known = await ok(db.auth.passkey.list());
+  const list = h("div", {}, h("h3", {}, "Passkeys"));
+  const again = async (done) => {
+    await done;
+    list.replaceWith(await passkeyList());
+  };
+  const button = (text, label, work) =>
+    h(
+      "button",
+      { type: "button", className: "quiet", label, onclick: () => again(work()).catch(() => {}) },
+      text,
+    );
+  list.append(
+    ...known.map(({ id, friendly_name: name, created_at: since }) =>
+      h(
+        "div",
+        { className: "row" },
+        h("span", {}, `${name}, since ${since.slice(0, 10)}`),
+        button("Remove", `Remove ${name}`, () => ok(db.auth.passkey.delete({ passkeyId: id }))),
+      ),
+    ),
+    h("p", {}, "With one, this device or a security key signs you in without a password."),
+    button("Add a passkey", "Add a passkey", () => ok(db.auth.registerPasskey())),
+  );
+  return list;
+}
+
 /** Where somebody turns their authenticator on, and off again. */
 async function account() {
   const { user } = await ok(db.auth.getUser());
@@ -736,6 +770,7 @@ async function account() {
       ),
     );
   }
+  if (passkeys && !user.is_anonymous) form.append(await passkeyList());
   $("task").replaceChildren(form);
   $("task").showModal();
 }

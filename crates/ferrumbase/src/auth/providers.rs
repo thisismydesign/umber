@@ -140,6 +140,22 @@ impl OAuthProviders {
     }
 }
 
+impl Provider {
+    /// Whoever holds a wallet's key vouches for themselves.
+    pub fn web3() -> Self {
+        Self {
+            name: "web3".into(),
+            kind: Kind::Oidc,
+            clients: vec![],
+            secret: String::new(),
+            url: String::new(),
+            api: String::new(),
+            email_optional: true,
+            known: Mutex::default(),
+        }
+    }
+}
+
 /// What a provider gave for a code, for the application to call it with.
 pub struct Tokens {
     pub access: String,
@@ -206,6 +222,10 @@ impl Profile {
             profile.claims.insert("email".into(), json!(email.address));
         }
         profile
+    }
+
+    pub fn of_wallet(claims: Value) -> Self {
+        Self::new(claims, vec![])
     }
 
     /// The one they would give.

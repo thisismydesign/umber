@@ -548,6 +548,59 @@ test("asks whoever has an authenticator for its code", async () => {
   await flo.getByRole("heading", { name: "Birthday" }).waitFor();
 });
 
+test("lets somebody in with a passkey", async () => {
+  const port = await freePort();
+  // Browsers have none for an address without a name.
+  const site = `http://localhost:${port}`;
+  const env = { FERRUMBASE_PUBLIC_URL: site, FERRUMBASE_SITE_URL: site };
+  const other = await huddle({ ...env, FERRUMBASE_ENABLE_PASSKEYS: "true" }, { port });
+  try {
+    const eve = await visit("Eve", site);
+    const devtools = await eve.context().newCDPSession(eve);
+    await devtools.send("WebAuthn.enable");
+    const { authenticatorId } = await devtools.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        ...{ protocol: "ctap2", transport: "internal", automaticPresenceSimulation: true },
+        ...{ hasResidentKey: true, hasUserVerification: true, isUserVerified: true },
+      },
+    });
+    await signUp(eve, "Eve");
+    await eve.getByLabel("New list").fill("Plants");
+    await eve.getByRole("button", { name: "Add list" }).click();
+    await eve.getByRole("heading", { name: "Plants" }).waitFor();
+    await eve.getByRole("button", { name: "Account" }).click();
+    await eve.getByRole("button", { name: "Add a passkey" }).click();
+    await eve.getByRole("button", { name: "Remove Passkey" }).waitFor();
+    await shot(eve, "passkeys");
+    const { credentials } = await devtools.send("WebAuthn.getCredentials", { authenticatorId });
+    assert.deepEqual([credentials.length, credentials[0].rpId], [1, "localhost"]);
+    await eve.getByRole("button", { name: "Close" }).click();
+    await eve.getByRole("button", { name: "Sign out" }).click();
+    await eve.getByRole("button", { name: "Sign in with a passkey" }).waitFor();
+    await shot(eve, "sign-in-passkey");
+
+    // Whoever holds the device and is not its owner gets nowhere.
+    assert.deepEqual(problems.splice(0), []);
+    const known = (isUserVerified: boolean) =>
+      devtools.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified });
+    await known(false);
+    await eve.getByRole("button", { name: "Sign in with a passkey" }).click();
+    await eve.getByText(/not allowed/).waitFor();
+    assert.equal(await eve.locator("nav").count(), 0);
+    problems.splice(0);
+    await known(true);
+    await eve.getByRole("button", { name: "Sign in with a passkey" }).click();
+    await eve.getByRole("heading", { name: "Plants" }).waitFor();
+
+    await eve.getByRole("button", { name: "Account" }).click();
+    await eve.getByRole("button", { name: "Remove Passkey" }).click();
+    await eve.getByRole("button", { name: "Remove Passkey" }).waitFor({ state: "detached" });
+    await eve.context().close();
+  } finally {
+    await other.stop();
+  }
+});
+
 test("lets somebody in by mail alone", async () => {
   const mail = await startMail();
   const port = await freePort();

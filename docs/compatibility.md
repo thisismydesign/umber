@@ -18,8 +18,11 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Guests: `signInAnonymously`, and keeping the account with `updateUser` | off unless `FERRUMBASE_ENABLE_ANONYMOUS`; never deleted by themselves |
 | Second factor: authenticator apps (TOTP) to enroll, challenge, verify and unenroll; `aal` and `amr` in the token; administration | yes |
 | A code by text as a second factor | off unless `FERRUMBASE_MFA_PHONE_ENROLL` and `FERRUMBASE_MFA_PHONE_VERIFY` |
+| Second factor: security keys, and devices that can be one (`mfa.webauthn`) | off unless `FERRUMBASE_MFA_WEBAUTHN_ENROLL` and `_VERIFY` |
 | Recovery codes | off unless `FERRUMBASE_MFA_RECOVERY_CODES_ENROLL` and `FERRUMBASE_MFA_RECOVERY_CODES_VERIFY` |
-| Security keys as a second factor | `501` |
+| Passkeys: `signInWithPasskey`, `registerPasskey`, listing, naming and deleting them, by their owner and by an administrator | off unless `FERRUMBASE_ENABLE_PASSKEYS` |
+| `signInWithWeb3` with Ethereum (EIP-4361) and Solana, also from a Ledger | off unless `FERRUMBASE_WALLETS` |
+| Captcha: hCaptcha and Turnstile, where GoTrue asks for one | with `FERRUMBASE_CAPTCHA_PROVIDER` |
 | What a password must have, and not be: characters, leaked passwords; sessions that end by age, by rest, without the second factor or for a newer one | see [Deploy](deploy.md#variables) |
 | The audit log, `auth.audit_log_entries` and `/admin/audit` | off with `FERRUMBASE_AUDIT_LOG=false` |
 | `signInWithOAuth` with Apple, Azure, Discord, Facebook, GitHub, GitLab, Google, Keycloak and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session | with `FERRUMBASE_OAUTH_PROVIDERS` |
@@ -30,7 +33,7 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Hook `after_user_created` | refused at start |
 | Other providers, changing them while the server runs, an invitation accepted with one | refused |
 | Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `FERRUMBASE_SMS_PROVIDER`, else refused |
-| SSO, passkeys | `501` |
+| SSO | `501` |
 
 ## REST
 
@@ -245,13 +248,17 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Until somebody whose password was imported as Argon2 has signed in here, the time a wrong one takes may tell that they have an account. Signing up tells as much, on both.
 - The limits that GoTrue counts for each request apart are one for all unless they have a variable of their own; refreshing has none by itself. A session has no tags.
 - An administrator reads, lists and deletes a user who was deleted softly, but changes nothing about them.
-- In the audit log, a name is kept to its first 200 characters. A confirmation that is asked for again names its provider, and some events that GoTrue leaves out are there, such as a change of address that is mailed again. They are not repeated in the server's own log.
+- In the audit log, a name is kept to its first 200 characters. A wallet's first sign-in is a sign-up there, which GoTrue has as another `login`, and its `uri` is one text, not its parts. A confirmation that is asked for again names its provider, and some events that GoTrue leaves out are there, such as a change of address that is mailed again. They are not repeated in the server's own log.
 - An address a provider does not vouch for never opens or joins an account that has it. GoTrue takes its word when addresses confirm themselves, and otherwise leaves an account without an address behind.
 - A provider opens an account with the same address only if one of the account's identities shows that a mail, a provider or an administrator vouched for the address. A provider whose person has another address by now no longer does. One that was confirmed because no mail is sent, at sign-up or by a guest, is good for signing in, but whoever made it need not be the owner: they sign in and link. With GoTrue whoever signed up first with somebody's address stays in the account they then share.
 - So that this can be told, opening any mail and an administrator's `email_confirm` set `email_verified` in the identities with that address; GoTrue sets it for a confirmed sign-up and a change of address.
 - When Apple, Azure or Facebook says that an address is not verified, it is not; GoTrue ignores that. Apple says so of accounts an organisation manages.
 - When somebody's verified addresses belong to several accounts, they get the one with their primary address; GoTrue refuses. Addresses an account only has from an unverified identity do not count.
 - Who has signed in with a provider before needs no address from it.
+- A passkey has to verify its owner by finger, face or PIN, where GoTrue only prefers it. One that counts how often it signs, and has signed no more than before, is refused as a copy; GoTrue notes nothing. A challenge to register one, or to use a security key, is for the session that asked for it.
+- Keys for ES512 are not offered. What an authenticator's maker says of it (attestation) is neither asked for nor checked, also when it comes all the same. A new passkey is named after the more common password managers; GoTrue knows some 300 makes.
+- A security key as a second factor is asked for alone, not beside the person's others. A wrong answer is `422`, `mfa_verification_failed`, where GoTrue says `500`, and the hook `mfa_verification_attempt` hears of it. The last answer (`last_webauthn_challenge_data`) is neither kept nor shown.
+- A wallet's message counts once; GoTrue takes it again for ten minutes. Its domain is that of its page on `localhost` too, `Expiration Time` counts without `Not Before`, no field may be there twice, and an Ethereum address is one account in whatever case it is written.
 - Linking and unlinking takes the second factor of whoever has one, and a link that is under way ends with a new password, a second factor or signing out everywhere. An ID token links only where `FERRUMBASE_ENABLE_MANUAL_LINKING` allows it. A guest cannot link an account whose address its provider does not vouch for; GoTrue sends a mail and refuses all the same.
 - Unlinking never gives an account an address that is not verified.
 - Every provider but Apple and Facebook is sent a PKCE challenge; GoTrue does so only for some. Azure, Google and Keycloak are asked for `openid email profile`, and need no scopes to be named. A parameter given twice is sent once. `redirect_to` is not passed on to them.

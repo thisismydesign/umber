@@ -126,7 +126,8 @@ impl User {
         sqlx::query(
             "with others as (
                delete from auth.identities where user_id = $1 and (provider, provider_id) <> ($2, $3)
-             )
+             ),
+             passkeys as (delete from auth.webauthn_credentials where user_id = $1)
              update auth.users set encrypted_password = '', phone = null, raw_user_meta_data = $4 where id = $1",
         )
         .bind(self.id)

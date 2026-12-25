@@ -382,7 +382,7 @@ impl Auth {
     }
 
     /// The address as a link may return to it, if it may.
-    fn allowed(&self, wanted: &str) -> Option<String> {
+    pub(super) fn allowed(&self, wanted: &str) -> Option<String> {
         let site = &self.site_url;
         let same_site =
             |url: &url::Url| url::Url::parse(site).is_ok_and(|site| site.origin() == url.origin());

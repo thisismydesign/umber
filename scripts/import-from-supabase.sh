@@ -41,10 +41,10 @@ columns() {
   echo "set local session_replication_role = replica;"
   echo "delete from storage.objects; delete from storage.buckets;"
   for table in auth.users auth.identities auth.mfa_factors auth.mfa_recovery_code_sets auth.mfa_recovery_codes \
-    auth.sessions auth.mfa_amr_claims auth.refresh_tokens storage.buckets storage.objects; do
+    auth.webauthn_credentials auth.sessions auth.mfa_amr_claims auth.refresh_tokens storage.buckets storage.objects; do
     # An older GoTrue has fewer.
     there=$(source -Atc "select to_regclass('$table')")
-    if [ -z "$there" ] && [[ $table == auth.mfa_recovery_code* ]]; then continue; fi
+    if [ -z "$there" ] && [[ $table == auth.mfa_recovery_code* || $table == auth.webauthn_credentials ]]; then continue; fi
     names=$(columns "$table")
     source -c "\\copy (select $names from $table) to '$work/$table'"
     echo "\\copy $table ($names) from '$work/$table'"

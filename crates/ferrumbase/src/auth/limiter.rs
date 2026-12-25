@@ -55,13 +55,29 @@ impl Limiter {
     /// Counts an attempt from an address, and against its site: an IPv6 /48, which is easy to come by, holds 65,536
     /// networks. Together they get ten times as much as one.
     pub fn allows_from(&self, address: IpAddr, now: Instant) -> bool {
-        let site = match address.to_canonical() {
-            // The last bit tells it from the first of its networks.
-            IpAddr::V6(v6) => Some(IpAddr::V6((u128::from(v6) >> 80 << 80 | 1).into())),
-            IpAddr::V4(_) => None,
-        };
         self.allows(network(address), now)
-            && site.is_none_or(|site| self.count(site, now, self.max.saturating_mul(10)))
+            && site(address).is_none_or(|site| self.count(site, now, self.max.saturating_mul(10)))
+    }
+
+    /// Whether one more would be allowed, which is not counted.
+    pub fn has_room_for(&self, address: IpAddr, now: Instant) -> bool {
+        let attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
+        let below = |who: IpAddr, max: u32| {
+            attempts.get(&who).is_none_or(|(since, count)| {
+                *count < max || now.duration_since(*since) >= self.window
+            })
+        };
+        self.max == 0
+            || below(network(address), self.max)
+                && site(address).is_none_or(|site| below(site, self.max.saturating_mul(10)))
+    }
+}
+
+fn site(address: IpAddr) -> Option<IpAddr> {
+    match address.to_canonical() {
+        // The last bit tells it from the first of its networks.
+        IpAddr::V6(v6) => Some(IpAddr::V6((u128::from(v6) >> 80 << 80 | 1).into())),
+        IpAddr::V4(_) => None,
     }
 }
 
@@ -110,6 +126,11 @@ mod tests {
         assert!((0..20).all(|network| ask(format!("2001:db8:1:{network}::1"))));
         assert!(!ask("2001:db8:1:20::1".into()) && ask("2001:db8:2::1".into()));
         assert!((0..100).all(|host| ask(format!("10.0.0.{host}"))));
+        assert!(ask("10.0.0.1".into()));
+        let room = |address: &str, now| limiter.has_room_for(address.parse().unwrap(), now);
+        assert!(!room("2001:db8:1:99::1", now) && room("2001:db8:2:99::1", now));
+        assert!(room("2001:db8:1:99::1", now + WINDOW) && !room("10.0.0.1", now));
+        assert!(Limiter::new(0, WINDOW).has_room_for("10.0.0.1".parse().unwrap(), now));
     }
 
     #[test]

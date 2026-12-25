@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use ferrumbase::{Backend, Config, ConfigError};
+use ferrumbase::{Backend, Chain, Config, ConfigError};
 
 use crate::factors::Log;
 
@@ -98,6 +98,14 @@ fn reads_every_variable() {
         ("FERRUMBASE_MFA_TOTP_ENROLL", "false"),
         ("FERRUMBASE_MFA_TOTP_VERIFY", "false"),
         ("FERRUMBASE_MFA_MAX_FACTORS", "2"),
+        ("FERRUMBASE_MFA_WEBAUTHN_ENROLL", "true"),
+        ("FERRUMBASE_MFA_WEBAUTHN_VERIFY", "true"),
+        ("FERRUMBASE_ENABLE_PASSKEYS", "true"),
+        ("FERRUMBASE_MAX_PASSKEYS", "3"),
+        ("FERRUMBASE_WEBAUTHN_RP_ID", "example"),
+        ("FERRUMBASE_WEBAUTHN_RP_NAME", "App"),
+        ("FERRUMBASE_WEBAUTHN_RP_ORIGINS", "https://app.example,https://example"),
+        ("FERRUMBASE_WALLETS", "ethereum, solana"),
         ("FERRUMBASE_ENCRYPTION_KEYS", "a=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8,"),
     ])
     .ok()
@@ -135,7 +143,12 @@ fn reads_every_variable() {
     assert_eq!((config.otp_length, config.anonymous_rate_limit), (8, 11));
     assert!(config.enable_anonymous && config.secure_password_change);
     assert!(!config.mfa_totp_enroll && !config.mfa_totp_verify);
-    assert_eq!(config.mfa_max_factors, 2);
+    assert_eq!((config.mfa_max_factors, config.max_passkeys), (2, 3));
+    assert!(config.mfa_webauthn_enroll && config.mfa_webauthn_verify && config.enable_passkeys);
+    let party = config.relying_party.unwrap();
+    assert_eq!((party.id.as_str(), party.name.as_str()), ("example", "App"));
+    assert_eq!(party.origins, ["https://app.example", "https://example"]);
+    assert_eq!(config.wallets, [Chain::Ethereum, Chain::Solana]);
     assert!(config.mail.is_none());
 }
 
@@ -198,6 +211,7 @@ fn says_what_is_wrong_with_a_value() {
         ("FERRUMBASE_MAX_ROWS", "many", "invalid digit"),
         ("FERRUMBASE_ENABLE_SIGNUP", "yes", "`true` or `false`"),
         ("FERRUMBASE_OTP_LENGTH", "4", "want 6 to 10"),
+        ("FERRUMBASE_WALLETS", "bitcoin", "want ethereum or solana"),
         (
             "FERRUMBASE_ENCRYPTION_KEYS",
             "AAEC",
@@ -209,6 +223,17 @@ fn says_what_is_wrong_with_a_value() {
     ] {
         let error = error(&[(name, value)]);
         assert!(error.contains(message), "{name}={value}: {error}");
+    }
+}
+
+#[test]
+fn has_no_passkeys_where_browsers_have_none() {
+    let site = ("FERRUMBASE_SITE_URL", "http://127.0.0.1:3000");
+    assert!(read(&[site]).is_ok());
+    for name in ["ENABLE_PASSKEYS", "MFA_WEBAUTHN_ENROLL", "MFA_WEBAUTHN_VERIFY"] {
+        let error = error(&[site, (&format!("FERRUMBASE_{name}"), "true")]);
+        let wanted = "FERRUMBASE_WEBAUTHN_RP_ID: want a domain, which an IP address is not";
+        assert_eq!(error, wanted);
     }
 }
 

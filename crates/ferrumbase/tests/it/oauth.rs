@@ -689,8 +689,12 @@ async fn hands_a_waiting_account_to_whoever_has_its_address() {
     // The account is somebody's who signed up with a password, and stays theirs until shown otherwise.
     assert_eq!(go(&app, "google").await["error_code"], "provider_email_needs_verification");
     acme.vouch("ada", json!({}));
+    app.database
+        .run("insert into auth.webauthn_credentials (user_id, credential_id, public_key) select id, 'a', 'k' from auth.users")
+        .await;
     let ada = user(&app, &go(&app, "google").await).await;
     assert_eq!(ada["app_metadata"], json!({ "provider": "google", "providers": ["google"] }));
+    assert_eq!(count(&app, "auth.webauthn_credentials").await, 0);
     let left = "auth.users where encrypted_password <> '' or raw_user_meta_data->>'sub' <> 'ada'";
     assert_eq!(count(&app, left).await, 0);
     assert_eq!(told(&app.call("GET", &link).send().await)["error_code"], "otp_expired");

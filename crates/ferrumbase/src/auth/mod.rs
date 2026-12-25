@@ -1,6 +1,7 @@
 //! `/auth/v1`: accounts, sessions and one-time tokens, on the schema GoTrue made and can take back.
 
 mod audit;
+mod captcha;
 mod error;
 mod factors;
 mod gateways;
@@ -14,6 +15,7 @@ mod mail;
 mod oauth;
 mod oidc;
 mod pages;
+mod passkeys;
 mod passwords;
 mod pkce;
 mod providers;
@@ -21,6 +23,7 @@ mod recovery;
 mod requests;
 mod rules;
 mod sealed;
+mod security_keys;
 mod sessions;
 mod sms;
 mod templates;
@@ -28,6 +31,8 @@ mod totp;
 mod underway;
 mod users;
 mod web;
+mod web3;
+mod webauthn;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,7 +41,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::middleware::from_fn;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
@@ -56,6 +61,7 @@ use passwords::{PasswordRules, Passwords};
 use sessions::Device;
 use users::User;
 
+pub use captcha::Captcha;
 pub use hooks::AuthHooks;
 pub use mail::Mail;
 pub use passwords::LeakedPasswords;
@@ -64,6 +70,8 @@ pub use rules::{AuthRules, RecoveryCodes, SessionRules};
 pub use sealed::EncryptionKeys;
 pub use sms::Sms;
 use sms::Texter;
+pub use web3::Chain;
+pub use webauthn::RelyingParty;
 
 /// How long attempts to sign in count against an address.
 const WINDOW: Duration = Duration::from_secs(300);
@@ -99,6 +107,15 @@ pub struct Auth {
     phone_enroll: bool,
     phone_verify: bool,
     max_factors: u32,
+    webauthn_enroll: bool,
+    webauthn_verify: bool,
+    enable_passkeys: bool,
+    max_passkeys: u32,
+    party: RelyingParty,
+    captcha: Option<Captcha>,
+    /// Those refused, by address.
+    captchas: Limiter,
+    wallets: Vec<Chain>,
     encryption_keys: EncryptionKeys,
     providers: OAuthProviders,
     manual_linking: bool,
@@ -153,6 +170,14 @@ impl Auth {
             phone_enroll: config.mfa_phone_enroll,
             phone_verify: config.mfa_phone_verify,
             max_factors: config.mfa_max_factors,
+            webauthn_enroll: config.mfa_webauthn_enroll,
+            webauthn_verify: config.mfa_webauthn_verify,
+            enable_passkeys: config.enable_passkeys,
+            max_passkeys: config.max_passkeys,
+            party: config.party(),
+            captcha: config.captcha.clone(),
+            captchas: Limiter::new(config.auth_rate_limit, WINDOW),
+            wallets: config.wallets.clone(),
             encryption_keys: config.encryption_keys.clone(),
             providers: config.oauth_providers.clone(),
             manual_linking: config.enable_manual_linking,
@@ -168,12 +193,13 @@ impl Auth {
             .route("/magiclink", post(requests::otp))
             .route("/recover", post(requests::recover))
             .route("/resend", post(requests::resend))
+            .route("/token", post(sessions::token))
+            .route_layer(from_fn_with_state(self.clone(), captcha::guard))
             .route("/invite", post(requests::invite))
             .route("/reauthenticate", get(requests::reauthenticate))
             .route("/user", get(sessions::read_self).put(sessions::update_self))
             .route("/factors/{id}/challenge", post(factors::challenge))
             .route("/callback", get(oauth::callback).post(oauth::callback))
-            .route("/token", post(sessions::token))
             .route_layer(from_fn(requests::to_the_end))
             .route("/authorize", get(oauth::authorize))
             .route("/user/identities/authorize", get(oauth::link))
@@ -215,7 +241,10 @@ impl Auth {
         for path in ["/sso", "/sso/{*rest}"] {
             router = router.route(path, any(async || AuthError::unsupported("SSO")));
         }
-        router.fallback(async || (StatusCode::NOT_FOUND, "404 page not found\n")).with_state(self)
+        router
+            .fallback(async || (StatusCode::NOT_FOUND, "404 page not found\n"))
+            .merge(passkeys::router(&self))
+            .with_state(self)
     }
 
     fn limit(&self, address: Option<ClientAddr>) -> Result<(), AuthError> {
@@ -300,7 +329,7 @@ async fn settings(State(auth): Shared) -> Json<Value> {
         "phone_autoconfirm": auth.texter.as_ref().is_some_and(|texter| texter.sms.autoconfirm),
         "sms_provider": auth.texter.as_ref().map_or("", |texter| texter.sms.provider()),
         "saml_enabled": false,
-        "passkeys_enabled": false,
+        "passkeys_enabled": auth.enable_passkeys,
     }))
 }
 

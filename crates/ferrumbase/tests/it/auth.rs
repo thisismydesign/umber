@@ -584,7 +584,6 @@ async fn names_what_it_does_not_do() {
         assert_eq!(refusal(&answer), refused(501, "not_supported"), "{path}");
     }
     for (path, expected) in [
-        ("/token?grant_type=web3", refused(501, "not_supported")),
         ("/token?grant_type=pkce", refused(400, "validation_failed")),
         ("/token", refused(400, "invalid_credentials")),
         ("/token?grant_type=password", refused(400, "validation_failed")),

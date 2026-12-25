@@ -106,10 +106,20 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MFA_TOTP_ENROLL` | `true` | People may add an authenticator app as a second factor. What a session without it may do is for policies to say: `auth.jwt() ->> 'aal'` is `aal2` with it |
 | `FERRUMBASE_MFA_TOTP_VERIFY` | `true` | They may use the ones they have |
 | `FERRUMBASE_MFA_PHONE_ENROLL`, `FERRUMBASE_MFA_PHONE_VERIFY` | `false` | The same for a code sent to a phone, which is worth less: whoever gets hold of the number has it. Needs [text messages](#text-messages) |
+| `FERRUMBASE_MFA_WEBAUTHN_ENROLL`, `FERRUMBASE_MFA_WEBAUTHN_VERIFY` | `false` | The same for security keys, and devices that can be one; see [Passkeys](#passkeys) |
 | `FERRUMBASE_MFA_RECOVERY_CODES_ENROLL`, `FERRUMBASE_MFA_RECOVERY_CODES_VERIFY` | `false` | Codes to write down, for whoever has a second factor and may lose it. supabase-js has them behind `auth: { experimental: { recoveryCodes: true } }` |
 | `FERRUMBASE_MFA_RECOVERY_CODES_COUNT`, `FERRUMBASE_MFA_RECOVERY_CODES_LENGTH` | `10`, `16` | Codes in a set, 4 to 16, and characters in each, 13 to 32 |
 | `FERRUMBASE_MFA_RECOVERY_CODES_MAX_VERIFY_ATTEMPTS`, `FERRUMBASE_MFA_RECOVERY_CODES_LOCKOUT_DURATION` | `5`, `900` | Wrong ones in a row, after which a session opened by password may try none for so many seconds |
 | `FERRUMBASE_MFA_MAX_FACTORS` | `10` | Second factors per person |
+| `FERRUMBASE_ENABLE_PASSKEYS` | `false` | People may sign in with a passkey alone; see [Passkeys](#passkeys) |
+| `FERRUMBASE_MAX_PASSKEYS` | `10` | Per person |
+| `FERRUMBASE_WEBAUTHN_RP_ID` | the host of `FERRUMBASE_SITE_URL` | The domain passkeys and security keys belong to |
+| `FERRUMBASE_WEBAUTHN_RP_NAME` | that domain | What browsers may show with it |
+| `FERRUMBASE_WEBAUTHN_RP_ORIGINS` | the origin of `FERRUMBASE_SITE_URL` | The pages that may ask for them, comma-separated: `https://app.example`, on the domain or below |
+| `FERRUMBASE_CAPTCHA_PROVIDER` |  | `hcaptcha` or `turnstile`; see [Captcha](#captcha) |
+| `FERRUMBASE_CAPTCHA_SECRET` | required with it | The secret key the provider gives a server |
+| `FERRUMBASE_CAPTCHA_URL` | the provider's | Where tokens are checked, for one that speaks the same |
+| `FERRUMBASE_WALLETS` |  | `ethereum`, `solana` or both: people may sign in with a wallet of these; see [Wallets](#wallets) |
 | `FERRUMBASE_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators in the database; see [Keys](#keys) |
 | `FERRUMBASE_JWT_KEYS` | | Keys that sign sessions so that others can verify them: JSON, or the path of a file with it; see [Keys](#keys) |
 | `FERRUMBASE_HOOK_<NAME>` | | What Auth asks before it goes on; see [Hooks](#hooks) |
@@ -146,6 +156,20 @@ WantedBy=multi-user.target
 | `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE` | 256 KiB | Bytes; also of all presence in one channel. A client may lag behind by sixteen such messages before it is cut off |
 | `FERRUMBASE_TRUST_FORWARDED_FOR` | `false` | Take the client's address from the last entry of `X-Forwarded-For`. Only behind a proxy that sets it |
 | `RUST_LOG` | `info` | |
+
+## Passkeys
+
+A passkey belongs to a domain for good: whoever changes `FERRUMBASE_WEBAUTHN_RP_ID` leaves everybody without theirs. It MUST be the web app's domain or one above it, `example` for `app.example`, and cannot be an IP address; `localhost` works while developing. With an app at the default addresses there is nothing to set beyond the switch.
+
+A passkey is a way in by itself, so it takes a finger, a face or a PIN, and the session is `aal1` like one by password. As a second factor a touch will do. The two are separate lists: a security key that is a second factor does not sign anybody in alone. A new password and signing out everywhere leave passkeys as they are: whoever suspects somebody else was in SHOULD look at the list and delete those they do not know.
+
+## Captcha
+
+With one set, signing up, signing in by password or wallet, guests, asking for a mail and asking for a passkey need the token of a solved one (`options.captchaToken`). Requests with a secret key do not, nor does what follows from an earlier sign-in. The server asks the provider each time, with the client's address; without an answer nobody gets by. Of tokens it refuses, an address may send `FERRUMBASE_AUTH_RATE_LIMIT` in five minutes; they count by themselves. That takes the system's CA certificates, which `postgres:17` does not have.
+
+## Wallets
+
+Whoever signs a message with the key of an Ethereum or Solana address is signed in as that address (`signInWithWeb3`). The message MUST name a page of `FERRUMBASE_SITE_URL` or `FERRUMBASE_REDIRECT_URLS` and that page's own host, counts for ten minutes, and counts once. A host other than the web app's needs its root allowed too, as `https://other.example/*` does. New addresses need `FERRUMBASE_ENABLE_SIGNUP`. A wallet costs nothing to make, so an account by one says nothing of who it is. Solana's address of 32 ones has no key at all, and anybody may come in as it.
 
 ## Mail
 
@@ -333,7 +357,7 @@ A function in a migration that is `security definer` runs as whoever ran `migrat
 
 Jobs that were scheduled by hand rather than in a migration are to be scheduled again; they are not copied.
 
-What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour; to spare them that, put the project's public keys, from its `/auth/v1/.well-known/jwks.json`, beside your own in `FERRUMBASE_JWT_KEYS`. Refresh tokens carry over. Passwords do too, also those that were imported as Argon2 or Firebase's scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Phones as a second factor carry over once text messages are set up. Whoever has only a security key as a second factor needs an administrator to remove it.
+What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour; to spare them that, put the project's public keys, from its `/auth/v1/.well-known/jwks.json`, beside your own in `FERRUMBASE_JWT_KEYS`. Refresh tokens carry over. Passwords do too, also those that were imported as Argon2 or Firebase's scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Phones as a second factor carry over once text messages are set up. Passkeys and security keys do as long as the web app keeps its domain.
 
 Whoever signed in with a provider there goes on doing so. For somebody who had a password or a mailed link, "Sign in with …" for the first time is refused here until their address is shown to be theirs; see [Providers](#providers). `TRUST_CONFIRMED_ADDRESSES=1` takes the old project's word for those it confirmed after sending a mail; for a database taken over in place, `psql -f scripts/trust-confirmed-addresses.sql` does the same. The rows do not tell these cases from an opened mail, and each lets whoever holds the account share it with the owner of the address:
 

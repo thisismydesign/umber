@@ -562,7 +562,7 @@ pub async fn end(
 
 #[derive(Deserialize)]
 pub struct Grant {
-    grant_type: Option<String>,
+    pub grant_type: Option<String>,
 }
 
 pub async fn token(
@@ -577,7 +577,7 @@ pub async fn token(
         Some("refresh_token") => auth.refresh_grant(&body, device).await,
         Some("pkce") => auth.code_grant(&body, device).await,
         Some("id_token") => auth.id_token_grant(&body, &headers, device).await,
-        Some("web3") => Err(AuthError::unsupported("This grant type")),
+        Some("web3") => auth.web3_grant(&body, device).await,
         _ => {
             let status = StatusCode::BAD_REQUEST;
             Err(AuthError::new(status, "invalid_credentials", "unsupported_grant_type"))

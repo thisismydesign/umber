@@ -393,7 +393,7 @@ async fn says_what_is_wrong_with_a_factor() {
     let now = code(&secret, 0);
     for (kind, expected) in [
         ("phone", refused(422, "mfa_phone_enroll_not_enabled")),
-        ("webauthn", refused(501, "not_supported")),
+        ("webauthn", refused(422, "mfa_webauthn_enroll_not_enabled")),
         ("smoke", refused(400, "validation_failed")),
     ] {
         let answer = ada.ask("POST", "/factors", json!({ "factor_type": kind })).await;
@@ -420,9 +420,12 @@ async fn says_what_is_wrong_with_a_factor() {
     let odd = ada.ask("DELETE", "/factors/x", json!({})).await;
     assert_eq!(refusal(&odd), refused(404, "validation_failed"));
     // One that came from elsewhere.
-    app.database.run("update auth.mfa_factors set factor_type = 'webauthn'").await;
+    app.database.run("update auth.mfa_factors set factor_type = 'recovery_code'").await;
     let path = format!("/factors/{factor}/challenge");
-    assert_eq!(refusal(&ada.ask("POST", &path, json!({})).await), refused(501, "not_supported"));
+    assert_eq!(
+        refusal(&ada.ask("POST", &path, json!({})).await),
+        refused(400, "validation_failed")
+    );
     assert_eq!(
         ada.ask("DELETE", &format!("/factors/{tablet}"), json!({})).await.status,
         StatusCode::OK

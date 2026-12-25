@@ -8,7 +8,9 @@ use std::time::Duration;
 use axum::http::Uri;
 use url::Url;
 
-use crate::auth::{AuthHooks, AuthRules, EncryptionKeys, Mail, OAuthProviders, Sms};
+use crate::auth::{
+    AuthHooks, AuthRules, Captcha, Chain, EncryptionKeys, Mail, OAuthProviders, RelyingParty, Sms,
+};
 use crate::functions::EdgeFunctions;
 use crate::signing::SigningKeys;
 
@@ -84,8 +86,21 @@ pub struct Config {
     /// The same for a code on their phone, for which `sms` is needed.
     pub mfa_phone_enroll: bool,
     pub mfa_phone_verify: bool,
+    /// The same for security keys, and devices that can be one.
+    pub mfa_webauthn_enroll: bool,
+    pub mfa_webauthn_verify: bool,
     /// Second factors per person.
     pub mfa_max_factors: u32,
+    /// People may sign in with a passkey alone.
+    pub enable_passkeys: bool,
+    /// Per person.
+    pub max_passkeys: u32,
+    /// The site that passkeys and security keys belong to; `site_url` unless given.
+    pub relying_party: Option<RelyingParty>,
+    /// Sign-ups, sign-ins and requests for mail then need the token of one that was solved.
+    pub captcha: Option<Captcha>,
+    /// Whose wallets people may sign in with.
+    pub wallets: Vec<Chain>,
     /// Seal the secrets of second factors in the database.
     pub encryption_keys: EncryptionKeys,
     /// Who else people may sign in with.
@@ -182,7 +197,14 @@ impl Config {
             mfa_totp_verify: true,
             mfa_phone_enroll: false,
             mfa_phone_verify: false,
+            mfa_webauthn_enroll: false,
+            mfa_webauthn_verify: false,
             mfa_max_factors: 10,
+            enable_passkeys: false,
+            max_passkeys: 10,
+            relying_party: None,
+            captcha: None,
+            wallets: vec![],
             encryption_keys: EncryptionKeys::default(),
             oauth_providers: OAuthProviders::default(),
             enable_manual_linking: false,
@@ -349,7 +371,11 @@ impl Config {
             "FERRUMBASE_MFA_TOTP_VERIFY" => mfa_totp_verify,
             "FERRUMBASE_MFA_PHONE_ENROLL" => mfa_phone_enroll,
             "FERRUMBASE_MFA_PHONE_VERIFY" => mfa_phone_verify,
+            "FERRUMBASE_MFA_WEBAUTHN_ENROLL" => mfa_webauthn_enroll,
+            "FERRUMBASE_MFA_WEBAUTHN_VERIFY" => mfa_webauthn_verify,
             "FERRUMBASE_MFA_MAX_FACTORS" => mfa_max_factors,
+            "FERRUMBASE_ENABLE_PASSKEYS" => enable_passkeys,
+            "FERRUMBASE_MAX_PASSKEYS" => max_passkeys,
             "FERRUMBASE_ENABLE_MANUAL_LINKING" => enable_manual_linking,
             "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
             "FERRUMBASE_TRUST_FORWARDED_FOR" => trust_forwarded_for,
@@ -372,6 +398,21 @@ impl Config {
         config.oauth_providers = OAuthProviders::from_vars(&lookup)?;
         config.auth_hooks = AuthHooks::from_vars(&lookup)?;
         config.auth_rules = AuthRules::from_vars(&lookup)?;
+        config.captcha = Captcha::from_vars(&lookup)?;
+        for chain in list(&var("FERRUMBASE_WALLETS").unwrap_or_default()) {
+            config.wallets.push(parse("FERRUMBASE_WALLETS", &chain)?);
+        }
+        let mut party = config.party();
+        if let Some(id) = var("FERRUMBASE_WEBAUTHN_RP_ID") {
+            party.id = id;
+        }
+        if let Some(name) = var("FERRUMBASE_WEBAUTHN_RP_NAME") {
+            party.name = name;
+        }
+        if let Some(origins) = var("FERRUMBASE_WEBAUTHN_RP_ORIGINS") {
+            party.origins = list(&origins);
+        }
+        config.relying_party = Some(party);
         config.mail = mail(&var)?;
         config.sms = Sms::from_vars(&lookup)?;
         config.check()?;
@@ -381,6 +422,10 @@ impl Config {
     /// The same database as another service role.
     pub fn database_url_as(&self, role: &str) -> String {
         with_user(&self.database_url, role)
+    }
+
+    pub(crate) fn party(&self) -> RelyingParty {
+        self.relying_party.clone().unwrap_or_else(|| RelyingParty::of(&self.site_url))
     }
 
     fn check(&self) -> Result<(), ConfigError> {
@@ -400,6 +445,10 @@ impl Config {
             if !matches!(url.scheme(), "http" | "https") {
                 return Err(ConfigError::Invalid(name, "want an http or https URL".into()));
             }
+        }
+        if self.enable_passkeys || self.mfa_webauthn_enroll || self.mfa_webauthn_verify {
+            let invalid = |problem| ConfigError::Invalid("FERRUMBASE_WEBAUTHN_RP_ID", problem);
+            self.party().check().map_err(invalid)?;
         }
         if !(6..=10).contains(&self.otp_length) {
             return Err(ConfigError::Invalid("FERRUMBASE_OTP_LENGTH", "want 6 to 10".into()));

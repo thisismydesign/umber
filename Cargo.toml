@@ -35,8 +35,10 @@ image = { version = "0.25.10", default-features = false, features = ["gif", "jpe
 image-webp = "0.2"
 jpeg-encoder = "0.7"
 jsonwebtoken = "9"
+k256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "rustls-native-certs"] }
 md-5 = "0.11"
+minicbor = { version = "2", default-features = false }
 moxcms = { version = "0.8", default-features = false }
 percent-encoding = "2"
 quick-xml = "0.43"
@@ -55,6 +57,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 rustls-native-certs = "0.8"
 sha1 = "0.11"
 sha2 = "0.11"
+sha3 = { version = "0.12", default-features = false }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "json", "chrono", "uuid", "derive"] }
 tempfile = "3"
 thiserror = "2"

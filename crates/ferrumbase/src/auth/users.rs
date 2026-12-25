@@ -144,6 +144,7 @@ impl User {
                'id', id, 'status', status, 'factor_type', factor_type, 'phone', coalesce(phone, ''),
                'last_challenged_at', last_challenged_at, 'created_at', created_at, 'updated_at', updated_at)
                || case when coalesce(friendly_name, '') = '' then '{}' else jsonb_build_object('friendly_name', friendly_name) end
+               || case when web_authn_aaguid is null then '{}' else jsonb_build_object('web_authn_aaguid', web_authn_aaguid) end
                order by created_at)
              from auth.mfa_factors where user_id = $1)",
         )

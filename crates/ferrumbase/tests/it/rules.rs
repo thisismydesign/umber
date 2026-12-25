@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 
 use crate::factors::{Person, code, refresh, refusal, refused, sign_in};
 
-fn read(vars: &[(&str, &str)]) -> Result<AuthRules, String> {
+pub fn read(vars: &[(&str, &str)]) -> Result<AuthRules, String> {
     let vars: HashMap<_, _> = vars.iter().copied().collect();
     let look =
         |name: &str| vars.get(name.strip_prefix("FERRUMBASE_")?).map(|value| (*value).to_owned());

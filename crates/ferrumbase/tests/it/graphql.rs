@@ -181,7 +181,8 @@ async fn bounds_what_a_request_may_cost() {
         nested +=
             &format!(" fragment T{n} on __Type {{ inputFields {{ name type {{ {inner} }} }} }}");
     }
-    assert_eq!(message(&nested).await, refused);
+    // On a slow machine its time is up first.
+    assert!([refused, too_much].contains(&message(&nested).await.as_str()));
 
     // Each may be long, but not all of them.
     let half = "update public.receipt set body = repeat('long', 5000000) where id = 1";

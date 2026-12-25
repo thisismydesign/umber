@@ -103,9 +103,8 @@ impl<'a, 'd> Introspection<'a, 'd> {
         on: &str,
         answer: impl Fn(&mut String, &Asked<'d>) -> Option<Written>,
     ) -> Written {
-        if self.written.get() + out.len() > MAX_ANSWER {
-            return Err(Refusal::too_long());
-        }
+        let fits = self.written.get() + out.len() <= MAX_ANSWER;
+        fits.then_some(()).ok_or_else(Refusal::too_long)?;
         // Nothing more is asked for, but it takes its time.
         self.document.budget.spend(0)?;
         out.push('{');

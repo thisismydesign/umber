@@ -539,8 +539,14 @@ async fn lets_nobody_run_more_by_leaving() {
 async fn has_the_database_interpret_what_it_runs() {
     let app = shop().await;
     app.database.run("create function public.jit() returns text language sql stable as $$ select current_setting('jit') $$").await;
-    let answer = query(&app, "anon", "{ jit }").await;
-    assert_eq!(answer, json!({ "data": { "jit": "off" } }));
-    let answer = app.call("GET", "/rest/v1/rpc/jit").key(SECRET_KEY).send().await;
-    assert_eq!(answer.json(), "off");
+    // Each notices the new function in its own time.
+    for _ in 0..200 {
+        let graphql = query(&app, "anon", "{ jit }").await;
+        let rest = app.call("GET", "/rest/v1/rpc/jit").key(SECRET_KEY).send().await.json();
+        if graphql.get("errors").is_none() && rest.get("code").is_none() {
+            return assert_eq!((&graphql["data"]["jit"], &rest), (&json!("off"), &json!("off")));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the function was never noticed");
 }

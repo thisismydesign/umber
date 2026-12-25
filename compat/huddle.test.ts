@@ -81,7 +81,9 @@ const MARKUP = "Pack <img src=x onerror=document.title=1>";
 test("starts a list and puts tasks on it", async () => {
   await signUp(ada, "Ada");
   await ada.getByLabel("New list").fill("Trip to Rome");
-  await ada.getByRole("button", { name: "Add list" }).click();
+  await ada.getByLabel("New list").press("Enter");
+  await ada.getByLabel("New list").press("Enter");
+  await ada.getByRole("heading", { name: "Trip to Rome" }).waitFor();
   for (const title of ["Book a train", "Find a flat near Testaccio", MARKUP]) {
     await ada.getByLabel("New task").fill(title);
     await ada.getByRole("button", { name: "Add", exact: true }).click();
@@ -139,6 +141,17 @@ test("shows one what the other did", async () => {
   await task(ada, MARKUP).getByText("1 comment").waitFor();
   await ada.getByRole("button", { name: MARKUP }).click();
   await ada.getByText("One bag each?").waitFor();
+  // The page redraws behind the dialog, and leaves alone what is typed in either.
+  await ada.getByLabel("Task", { exact: true }).fill("Half a title");
+  await task(bo, "Book a train").getByRole("checkbox").check();
+  await counted(ada, "2/3");
+  await task(bo, "Book a train").waitFor({ state: "detached" });
+  await bo.getByRole("button", { name: "All" }).click();
+  await task(bo, "Book a train").getByRole("checkbox").uncheck();
+  await counted(ada, "1/3");
+  await bo.getByRole("button", { name: "Open" }).click();
+  assert.equal(await ada.getByLabel("New task").inputValue(), "");
+  assert.equal(await ada.getByLabel("Task", { exact: true }).inputValue(), "Half a title");
   await ada.getByRole("button", { name: "Cancel" }).click();
   await shot(ada, "list");
 });

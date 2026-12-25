@@ -274,8 +274,9 @@ function renderTyping() {
 // Doing things
 
 async function addList(form) {
-  const name = form.name.value.trim();
+  const name = form.elements.name.value.trim();
   if (!name) return;
+  form.reset();
   const list = await ok(db.from("lists").insert({ name }).select().single());
   await loadLists();
   await open(list.id);
@@ -362,7 +363,8 @@ async function copy(text, what) {
 
 function render() {
   if (!state.me) return signIn();
-  const kept = document.activeElement?.name;
+  // Not a field of the dialog, which stays as it is.
+  const kept = $("app").contains(document.activeElement) && document.activeElement.name;
   const typed =
     kept && ["title", "search", "name"].includes(kept) ? document.activeElement.value : null;
   $("app").replaceChildren(sidebar(), state.list ? board() : welcome());

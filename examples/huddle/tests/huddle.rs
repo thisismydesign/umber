@@ -136,6 +136,16 @@ async fn keeps_out_whoever_is_removed_while_asking_to_join() {
 }
 
 #[tokio::test]
+async fn answers_whoever_joins_with_nothing_to_linger_over() {
+    let app = huddle().await;
+    let (_, ada) = app.user().await;
+    let list = new_list(&app, &ada).await;
+    let join = app.call("POST", "/rest/v1/rpc/join_list?select=*,tasks(*)").token(&ada);
+    let refused = join.json(json!({ "code": list["invite_code"] })).send().await;
+    assert_eq!(refused.json()["code"], "PGRST200");
+}
+
+#[tokio::test]
 async fn keeps_photos_to_the_lists_members() {
     let app = huddle().await;
     let ((_, ada), (_, bo)) = (app.user().await, app.user().await);

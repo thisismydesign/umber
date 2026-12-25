@@ -35,7 +35,7 @@ impl Drop for Draft {
 }
 
 /// Beside the buckets, on the same filesystem, under a name no bucket may have.
-const DRAFTS: &str = ".drafts/";
+pub const DRAFTS: &str = ".drafts/";
 
 impl Files {
     pub fn new(root: PathBuf) -> Self {

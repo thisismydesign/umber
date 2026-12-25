@@ -17,6 +17,8 @@ fn ferrumbase(arguments: &[&str]) -> Command {
         .args(arguments)
         .env_remove("DATABASE_URL")
         .env_remove("ADMIN_DATABASE_URL")
+        .env_remove("MALLOC_TRIM_THRESHOLD_")
+        .env_remove("FERRUMBASE_RESTARTED")
         .env("FERRUMBASE_LISTEN", "127.0.0.1:0");
     command
 }
@@ -93,6 +95,8 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     let mut output = BufReader::new(serving.stdout.take().unwrap());
     output.read_line(&mut line).unwrap();
     let address = line.trim().strip_prefix("Listening on http://").unwrap();
+    // Read by the allocator at start, so it took a second one.
+    assert!(about(&serving, "environ").contains("\0MALLOC_TRIM_THRESHOLD_=131072"));
 
     let mut connection = TcpStream::connect(address).unwrap();
     connection.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
@@ -289,4 +293,54 @@ fn leaves_no_function_behind_when_it_is_killed() {
     assert!(signal_to("-0", &worker));
     server.end("-KILL");
     assert!(is_gone_soon(&worker));
+}
+
+/// What Linux says of a process.
+fn about(process: &Child, what: &str) -> String {
+    let said = std::fs::read(format!("/proc/{}/{what}", process.id())).unwrap();
+    String::from_utf8_lossy(&said).into()
+}
+
+/// Serves, with no database behind it, until it says so; then stops it and returns what it was like and what it said.
+fn once_serving(mut command: Command) -> (String, String, String) {
+    let nobody = ("DATABASE_URL", "postgres://nobody@127.0.0.1:1/none");
+    command.envs([nobody]).envs(SECRETS).env("FERRUMBASE_LISTEN", "127.0.0.1:0");
+    let mut serving = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(serving.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert!(line.starts_with("Listening on"), "{line}");
+    let (status, environment) = (about(&serving, "status"), about(&serving, "environ"));
+    let stop = Command::new("kill").arg(serving.id().to_string()).status();
+    assert!(stop.unwrap().success());
+    let output = serving.wait_with_output().unwrap();
+    assert!(output.status.success());
+    (status, environment, String::from_utf8_lossy(&output.stderr).into())
+}
+
+#[test]
+fn starts_again_no_more_than_once() {
+    // As when the loader has taken the setting away.
+    let mut again = ferrumbase(&["serve"]);
+    again.env("FERRUMBASE_RESTARTED", "1");
+    let (_, environment, said) = once_serving(again);
+    assert!(!environment.contains("MALLOC_TRIM_THRESHOLD_"));
+    assert!(!said.contains("cannot start again"));
+}
+
+#[test]
+fn serves_all_the_same_when_it_cannot_start_again() {
+    // Its file is gone by the time it looks.
+    let program = format!("{}.{}", env!("CARGO_BIN_EXE_ferrumbase"), std::process::id());
+    std::fs::hard_link(env!("CARGO_BIN_EXE_ferrumbase"), &program).unwrap();
+    let mut orphan = Command::new("sh");
+    orphan.args(["-c", "exec 3<\"$0\"; rm \"$0\"; exec /proc/self/fd/3 serve", &program]);
+    orphan.env_remove("MALLOC_TRIM_THRESHOLD_").env_remove("FERRUMBASE_RESTARTED");
+    let (status, _, said) = once_serving(orphan);
+    assert!(said.contains("cannot start again"), "{said}");
+    // SIGPIPE, the thirteenth, is caught or ignored; as `exec` left it, it would end the process.
+    let set = |name: &str| {
+        let line = status.lines().find_map(|line| line.strip_prefix(name)).unwrap();
+        u64::from_str_radix(line.trim(), 16).unwrap()
+    };
+    assert_ne!((set("SigIgn:") | set("SigCgt:")) & (1 << 12), 0);
 }

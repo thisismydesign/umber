@@ -32,6 +32,7 @@ if command -v deno > /dev/null; then
 else
   echo "Without Deno there is no digest of a list: its button is left out"
 fi
+MALLOC_TRIM_THRESHOLD_=${MALLOC_TRIM_THRESHOLD_:-131072}
 target/release/ferrumbase migrate examples/huddle/migrations
 unset ADMIN_DATABASE_URL
 echo "Huddle is at $FERRUMBASE_PUBLIC_URL"

@@ -5,7 +5,9 @@
 mod buckets;
 mod error;
 mod files;
+mod images;
 mod objects;
+mod render;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -28,12 +30,14 @@ use crate::config::Config;
 use crate::db::{self, Caller};
 use crate::jwt::{Jwt, JwtError};
 use files::Files;
+use images::Images;
 
 #[derive(Clone)]
 pub struct Storage {
     pool: PgPool,
     jwt: Jwt,
     files: Files,
+    images: Images,
     file_size_limit: u64,
 }
 
@@ -47,6 +51,7 @@ impl Storage {
             pool,
             jwt,
             files: Files::new(config.storage_dir.clone()),
+            images: Images::new(config.storage_dir.join(files::DRAFTS)),
             file_size_limit: config.file_size_limit,
         }
     }
@@ -82,6 +87,9 @@ impl Storage {
                     .delete(objects::remove_one)
                     .layer(DefaultBodyLimit::disable()),
             )
+            .route("/render/image/public/{bucket}/{*name}", get(render::public))
+            .route("/render/image/authenticated/{bucket}/{*name}", get(render::authenticated))
+            .route("/render/image/sign/{bucket}/{*name}", get(render::signed))
             .fallback(fallback)
             .layer(from_fn_with_state(self.file_size_limit, read_out))
             .with_state(Arc::new(self))
@@ -180,7 +188,6 @@ const READ_OUT: Duration = Duration::from_secs(30);
 async fn fallback(request: Request) -> Response {
     let path = request.uri().path();
     let unsupported = [
-        ("/render/image", "Image transformation"),
         ("/upload/resumable", "Resumable upload"),
         ("/object/list-v2", "Listing with a cursor"),
         ("/s3", "The S3 protocol"),

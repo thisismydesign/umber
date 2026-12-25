@@ -44,7 +44,8 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Signed links, one and several; signed uploads | yes |
 | List with folders, search, sort and pages; info; copy; move; remove | yes |
 | MIME types and size limits, per bucket and server | yes |
-| Image transformation, resumable uploads, S3, versioning, `list-v2`, analytics and vector buckets | `501` |
+| Image transformation of JPEG, PNG, WebP and GIF: size, `resize`, `quality`, `format`, WebP by `Accept`, signed | yes |
+| AVIF output, `gravity`, `transform` when signing several, resumable uploads, S3, versioning, `list-v2`, analytics and vector buckets | `501` |
 
 ## Realtime
 
@@ -88,6 +89,14 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Object names may not have empty, `.` or `..` parts, or parts over 255 bytes. Supabase takes a name that ends in `/`.
 - HTML, SVG and XML objects are served with `Content-Security-Policy: sandbox`.
 - Emptying a bucket finishes before it answers.
+- AVIF, TIFF and HEIC images cannot be transformed. SVG goes out as it is; Supabase draws it when asked for WebP.
+- A transformed GIF that moves stays a GIF for callers that take WebP, up to its 60th frame. Of a moving WebP or PNG the first frame is left.
+- `resize=fill` with one side keeps the other as it is. The local stack makes it a sliver, `1x99` for `width=60` of 301 by 99.
+- Transformed images are answered with `Vary: Accept`.
+- A link signed with a `transform` opens the transformed image only. Supabase also gives the original to whoever changes `/render/image/sign/` to `/object/sign/` in it.
+- What an image may measure follows from the memory it takes to open: 50 megapixels as on Supabase for most, about 40 for 16-bit PNG and transparent WebP, 30 for GIF, 25 for a moving WebP.
+- A lossless WebP of more than about 2.8 MB cannot be transformed, nor one whose transparency alone takes that much; less if it is large in pixels too. Its codes may unpack to 180 times their size.
+- CMYK images without a colour profile come out brighter.
 
 - Sessions are signed with the shared secret (HS256), never with an asymmetric key, so `/.well-known/jwks.json` is empty and `getClaims` asks the server.
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.

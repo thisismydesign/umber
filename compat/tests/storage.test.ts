@@ -271,8 +271,7 @@ describe("buckets", () => {
 });
 
 test("says what it does not do", { skip: onSupabase }, async () => {
-  const path = "/storage/v1/render/image/public/open/a.png?width=10";
-  const answer = await http(path, { key: SECRET_KEY });
+  const answer = await http("/storage/v1/upload/resumable", { key: SECRET_KEY });
   assert.equal(answer.status, 501);
-  assert.match(answer.body.message, /Image transformation is not supported/);
+  assert.match(answer.body.message, /Resumable upload is not supported/);
 });

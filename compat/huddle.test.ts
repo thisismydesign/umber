@@ -5,7 +5,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
-import { type Browser, type Page, chromium } from "playwright-core";
+import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 import { startMail } from "./lib/mail.ts";
 import { type Options, type Stack, freePort, start } from "./lib/stack.ts";
 
@@ -73,6 +73,11 @@ const shown = (page: Page) =>
   page.waitForFunction(
     () => document.getElementById("toast")!.getBoundingClientRect().bottom < innerHeight,
   );
+const sizeOf = (image: Locator) =>
+  image.evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  });
 const shot = (page: Page, name: string) => page.screenshot({ path: join(shots, `${name}.png`) });
 
 /** Must stay text. */
@@ -103,13 +108,13 @@ test("gives a task notes, a day, somebody and a photo", async () => {
   await ada.getByRole("combobox", { name: "For" }).selectOption("Ada");
   await ada.getByRole("button", { name: "Save" }).click();
   await task(ada, "Book a train").getByText("2027-03-01").waitFor();
-  const photo = task(ada, "Book a train").locator("img");
-  await photo.waitFor();
-  const width = await photo.evaluate(async (image: HTMLImageElement) => {
-    await image.decode();
-    return image.naturalWidth;
-  });
-  assert.equal(width, 600);
+  // A square cut to size on the list, and the picture as it is in the task.
+  assert.deepEqual(await sizeOf(task(ada, "Book a train").locator("img")), [96, 96]);
+  await ada.getByRole("button", { name: "Book a train" }).click();
+  const whole = ada.getByRole("link", { name: "The whole photo" });
+  assert.deepEqual(await sizeOf(whole.locator("img")), [600, 400]);
+  await shot(ada, "photo");
+  await ada.getByRole("button", { name: "Cancel" }).click();
   await ada.getByRole("button", { name: "Mine" }).click();
   await task(ada, "Find a flat").waitFor({ state: "detached" });
   assert.equal(await ada.locator('.tasks li .avatar[title="Ada"]').count(), 1);

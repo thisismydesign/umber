@@ -207,11 +207,14 @@ async function loadTasks() {
   if (wanted()) state.tasks = tasks;
 }
 
+/** Small squares, so that a list costs little however large its photos are. */
+const SMALL = { transform: { width: 96, height: 96, resize: "cover" } };
+
 async function loadThumbnails(tasks) {
   const wanted = tasks.map((task) => task.photo).filter((name) => name && !thumbnails.has(name));
   await Promise.all(
     wanted.map(async (name) => {
-      const { data } = await db.storage.from("photos").createSignedUrl(name, 3600);
+      const { data } = await db.storage.from("photos").createSignedUrl(name, 3600, SMALL);
       if (data) thumbnails.set(name, data.signedUrl);
     }),
   );
@@ -568,6 +571,17 @@ function row(task) {
   );
 }
 
+/** The picture as it was sent, which opens on its own when clicked. */
+async function wholePhoto(name) {
+  const { data } = await db.storage.from("photos").createSignedUrl(name, 3600);
+  const address = data?.signedUrl ?? "";
+  return h(
+    "a",
+    { className: "photo", href: address, target: "_blank", rel: "noopener" },
+    h("img", { src: address, alt: "The whole photo" }),
+  );
+}
+
 async function details(task) {
   const comments = await ok(
     db
@@ -585,6 +599,7 @@ async function details(task) {
     attach(task, photo.files[0])
       .then(() => toast("Photo added"))
       .catch(() => {});
+  const whole = task.photo ? [await wholePhoto(task.photo)] : [];
   const said = h(
     "ol",
     { className: "comments" },
@@ -639,6 +654,7 @@ async function details(task) {
       ),
     ),
     h("label", {}, "Photo", photo),
+    ...whole,
     said,
     say,
     h(

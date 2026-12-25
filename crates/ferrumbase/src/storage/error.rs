@@ -32,6 +32,19 @@ impl StorageError {
         Self::new(400, "InvalidKey", "InvalidKey", format!("Invalid key: {name}"))
     }
 
+    pub fn busy() -> Self {
+        let message = "Too many images are waiting to be read";
+        Self {
+            http: StatusCode::SERVICE_UNAVAILABLE,
+            ..Self::new(503, "SlowDown", "SlowDown", message)
+        }
+    }
+
+    /// An image that cannot be shown another way.
+    pub fn image(message: impl Into<String>) -> Self {
+        Self::new(400, "InvalidRequest", "InvalidRequest", message)
+    }
+
     pub fn invalid_token(message: impl Into<String>) -> Self {
         Self::new(400, "InvalidJWT", "InvalidJWT", message)
     }

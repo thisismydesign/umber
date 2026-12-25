@@ -6,6 +6,7 @@ mod config;
 mod edge;
 mod functions;
 mod gateway;
+mod images;
 mod mail;
 mod realtime;
 mod rest;

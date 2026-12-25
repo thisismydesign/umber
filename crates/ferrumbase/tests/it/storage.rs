@@ -447,7 +447,6 @@ async fn signs_links_that_open_one_object_for_one_use() {
         (json!({}), "InvalidRequest"),
         (json!({ "expiresIn": 0 }), "InvalidRequest"),
         (json!({ "expiresIn": i64::MAX }), "InvalidRequest"),
-        (json!({ "expiresIn": 9, "transform": { "width": 1 } }), "NotSupported"),
     ] {
         let answer = app.storage("POST", &signing, &token, body).await;
         assert_eq!(refusal(&answer).1, code);
@@ -456,6 +455,9 @@ async fn signs_links_that_open_one_object_for_one_use() {
     let many = app.storage("POST", "/object/sign/images", &token, many).await;
     let many = many.json();
     assert!(many[0]["signedURL"].is_string() && many[1]["error"].is_string());
+    let small = json!({ "expiresIn": 60, "paths": [path], "transform": { "width": 1 } });
+    let small = app.storage("POST", "/object/sign/images", &token, small).await;
+    assert_eq!(refusal(&small), refused("501", "NotSupported"));
     let pathless = json!({ "expiresIn": 60 });
     let pathless = app.storage("POST", "/object/sign/images", &token, pathless).await;
     assert_eq!(refusal(&pathless), refused("400", "InvalidRequest"));
@@ -584,7 +586,7 @@ async fn names_what_it_does_not_support() {
         let call = app.call("GET", &format!("/storage/v1{path}"));
         call.key(SECRET_KEY).send().await
     };
-    for path in ["/render/image/public/a/b", "/upload/resumable", "/s3/x"] {
+    for path in ["/iceberg/v1", "/upload/resumable", "/s3/x"] {
         assert_eq!(ask(path).await.status, StatusCode::NOT_IMPLEMENTED);
     }
     assert_eq!(ask("/none").await.status, StatusCode::NOT_FOUND);

@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { before, describe, test } from "node:test";
+import sharp from "sharp";
+import { URL_, admin, claims, http, newUser, onSupabase } from "../lib/client.ts";
+
+const folder = randomUUID();
+const RED = [255, 0, 0];
+const GREEN = [0, 255, 0];
+const BLUE = [0, 0, 255];
+
+/** Three upright bands, 90 by 30. */
+const flag = () => {
+  const pixels = Array.from({ length: 30 }, () =>
+    [RED, GREEN, BLUE].flatMap((band) => Array(30).fill(band)),
+  );
+  return sharp(Uint8Array.from(pixels.flat(3)), { raw: { width: 90, height: 30, channels: 3 } });
+};
+
+async function put(name: string, body: Uint8Array, contentType: string) {
+  const bucket = admin.storage.from("open");
+  const { error } = await bucket.upload(`${folder}/${name}`, body, { contentType });
+  if (error) throw error;
+}
+
+before(async () => {
+  const photo = flag().withMetadata({ orientation: 6 }).jpeg({ quality: 95 });
+  const files = {
+    "flag.png": [flag().png(), "image/png"],
+    "flag.jpg": [flag().jpeg({ quality: 95 }), "image/jpeg"],
+    "flag.webp": [flag().webp(), "image/webp"],
+    "flag.gif": [flag().gif(), "image/gif"],
+    "clear.webp": [flag().ensureAlpha(0.5).webp(), "image/webp"],
+    "photo.jpg": [photo, "image/jpeg"],
+  } as const;
+  for (const [name, [image, type]] of Object.entries(files)) {
+    await put(name, await image.toBuffer(), type);
+  }
+  await put("text.png", new TextEncoder().encode("no image"), "image/png");
+});
+
+/** Format, size, and the colour in the middle and at both ends. */
+async function look(response: Response) {
+  const body = await response.bytes();
+  assert.equal(response.status, 200, new TextDecoder().decode(body));
+  const { format, width, height } = await sharp(body).metadata();
+  assert.equal(response.headers.get("content-type"), `image/${format}`);
+  const pixels = await sharp(body).removeAlpha().raw().toBuffer();
+  const at = (x: number, y: number) => [...pixels.subarray((y * width + x) * 3).subarray(0, 3)];
+  const near = (is: number[], wanted: number[]) =>
+    is.every((value, channel) => Math.abs(value - wanted[channel]) < 16);
+  const name = (is: number[]) =>
+    Object.entries({ RED, GREEN, BLUE }).find(([, wanted]) => near(is, wanted))?.[0] ?? is;
+  const middle = [width >> 1, height >> 1] as const;
+  const seen = [at(1, 1), at(...middle), at(width - 2, height - 2)].map(name);
+  return [format, `${width}x${height}`, ...seen];
+}
+const render = (query: string, accept = "*/*") =>
+  fetch(`${URL_}/storage/v1/render/image/public/open/${folder}/${query}`, { headers: { accept } });
+
+describe("transforming images", () => {
+  test("fits them as asked, and never makes them larger", async () => {
+    const [r, g, b] = ["RED", "GREEN", "BLUE"];
+    for (const [query, ...expected] of [
+      ["", "90x30", r, g, b],
+      ["?width=0", "90x30", r, g, b],
+      ["?width=30&height=30", "30x30", g, g, g],
+      ["?width=30", "30x30", g, g, g],
+      ["?height=15", "90x15", r, g, b],
+      ["?width=45&resize=contain", "45x15", r, g, b],
+      ["?width=45&height=45&resize=contain", "45x15", r, g, b],
+      ["?width=30&height=30&resize=fill", "30x30", r, g, b],
+      ["?width=900&height=900", "90x30", r, g, b],
+      ["?width=180&height=90&resize=fill", "60x30", r, g, b],
+      ["?width=99999&quality=20", "90x30", r, g, b],
+    ]) {
+      const seen = await look(await render(`flag.png${query}`));
+      assert.deepEqual(seen, ["png", ...expected], query);
+    }
+  });
+
+  test("sends WebP to whoever takes it, or else what it was", async () => {
+    const browser = "image/avif,image/webp,image/png,*/*;q=0.8";
+    for (const [query, accept, format] of [
+      ["flag.png", browser, "webp"],
+      ["flag.png?format=origin", browser, "png"],
+      ["flag.png?format=webp", "*/*", "webp"],
+      ["flag.jpg", "*/*", "jpeg"],
+      ["flag.gif", "*/*", "gif"],
+      ["flag.webp", "*/*", "jpeg"],
+      ["clear.webp", "*/*", "png"],
+      ["clear.webp", browser, "webp"],
+    ]) {
+      const [seen, size] = await look(await render(query, accept));
+      assert.deepEqual([seen, size], [format, "90x30"], `${query} ${accept}`);
+    }
+  });
+
+  test("plays a moving picture as often as it was", async () => {
+    const frames = [await flag().png().toBuffer(), await flag().negate().png().toBuffer()];
+    for (const loop of [0, 1, 3]) {
+      const moving = await sharp(frames, { join: { animated: true } })
+        .gif({ loop })
+        .toBuffer();
+      const name = `moving-${loop}.gif`;
+      await put(name, moving, "image/gif");
+      const body = await (await render(`${name}?width=30&height=30`)).bytes();
+      const seen = await sharp(body, { animated: true }).metadata();
+      assert.deepEqual([seen.format, seen.pages, seen.loop], ["gif", 2, loop]);
+    }
+  });
+
+  test("shows a GIF that lacks its end", async () => {
+    const whole = await flag().gif().toBuffer();
+    await put("cut.gif", whole.subarray(0, -1), "image/gif");
+    const expected = ["gif", "30x30", "GREEN", "GREEN", "GREEN"];
+    assert.deepEqual(await look(await render("cut.gif?width=30&height=30")), expected);
+  });
+
+  test("turns a photograph upright", async () => {
+    const upright = ["jpeg", "15x45", "RED", "GREEN", "BLUE"];
+    assert.deepEqual(await look(await render("photo.jpg?width=15&resize=contain")), upright);
+  });
+
+  test("says what it did, and the object's own headers", async () => {
+    const answer = await render("flag.png?width=30&height=20&quality=50&download=x.png");
+    const transformations = "height:20,width:30,resizing_type:fill,quality:50";
+    assert.equal(answer.headers.get("x-transformations"), transformations);
+    assert.equal(answer.headers.get("cache-control"), "max-age=3600");
+    assert.match(answer.headers.get("content-disposition")!, /^attachment;.*filename\*=UTF-8''x/);
+    const { data } = await admin.storage.from("open").info(`${folder}/flag.png`);
+    assert.equal(answer.headers.get("etag"), data?.etag);
+  });
+
+  test("refuses what it cannot do", async () => {
+    const unreadable = "The source image is invalid or unsupported for rendering";
+    const choice = "must be equal to one of the allowed values";
+    for (const [query, message] of [
+      ["text.png?width=9", unreadable],
+      ["none.png?width=9", "Object not found"],
+      ["flag.png?width=x", "querystring/width must be integer"],
+      ["flag.png?height=-1", "querystring/height must be >= 0"],
+      ["flag.png?quality=19", "querystring/quality must be >= 20"],
+      ["flag.png?quality=101", "querystring/quality must be <= 100"],
+      ["flag.png?resize=crop", `querystring/resize ${choice}`],
+      ["flag.png?format=bmp", `querystring/format ${choice}`],
+    ]) {
+      const answer = await render(query);
+      assert.deepEqual([answer.status, (await answer.json()).message], [400, message], query);
+    }
+  });
+
+  test("follows the policies, and signs what was asked for", async () => {
+    const [ada, bob] = [await newUser(), await newUser()];
+    const path = `${ada.id}/flag.png`;
+    const mine = ada.db.storage.from("images");
+    const body = await flag().png({ palette: true }).toBuffer();
+    assert.equal((await mine.upload(path, body, { contentType: "image/png" })).error, null);
+    const transform = { width: 30, height: 30, format: "origin" } as const;
+    const { data } = await mine.download(path, { transform });
+    assert.deepEqual((await sharp(await data!.bytes()).metadata()).width, 30);
+    const theirs = await bob.db.storage.from("images").download(path, { transform });
+    assert.equal(theirs.data, null);
+    const open = await http(`/storage/v1/render/image/public/images/${path}?width=9`);
+    assert.deepEqual([open.status, open.body.code], [400, "NoSuchBucket"]);
+
+    const signed = await mine.createSignedUrl(path, 60, { transform });
+    const url = new URL(signed.data!.signedUrl);
+    assert.equal(url.pathname, `/storage/v1/render/image/sign/images/${path}`);
+    const token = claims(url.searchParams.get("token")!);
+    assert.equal(token.transformations, "height:30,width:30,resize:undefined");
+    assert.deepEqual([token.format, token.url], ["origin", `images/${path}`]);
+    // Whoever holds the link gets what was signed, not what they add.
+    const shown = await fetch(`${url}&width=90`, { headers: { accept: "image/webp" } });
+    assert.ok(shown.headers.get("expires"));
+    assert.deepEqual((await look(shown)).slice(0, 2), ["png", "30x30"]);
+    const plain = await mine.createSignedUrl(path, 60, { transform: {} });
+    assert.match(plain.data!.signedUrl, /\/object\/sign\//);
+  });
+});
+
+test("gives whoever holds a link to a part no more", { skip: onSupabase }, async () => {
+  const transform = { width: 9 };
+  const link = await admin.storage
+    .from("open")
+    .createSignedUrl(`${folder}/flag.png`, 60, { transform });
+  const whole = await fetch(link.data!.signedUrl.replace("/render/image/", "/object/"));
+  assert.deepEqual([whole.status, (await whole.json()).code], [400, "InvalidSignature"]);
+});
+
+test("names what it leaves out", { skip: onSupabase }, async () => {
+  for (const query of ["format=avif", "gravity=we"]) {
+    assert.equal((await render(`flag.png?width=9&${query}`)).status, 501);
+  }
+});

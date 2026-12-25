@@ -1,11 +1,14 @@
 //! The standalone server: the library with nothing mounted under `/functions/v1` but other processes.
 
+use std::convert::Infallible;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
 use ferrumbase::{Config, Ferrumbase, PUBLISHABLE_PREFIX, SECRET_PREFIX, generate_key};
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
 const USAGE: &str = "\
@@ -43,7 +46,10 @@ async fn run(arguments: &[String]) -> Result<()> {
         }
         ["migrate"] => prepare(None).await?,
         ["migrate", directory] => prepare(Some(directory.into())).await?,
-        ["serve"] => serve().await?,
+        ["serve"] => {
+            give_memory_back(&arguments);
+            serve().await?;
+        }
         ["help" | "--help" | "-h"] => println!("{USAGE}"),
         _ => bail!(USAGE),
     }
@@ -62,6 +68,28 @@ async fn prepare(directory: Option<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Without it glibc keeps most of what it was given back after a burst of large images. It reads this once, at start.
+const TRIM: &str = "MALLOC_TRIM_THRESHOLD_";
+
+/// Says that it has been tried. The loader takes [`TRIM`] away from a program that gains rights from its file, such as
+/// that to listen on port 80, every time; this one it leaves.
+const RESTARTED: &str = "FERRUMBASE_RESTARTED";
+
+/// Becomes the same program with [`TRIM`] set, once, and goes on without where that is not to be had.
+fn give_memory_back(arguments: &[&str]) {
+    if [TRIM, RESTARTED].iter().any(|name| std::env::var_os(name).is_some()) {
+        return;
+    }
+    let restarted: std::io::Result<Infallible> = std::env::current_exe().and_then(|program| {
+        let mut again = Command::new(program);
+        Err(again.args(arguments).env(TRIM, "131072").env(RESTARTED, "1").exec())
+    });
+    let Err(error) = restarted;
+    tracing::warn!(%error, "cannot start again with {TRIM}, so memory may stay in use");
+    // `exec` lets a client that hangs up end the process, and leaves it so when it fails. With a handler it does not.
+    let _ = signal(SignalKind::pipe());
 }
 
 async fn serve() -> Result<()> {

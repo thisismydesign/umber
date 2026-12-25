@@ -6,6 +6,10 @@
 - The `ferrumbase` binary: `cargo build --release`, or the `ferrumbase-x86_64-linux` artifact of a CI run, which needs glibc 2.35 or newer. A musl build works, but its allocator makes pages of rows more than ten times slower.
 - A reverse proxy for TLS, or a tunnel. For Realtime it MUST pass WebSocket upgrades on, and SHOULD keep the query string out of its logs: the API key is in it.
 - For Edge Functions, [Deno](https://deno.com) 2.9 or newer.
+- For transforming images, memory: a machine of 1 GiB beside PostgreSQL is a sensible least. All being worked on share 512 MiB, except that a large one written as WebP may pass that on its own: 24 megapixels took 570 MiB, and 750 with noisy transparency, the most seen. A size asked for keeps it to a fraction. Finished ones over 256 KiB wait for their reader in `FERRUMBASE_STORAGE_DIR`, which MUST be writable, in up to 1 GiB; past that such requests get `503`. Each request is worked out again, so put a CDN in front if there are many.
+- What those figures rest on is `MALLOC_TRIM_THRESHOLD_=131072`, without which glibc keeps memory that was given back: bursts then came to 1.4 GiB, of which 500 MiB stayed. `ferrumbase serve` restarts itself once to have it. Two cases do without:
+  - An application on the library, which SHOULD be started with it.
+  - A binary with capabilities of its own (`setcap`), from which the loader takes the variable away. To listen on a port below 1024, let the service manager give the right instead, as systemd's `AmbientCapabilities=CAP_NET_BIND_SERVICE` does.
 
 ## From nothing
 

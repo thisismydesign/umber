@@ -18,13 +18,19 @@ base64 = "0.22"
 bcrypt = "0.19"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
+fast_image_resize = { version = "6", features = ["only_u8x4"] }
 futures-util = "0.3"
+gif = "0.14"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png"] }
+image-webp = "0.2"
+jpeg-encoder = "0.7"
 jsonwebtoken = "9"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "rustls-native-certs"] }
 md-5 = "0.11"
+moxcms = { version = "0.8", default-features = false }
 percent-encoding = "2"
 # Exact, since a minor release may change what a request is answered; see docs/technical.md before moving.
 postrust-auth = "=4.0.0"
@@ -47,6 +53,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
+webp = { version = "0.3", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -16,16 +16,17 @@ use uuid::Uuid;
 use super::buckets::Rules;
 use super::error::StorageError;
 use super::files::{Draft, check_bucket_name, check_name};
+use super::images::Transform;
 use super::{Body, Shared, Storage, json_body, located, message, required};
 use crate::db::Caller;
 use crate::jwt::JwtError;
 
-type Located = Path<(String, String)>;
+pub type Located = Path<(String, String)>;
 
 #[derive(sqlx::FromRow)]
-struct Object {
+pub struct Object {
     id: Uuid,
-    name: String,
+    pub name: String,
     version: Option<String>,
     metadata: Option<Value>,
     user_metadata: Option<Value>,
@@ -38,7 +39,7 @@ impl Object {
         self.metadata.as_ref()?[field].as_str()
     }
 
-    fn mime(&self) -> &str {
+    pub fn mime(&self) -> &str {
         self.text("mimetype").unwrap_or("application/octet-stream")
     }
 
@@ -46,8 +47,47 @@ impl Object {
         self.text("cacheControl").unwrap_or("no-cache")
     }
 
-    fn version(&self) -> &str {
+    pub fn version(&self) -> &str {
         self.version.as_deref().unwrap_or_default()
+    }
+
+    fn etag(&self) -> &str {
+        self.text("eTag").unwrap_or("\"\"")
+    }
+
+    /// The headers every answer with the contents has, whichever form they go out in.
+    pub fn describe(
+        &self,
+        response: &mut Response,
+        mime: &str,
+        query: ReadQuery,
+        expires: Option<i64>,
+    ) {
+        let mut set = |name: header::HeaderName, value: &str| {
+            let value = HeaderValue::from_str(value).ok();
+            value.map(|value| response.headers_mut().insert(name, value));
+        };
+        set(header::ETAG, self.etag());
+        set(header::CONTENT_TYPE, mime);
+        set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+        set("x-robots-tag".parse().expect("a header name"), "none");
+        set(header::LAST_MODIFIED, &http_date(self.updated_at));
+        match expires.and_then(|at| DateTime::from_timestamp(at, 0)) {
+            Some(at) => set(header::EXPIRES, &http_date(at)),
+            None => set(header::CACHE_CONTROL, self.cache_control()),
+        }
+        if runs_scripts(mime) {
+            set(header::CONTENT_SECURITY_POLICY, "sandbox");
+        }
+        if let Some(name) = query.download {
+            let own = self.name.rsplit('/').next().unwrap_or_default();
+            let name = if name.is_empty() { own } else { &name };
+            let value = format!(
+                "attachment; filename*=UTF-8''{}",
+                utf8_percent_encode(name, NON_ALPHANUMERIC)
+            );
+            set(header::CONTENT_DISPOSITION, &value);
+        }
     }
 }
 
@@ -68,10 +108,12 @@ struct Target<'a> {
 }
 
 /// What a signed link lets its holder do with the one object it names.
-struct Grant {
+pub struct Grant {
     owner: Option<String>,
     upsert: bool,
-    expires: i64,
+    pub expires: i64,
+    /// All that was signed.
+    pub claims: Value,
 }
 
 const UPLOAD_LINK_SECONDS: i64 = 7200;
@@ -312,14 +354,7 @@ pub async fn read_public(
     Query(query): Query<ReadQuery>,
     request: Request,
 ) -> Result<Response, StorageError> {
-    let service = Caller::service();
-    let mut tx = storage.begin(&service, "storage.object.get_public").await?;
-    let rules = Rules::of(&bucket, &mut *tx).await?;
-    drop(tx);
-    if !rules.public {
-        return Err(StorageError::no_bucket());
-    }
-    let object = storage.find(&service, "storage.object.get_public", &bucket, &name).await?;
+    let object = storage.find_public("storage.object.get_public", &bucket, &name).await?;
     storage.serve(&bucket, &object, query, None, request).await
 }
 
@@ -331,6 +366,10 @@ pub async fn read_signed(
     request: Request,
 ) -> Result<Response, StorageError> {
     let grant = storage.grant(link, "download", &bucket, &name)?;
+    // Signed for an image as it is transformed, which may show less than the object does.
+    if grant.claims.get("transformations").is_some() {
+        return Err(StorageError::invalid_signature());
+    }
     let operation = "storage.object.get_signed";
     let object = storage.find(&Caller::service(), operation, &bucket, &name).await?;
     storage.serve(&bucket, &object, query, Some(grant.expires), request).await
@@ -367,8 +406,15 @@ pub async fn sign(
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
     let seconds = expires_in(&body)?;
+    let transform = match body.get("transform") {
+        None => Transform::default(),
+        Some(Value::Object(asked)) => {
+            Transform::read("body/transform", |name| asked.get(name).cloned().into())?
+        }
+        Some(_) => return Err(StorageError::invalid("body/transform must be object")),
+    };
     storage.find(&caller, "storage.object.sign", &bucket, &name).await?;
-    let url = storage.signed_url(&bucket, &name, seconds);
+    let url = storage.signed_url(&bucket, &name, seconds, transform);
     Ok(Json(json!({ "signedURL": url })).into_response())
 }
 
@@ -380,6 +426,9 @@ pub async fn sign_many(
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
     let seconds = expires_in(&body)?;
+    if body.get("transform").is_some_and(|value| !value.is_null()) {
+        return Err(StorageError::unsupported("Transforming several images at once"));
+    }
     let paths: Vec<&str> = body["paths"]
         .as_array()
         .ok_or_else(|| StorageError::invalid("body must have required property 'paths'"))?
@@ -396,7 +445,7 @@ pub async fn sign_many(
     .await?;
     let answers = paths.iter().map(|path| {
         if readable.iter().any(|name| name == path) {
-            let url = storage.signed_url(&bucket, path, seconds);
+            let url = storage.signed_url(&bucket, path, seconds, Transform::default());
             json!({ "error": null, "path": path, "signedURL": url })
         } else {
             let error = "Either the object does not exist or you do not have access to it";
@@ -407,9 +456,6 @@ pub async fn sign_many(
 }
 
 fn expires_in(body: &Value) -> Result<i64, StorageError> {
-    if body.get("transform").is_some_and(|value| !value.is_null()) {
-        return Err(StorageError::unsupported("Image transformation"));
-    }
     let seconds = body["expiresIn"]
         .as_i64()
         .ok_or_else(|| StorageError::invalid("body must have required property 'expiresIn'"))?;
@@ -478,7 +524,7 @@ pub async fn list(
 
 impl Storage {
     /// The object, if `caller` may read it.
-    async fn find(
+    pub async fn find(
         &self,
         caller: &Caller,
         operation: &str,
@@ -497,17 +543,42 @@ impl Storage {
         object.ok_or_else(StorageError::no_object)
     }
 
-    fn signed_url(&self, bucket: &str, name: &str, seconds: i64) -> String {
+    /// The object, if anyone may read it.
+    pub async fn find_public(
+        &self,
+        operation: &str,
+        bucket: &str,
+        name: &str,
+    ) -> Result<Object, StorageError> {
+        let service = Caller::service();
+        let mut tx = self.begin(&service, operation).await?;
+        let rules = Rules::of(bucket, &mut *tx).await?;
+        drop(tx);
+        if !rules.public {
+            return Err(StorageError::no_bucket());
+        }
+        self.find(&service, operation, bucket, name).await
+    }
+
+    fn signed_url(&self, bucket: &str, name: &str, seconds: i64, transform: Transform) -> String {
         let now = Utc::now().timestamp();
-        let token = self.jwt.sign(&json!({
+        let mut claims = json!({
             "url": format!("{bucket}/{name}"), "scope": "download", "iat": now, "exp": now + seconds,
-        }));
+        });
+        let (steps, format) = transform.claims();
+        let service = if steps.is_some() { "render/image" } else { "object" };
+        for (claim, value) in [("transformations", steps.as_deref()), ("format", format)] {
+            if let Some(value) = value {
+                claims[claim] = value.into();
+            }
+        }
+        let token = self.jwt.sign(&claims);
         // The name as it is: clients encode the whole URL themselves.
-        format!("/object/sign/{bucket}/{name}?token={token}")
+        format!("/{service}/sign/{bucket}/{name}?token={token}")
     }
 
     /// What a token allows, when it is for this object and this use.
-    fn grant(
+    pub fn grant(
         &self,
         query: LinkQuery,
         scope: &str,
@@ -534,10 +605,11 @@ impl Storage {
             owner: claims["owner"].as_str().map(str::to_owned),
             upsert: claims["upsert"].as_bool().unwrap_or(false),
             expires: claims["exp"].as_i64().unwrap_or_default(),
+            claims,
         })
     }
 
-    async fn serve(
+    pub async fn serve(
         &self,
         bucket: &str,
         object: &Object,
@@ -546,7 +618,7 @@ impl Storage {
         request: Request,
     ) -> Result<Response, StorageError> {
         let path = self.files.path(bucket, &object.name, object.version())?;
-        let etag = object.text("eTag").unwrap_or("\"\"").to_owned();
+        let etag = object.etag();
         let unchanged = header(request.headers(), "if-none-match")
             .is_some_and(|seen| seen.split(',').any(|seen| seen.trim() == etag));
         let mut response = if unchanged {
@@ -571,31 +643,7 @@ impl Storage {
             response.map(HttpBody::new)
         };
 
-        let mut set = |name: header::HeaderName, value: &str| {
-            let value = HeaderValue::from_str(value).ok();
-            value.map(|value| response.headers_mut().insert(name, value));
-        };
-        set(header::ETAG, &etag);
-        set(header::CONTENT_TYPE, object.mime());
-        set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-        set("x-robots-tag".parse().expect("a header name"), "none");
-        set(header::LAST_MODIFIED, &http_date(object.updated_at));
-        match expires.and_then(|at| DateTime::from_timestamp(at, 0)) {
-            Some(at) => set(header::EXPIRES, &http_date(at)),
-            None => set(header::CACHE_CONTROL, object.cache_control()),
-        }
-        if runs_scripts(object.mime()) {
-            set(header::CONTENT_SECURITY_POLICY, "sandbox");
-        }
-        if let Some(name) = query.download {
-            let own = object.name.rsplit('/').next().unwrap_or_default();
-            let name = if name.is_empty() { own } else { &name };
-            let value = format!(
-                "attachment; filename*=UTF-8''{}",
-                utf8_percent_encode(name, NON_ALPHANUMERIC)
-            );
-            set(header::CONTENT_DISPOSITION, &value);
-        }
+        object.describe(&mut response, object.mime(), query, expires);
         Ok(response)
     }
 

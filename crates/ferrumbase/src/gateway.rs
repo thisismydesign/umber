@@ -155,6 +155,8 @@ fn is_public(method: &Method, path: &str) -> bool {
         "/auth/v1/.well-known/jwks.json" | "/auth/v1/health" | "/storage/v1/status" => read,
         _ if path.starts_with("/storage/v1/object/public/") => read,
         _ if path.starts_with("/storage/v1/object/sign/") => read,
+        _ if path.starts_with("/storage/v1/render/image/public/") => read,
+        _ if path.starts_with("/storage/v1/render/image/sign/") => read,
         _ if path.starts_with("/storage/v1/object/upload/sign/") => method == Method::PUT,
         _ => false,
     }

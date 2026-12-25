@@ -1,6 +1,6 @@
 # Compatibility
 
-Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19, Realtime 2.147.1. `compat/` holds the tests.
+Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19, Realtime 2.147.1, pg_graphql 1.6.2. `compat/` holds the tests.
 
 ## Auth
 
@@ -38,7 +38,22 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | OpenAPI 2 description, equal to PostgREST's | yes |
 | Schema reload when the schema changes, or on `notify pgrst` | yes |
 | Aggregates | refused, as Supabase's default has it |
-| GraphQL | no |
+
+## GraphQL
+
+At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.github.io/pg_graphql/) makes of the database, without the extension.
+
+| | |
+| --- | --- |
+| Collections with cursors, `first`, `last`, `before`, `after`, `offset`, `filter`, `orderBy` | yes |
+| One row by primary key, or by `nodeId` with `node` | yes |
+| Relationships along foreign keys, both ways, declared in comments, and computed by functions | yes |
+| `insertInto…`, `update…`, `delete…` with `atMost`; several mutations in one transaction | yes |
+| Functions as queries, mutations and fields | yes |
+| Comment directives: `inflect_names`, `max_rows`, `name`, `description`, `totalCount`, `aggregate`, `primary_key_columns`, `foreign_keys`, `introspection` | yes |
+| Variables, fragments, `@skip`, `@include`, `operationName` | yes |
+| Introspection, for GraphiQL and code generators | off unless the schema's comment turns it on, as in pg_graphql |
+| Subscriptions | refused |
 
 ## Storage
 
@@ -113,6 +128,7 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 
 - Sessions are signed with the shared secret (HS256), never with an asymmetric key, so `/.well-known/jwks.json` is empty and `getClaims` asks the server.
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.
+- PostgreSQL's JIT is off for every connection of the server, whatever the database or role sets, since `statement_timeout` does not end it. Sums over millions of rows take 10 to 50% longer.
 - Decimals come with zeros up to four places, `4.5000` for `4.50`, and whole floats as `-2.0`. They are the same JSON numbers.
 - CSV writes timestamps, lists and objects as JSON does, not as PostgreSQL does. Without rows it is empty, not a line break.
 - A function that returns one value runs, then answers `406` when asked for CSV; PostgREST answers the value.
@@ -121,6 +137,16 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Of a function's rows, a filter on a column whose name begins with `_` is taken for an argument and does not filter.
 - A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token. Status and code agree.
+- GraphQL shows the schemas in `FERRUMBASE_SCHEMAS`, not those on a search path.
+- A GraphQL request is refused when it asks for too much: 10,000 fields, 500 collections and records, 1.6 MB of SQL, or so much of each as adds up to that, also by repeating fragments and variables. So is one with a query of more than 200 kB, more than 100,000 values, or 65,535 in one change, fragments that lead to others 100 times over, or an answer of more than 32 MB. Depth ends at 32 on both.
+- Where a role may not read a table's primary key, GraphQL offers no `nodeId`, and refuses cursors. pg_graphql fails.
+- `rpc("graphql", …, { get: true })` is refused; Supabase answers it.
+- `__typename` within `__schema` and `__type` names the introspection type, such as `__Field`; pg_graphql names the type described.
+- A GraphQL mutation that calls a function returning rows runs it once; pg_graphql runs it twice.
+- GraphQL also answers for a table without columns and for `or: [{}]`, where pg_graphql fails. A column that holds a row of another table is left out.
+- Of an `orderBy` object with several keys the order is not defined; give a list, one key each.
+- Some GraphQL refusals are worded differently, such as those about a bad token or a wrong comment directive.
+- `create extension pg_graphql` fails where PostgreSQL does not have it; leave it out of migrations.
 - Mail goes over TLS or not at all, unless `?tls=none` says otherwise; GoTrue goes on without it when the server offers none.
 - Mail templates come from files, not URLs, and know `if`, `else`, `eq`, `ne`, `and`, `or` and `not`. Anything else, an unknown name, a condition in a comment, or a value inside a script, a style or an unquoted attribute stops the server at start. GoTrue sends its default, leaves the name empty, or escapes for the script.
 - Values in a mail's subject are written as they are; GoTrue escapes them as HTML. A list or an object in a mail is written as JSON.
@@ -170,4 +196,4 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 
 ## Out of scope
 
-Studio, GraphQL, sending SMS.
+Studio, sending SMS.

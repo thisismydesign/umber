@@ -91,6 +91,10 @@ jobs:
         if: matrix.backend == 'native'
       - run: pnpm run compat:differential
         if: matrix.backend == 'native'
+      - run: pnpm run compat:graphql
+        if: matrix.backend == 'native'
+        env:
+          SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
 
   # Whole applications: their own browser and agent tests, unchanged. Vantage's prices come from a live service.
   applications:

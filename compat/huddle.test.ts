@@ -242,8 +242,29 @@ test("searches, and hands the list to a calendar", async () => {
   assert.match(csv, /^title,notes,done,due\nBook a train,Before the prices go up,f,2027-03-01\n/);
 });
 
-test("puts somebody out for good", async () => {
+test("shows what is next on every list, in one request", async () => {
   await ada.getByLabel("Search").fill("");
+  await task(ada, MARKUP).waitFor();
+  await ada.getByLabel("New list").fill("Garden");
+  await ada.getByLabel("New list").press("Enter");
+  await ada.getByRole("heading", { name: "Garden" }).waitFor();
+  await ada.getByLabel("New task").fill("Prune the roses");
+  await ada.getByLabel("New task").press("Enter");
+  await task(ada, "Prune the roses").waitFor();
+  await ada.getByRole("button", { name: "Overview" }).click();
+  const card = (list: string) => ada.locator("article").filter({ hasText: list });
+  await card("Garden").getByText("1 to do, 0 for you").waitFor();
+  await card("Trip to Rome").getByText("2 to do, 1 for you").waitFor();
+  const next = ["Book a train 2027-03-01", MARKUP];
+  assert.deepEqual(await card("Trip to Rome").locator("li").allInnerTexts(), next);
+  assert.equal(await card("Trip to Rome").locator(".avatar").count(), 2);
+  assert.equal(await ada.locator("#calls li").filter({ hasText: "Overview" }).count(), 1);
+  await shot(ada, "overview");
+  await card("Trip to Rome").getByRole("button").click();
+  await task(ada, "Book a train").waitFor();
+});
+
+test("puts somebody out for good", async () => {
   const invitation = await copied(ada, "Invite");
   await ada.getByRole("button", { name: "Remove Bo" }).click();
   await bo.getByRole("heading", { name: "Start a list" }).waitFor();
@@ -280,7 +301,7 @@ test("sums a list up for a chat, for its members only", async () => {
     const headers = { apikey: stack.publishableKey, Authorization: `Bearer ${await token(page)}` };
     return fetch(`${stack.url}${path}`, { ...init, headers });
   };
-  const [{ id }] = await (await ask("/rest/v1/lists?select=id", ada)).json();
+  const [{ id }] = await (await ask("/rest/v1/lists?select=id&name=like.Trip*", ada)).json();
   const body = JSON.stringify({ list: id });
   assert.equal((await ask("/functions/v1/digest", ada, { method: "POST", body })).status, 200);
   const refused = await ask("/functions/v1/digest", bo, { method: "POST", body });

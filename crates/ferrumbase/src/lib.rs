@@ -21,6 +21,7 @@ mod config;
 mod db;
 mod functions;
 mod gateway;
+mod graphql;
 mod jwt;
 mod keys;
 mod plain_urls;
@@ -54,6 +55,7 @@ pub use sqlx;
 use auth::Auth;
 use functions::{Edge, Functions};
 use gateway::Addressing;
+use graphql::Graphql;
 use jwt::Jwt;
 use keys::ApiKeys;
 use plain_urls::{Peer, PlainUrls, measure};
@@ -98,6 +100,8 @@ impl Ferrumbase {
             Backend::Proxy(upstream) => proxied(upstream),
         }
         .layer(from_fn(gateway::guard_unfiltered));
+        let graphql = Graphql::new(&config, pool.clone(), jwt.clone());
+        let rest = rest.layer(from_fn_with_state(graphql.clone(), graphql::over_rpc));
         let storage = Storage::new(&config, pool.clone(), jwt.clone()).router();
         let realtime = Realtime::new(&config, jwt.clone());
         let connections = realtime.connections();
@@ -105,6 +109,7 @@ impl Ferrumbase {
         let services = Router::new()
             .nest_service("/auth/v1", auth)
             .nest_service("/rest/v1", rest)
+            .nest_service("/graphql/v1", graphql.router())
             .nest_service("/storage/v1", storage)
             .nest_service("/realtime/v1", realtime.router())
             .layer(from_fn(gateway::guard_description))

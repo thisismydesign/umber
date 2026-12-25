@@ -16,6 +16,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button
 | Mail                      | With `FERRUMBASE_SMTP_URL` and `FERRUMBASE_MAIL_FROM` set, an address is confirmed by mail, and "Mail me a link" signs in without a password |
 | Row security              | A list and all on it, for its members only; its owner removes them, and their links with them: `migrations/`                                 |
 | REST                      | Tasks with who they are for and a count of comments, a computed `progress`, full-text search, CSV                                            |
+| GraphQL                   | "Overview": what is next on every list, how much is left and who is on it, in one request                                                    |
 | Functions in the database | `join_list`, which an invitation calls                                                                                                       |
 | Storage                   | Photos in a private bucket, by signed link: cut to small squares for the list, whole in the task; large ones go up in pieces and resume      |
 | Realtime                  | Who is here, who is typing, and others' changes as they happen                                                                               |

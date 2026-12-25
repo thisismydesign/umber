@@ -1,2 +1,3 @@
 crates/ferrumbase/tests/it/zoo.json
 bench/results.json
+crates/ferrumbase/tests/it/graphql.json

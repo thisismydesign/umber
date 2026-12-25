@@ -41,7 +41,10 @@ async function reported(input, init) {
   const url = new URL(input.url ?? input, location.origin);
   const [, service, , ...rest] = url.pathname.split("/");
   const query = decodeURIComponent(url.search).replace(/token=[^&]+/, "token=…");
-  const path = `${init?.method ?? "GET"} /${rest.join("/")}${query}`;
+  const path =
+    service === "graphql"
+      ? JSON.parse(init.body).operationName
+      : `${init?.method ?? "GET"} /${rest.join("/")}${query}`;
   const took = `${response.status} · ${Math.round(performance.now() - since)} ms ·`;
   report(SERVICES[service] ?? service, path.length > 160 ? `${path.slice(0, 160)}…` : path, took);
   return response;
@@ -71,6 +74,7 @@ const state = {
   me: null,
   lists: [],
   list: null,
+  overview: null,
   tasks: [],
   members: [],
   online: new Map(),
@@ -178,6 +182,7 @@ async function loadLists() {
 async function open(id) {
   leave();
   state.list = state.lists.find((list) => list.id === id) ?? state.lists[0] ?? null;
+  state.overview = null;
   state.tasks = [];
   state.members = [];
   if (state.list) {
@@ -188,6 +193,54 @@ async function open(id) {
   }
   render();
 }
+
+/** What is next on every list, in one request however many there are. */
+const OVERVIEW = `query Overview($me: UUID!) {
+  listsCollection(orderBy: [{ created_at: AscNullsLast }]) {
+    edges {
+      node {
+        id
+        name
+        open: tasksCollection(
+          first: 3
+          filter: { done: { eq: false } }
+          orderBy: [{ due: AscNullsLast }, { created_at: AscNullsLast }]
+        ) { totalCount edges { node { id title due } } }
+        mine: tasksCollection(filter: { done: { eq: false }, assignee: { eq: $me } }) { totalCount }
+        membersCollection(orderBy: [{ joined_at: AscNullsLast }]) {
+          edges { node { profiles { id name } } }
+        }
+      }
+    }
+  }
+}`;
+
+async function overview() {
+  const from = state.list?.id;
+  const { session } = await ok(db.auth.getSession());
+  const response = await reported("/graphql/v1", {
+    method: "POST",
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${session.access_token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      query: OVERVIEW,
+      operationName: "Overview",
+      variables: { me: state.me.id },
+    }),
+  });
+  // The gateway refuses in words of its own.
+  const { data, errors, message } = await response.json();
+  const { listsCollection } = await ok({ data, error: errors?.[0] ?? (data ? null : { message }) });
+  if (state.list?.id !== from) return;
+  leave();
+  state.list = null;
+  state.overview = nodes(listsCollection);
+  render();
+}
+const nodes = (collection) => collection.edges.map(({ node }) => node);
 
 /** Whether an answer still belongs to what is on screen. */
 const current = () => {
@@ -431,7 +484,7 @@ function render() {
   const kept = $("app").contains(document.activeElement) && document.activeElement.name;
   const typed =
     kept && ["title", "search", "name"].includes(kept) ? document.activeElement.value : null;
-  $("app").replaceChildren(sidebar(), state.list ? board() : welcome());
+  $("app").replaceChildren(sidebar(), state.overview ? cards() : state.list ? board() : welcome());
   if (typed !== null) {
     const field = $("app").querySelector(`[name=${kept}]`);
     if (field) {
@@ -464,12 +517,57 @@ function sidebar() {
     "nav",
     {},
     h("h1", {}, "Huddle"),
+    state.lists.length > 0 &&
+      h(
+        "button",
+        {
+          className: state.overview ? "list current" : "list",
+          onclick: () => overview().catch(() => {}),
+        },
+        "Overview",
+      ),
     lists,
     form,
     state.me.is_anonymous
       ? h("button", { className: "quiet", onclick: keep }, "Keep this account")
       : h("button", { className: "quiet", onclick: () => account().catch(() => {}) }, "Account"),
     h("button", { className: "quiet", onclick: () => db.auth.signOut() }, "Sign out"),
+  );
+}
+
+function cards() {
+  return h(
+    "section",
+    { className: "overview" },
+    state.overview.map(({ id, name, open: todo, mine, membersCollection }) =>
+      h(
+        "article",
+        {},
+        h(
+          "button",
+          { className: "bare", onclick: () => open(id).catch(() => {}) },
+          h("h2", {}, name),
+        ),
+        h("small", {}, `${todo.totalCount} to do, ${mine.totalCount} for you`),
+        h(
+          "ul",
+          {},
+          nodes(todo).map(({ title, due }) =>
+            h(
+              "li",
+              {},
+              title,
+              due && h("small", { className: late(due) ? "late" : "" }, ` ${due}`),
+            ),
+          ),
+        ),
+        h(
+          "div",
+          { className: "people" },
+          nodes(membersCollection).map(({ profiles }) => avatar(profiles.id, profiles.name)),
+        ),
+      ),
+    ),
   );
 }
 
@@ -718,9 +816,10 @@ function board() {
   );
 }
 
+const late = (due) => due < new Date().toISOString().slice(0, 10);
+
 function row(task) {
   const comments = task.comments[0].count;
-  const late = task.due && !task.done && task.due < new Date().toISOString().slice(0, 10);
   return h(
     "li",
     { className: task.done ? "done" : "" },
@@ -735,7 +834,7 @@ function row(task) {
       h("img", { src: thumbnails.get(task.photo), alt: "", width: 40, height: 40 }),
     h("button", { className: "title", onclick: () => details(task).catch(() => {}) }, task.title),
     comments > 0 && h("small", {}, comments === 1 ? "1 comment" : `${comments} comments`),
-    task.due && h("small", { className: late ? "late" : "" }, task.due),
+    task.due && h("small", { className: !task.done && late(task.due) ? "late" : "" }, task.due),
     task.assignee && task.assigned && avatar(task.assignee, task.assigned.name),
   );
 }

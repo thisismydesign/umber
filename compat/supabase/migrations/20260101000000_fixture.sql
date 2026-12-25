@@ -121,3 +121,12 @@ create policy "owner manages own images" on storage.objects
   for all to authenticated
   using (bucket_id = 'images' and (storage.foldername(name))[1] = auth.uid()::text)
   with check (bucket_id = 'images' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- Supabase answers GraphQL with an extension, which has to be asked for.
+do $$
+begin
+  if exists (select from pg_available_extensions where name = 'pg_graphql') then
+    create extension if not exists pg_graphql;
+  end if;
+end;
+$$;

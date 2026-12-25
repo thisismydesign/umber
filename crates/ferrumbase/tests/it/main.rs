@@ -7,6 +7,7 @@ mod edge;
 mod factors;
 mod functions;
 mod gateway;
+mod graphql;
 mod images;
 mod mail;
 mod oauth;

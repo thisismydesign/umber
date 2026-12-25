@@ -7,6 +7,7 @@ Purpose: the shape of the system and the principles every change MUST respect. I
 ```
 client ── /auth/v1 ──────┐
        ── /rest/v1 ──────┤ gateway ── native, or a reference service at a private address
+       ── /graphql/v1 ───┤
        ── /storage/v1 ───┤             └─ PostgreSQL (roles, policies, functions)
        ── /realtime/v1 ──┤
        ── /functions/v1 ─┘             └─ local disk (object contents)
@@ -44,6 +45,11 @@ client ── /auth/v1 ──────┐
   - *Security* — role and claims are set per transaction, values are bound. `like` patterns and JSON keys are quoted into the statement instead; the escaping was read, and the differential test tries to break it. No `unsafe`.
   - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly. `FERRUMBASE_REST_URL` puts PostgREST back without another change.
   - *Footprint* — 1.8 MB of binary.
+
+- **GraphQL without the extension.** pg_graphql has to be compiled into PostgreSQL's machine, which rules out most managed ones and `postgres:17`. Here a request becomes SQL in the server, and the role that asks runs it. `compat/graphql` compares the answers with pg_graphql's. It adds 0.9 MB of binary, of which the parser, `graphql-parser`, pg_graphql's own, is 0.15.
+  - *One statement* — a query is one, however deep, so it sees one state of the database and one `statement_timeout` holds for all of it. Mutations run in turn, in one transaction.
+  - *Limits* — a small text can ask for much by nesting, by fragments and by naming a variable again. All that a request repeats, copies and has written draws on one budget, so no way to multiply is left out. It is understood on a thread apart, without a database connection, in two seconds at most. Only two large ones are at a time, whoever leaves meanwhile, since they take the memory; small ones do not wait for them.
+  - *Schemas* — a role is shown what it was granted, so there is one for each role that asks. They go when the database changes, and after five minutes without a request, with the connection that listens for changes.
 
 - **No default grants.** Supabase projects may give `anon` and `authenticated` every privilege on new tables. Here a role reaches what a migration grants it. Migrations that already grant explicitly behave the same on both.
 - **Sign-up is off by default.** Without a mail server an address cannot be confirmed; an application that turns sign-up on accepts that, or sets one.

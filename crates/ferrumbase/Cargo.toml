@@ -16,6 +16,7 @@ chrono.workspace = true
 fast_image_resize.workspace = true
 futures-util.workspace = true
 gif.workspace = true
+graphql-parser.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-rustls.workspace = true

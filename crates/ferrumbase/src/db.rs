@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{ConnectOptions, PgConnection, Postgres, Transaction};
+use sqlx::{ConnectOptions, Executor, PgConnection, Postgres, Transaction};
 
 /// The database role a request runs as, and the claims its policies read.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +46,10 @@ pub fn pool(url: &str, max_connections: u32) -> Result<PgPool, sqlx::Error> {
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(10))
         .idle_timeout(Duration::from_secs(60))
+        // Compiling a large statement takes longer than running it, and `statement_timeout` does not end it.
+        .after_connect(|connection, _| {
+            Box::pin(async { connection.execute("set jit = off").await.map(drop) })
+        })
         .connect_lazy_with(options))
 }
 

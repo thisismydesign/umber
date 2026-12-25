@@ -97,7 +97,9 @@ async fn serve() -> Result<()> {
     let app = Ferrumbase::new(Config::from_env()?)?;
     let listener =
         TcpListener::bind(&address).await.with_context(|| format!("cannot listen on {address}"))?;
-    println!("Listening on http://{}", listener.local_addr()?);
-    app.serve(listener).await?;
+    let address = listener.local_addr()?;
+    let serving = app.serve(listener);
+    println!("Listening on http://{address}");
+    serving.await?;
     Ok(())
 }

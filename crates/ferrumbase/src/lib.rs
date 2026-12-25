@@ -188,37 +188,41 @@ impl Ferrumbase {
 
     /// Serves until the process is asked to stop, then finishes the requests under way, as far as
     /// [`Config::shutdown_grace`] allows.
-    pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
+    ///
+    /// A request to stop is heard from the moment this is called, so call it before saying that the server is up.
+    pub fn serve(self, listener: TcpListener) -> impl Future<Output = std::io::Result<()>> {
         let stopped = stopped();
-        let connections = self.connections.clone();
-        let edge = self.functions.edge.clone();
-        let sockets = connections.clone();
-        let (asked, stopping) = tokio::sync::oneshot::channel();
-        let grace = Duration::from_secs(self.shutdown_grace.into());
-        let stop = async move {
-            stopped.await;
-            let deadline = Instant::now() + grace;
-            // Functions first, since what they are doing may need the rest of this server. The rest needs some time after.
-            if let Some(edge) = edge {
-                edge.stop(deadline - grace / 10).await;
+        async move {
+            let connections = self.connections.clone();
+            let edge = self.functions.edge.clone();
+            let sockets = connections.clone();
+            let (asked, stopping) = tokio::sync::oneshot::channel();
+            let grace = Duration::from_secs(self.shutdown_grace.into());
+            let stop = async move {
+                stopped.await;
+                let deadline = Instant::now() + grace;
+                // Functions first, since what they are doing may need the rest of this server. The rest needs some time after.
+                if let Some(edge) = edge {
+                    edge.stop(deadline - grace / 10).await;
+                }
+                sockets.stop();
+                let _ = asked.send(deadline);
+            };
+            // A client that never finishes its request would otherwise keep the server from ending.
+            let overdue = async move {
+                let deadline = stopping.await.unwrap_or_else(|_| Instant::now());
+                tokio::time::sleep_until(deadline.into()).await;
+            };
+            let service =
+                self.router().layer(from_fn(measure)).into_make_service_with_connect_info::<Peer>();
+            let serving = axum::serve(PlainUrls(listener), service).with_graceful_shutdown(stop);
+            tokio::select! {
+                served = serving.into_future() => served?,
+                () = overdue => tracing::warn!("gave up on requests still under way"),
             }
-            sockets.stop();
-            let _ = asked.send(deadline);
-        };
-        // A client that never finishes its request would otherwise keep the server from ending.
-        let overdue = async move {
-            let deadline = stopping.await.unwrap_or_else(|_| Instant::now());
-            tokio::time::sleep_until(deadline.into()).await;
-        };
-        let service =
-            self.router().layer(from_fn(measure)).into_make_service_with_connect_info::<Peer>();
-        let serving = axum::serve(PlainUrls(listener), service).with_graceful_shutdown(stop);
-        tokio::select! {
-            served = serving.into_future() => served?,
-            () = overdue => tracing::warn!("gave up on requests still under way"),
+            connections.stopped().await;
+            Ok(())
         }
-        connections.stopped().await;
-        Ok(())
     }
 }
 

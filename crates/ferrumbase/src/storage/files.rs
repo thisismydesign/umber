@@ -2,11 +2,12 @@
 //!
 //! A version is written once and never changed, so a reader holds either the old contents or the new.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use axum::body::Bytes;
-use futures_util::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use md5::{Digest, Md5};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
@@ -51,23 +52,17 @@ impl Files {
     }
 
     /// Writes `contents`, refusing them once they pass `limit` bytes.
-    pub async fn draft<E: std::fmt::Display>(
+    pub async fn draft(
         &self,
-        contents: impl Stream<Item = Result<Bytes, E>>,
+        contents: impl Stream<Item = Result<Bytes, StorageError>>,
         limit: u64,
     ) -> Result<Draft, StorageError> {
-        let directory = self.root.join(DRAFTS);
-        fs::create_dir_all(&directory).await?;
-        let mut draft = Draft {
-            path: directory.join(Uuid::new_v4().to_string()),
-            size: 0,
-            etag: String::new(),
-        };
+        let mut draft = self.empty().await?;
         let mut file = fs::File::create(&draft.path).await?;
         let mut digest = Md5::new();
         let mut contents = std::pin::pin!(contents);
         while let Some(chunk) = contents.next().await {
-            let chunk = chunk.map_err(|e| StorageError::invalid(e.to_string()))?;
+            let chunk = chunk?;
             draft.size += chunk.len() as u64;
             if draft.size > limit {
                 return Err(StorageError::too_large());
@@ -81,15 +76,28 @@ impl Files {
         Ok(draft)
     }
 
-    /// A draft of what is at `path`, which stays there too where the filesystem lets a file have two names.
-    pub async fn adopt(&self, path: &Path) -> Result<Draft, StorageError> {
+    /// A draft of several files, one after the other.
+    pub async fn join(&self, paths: Vec<PathBuf>) -> Result<Draft, StorageError> {
+        let mut draft = self.empty().await?;
+        let target = draft.path.clone();
+        // Gone with whoever asked, as at the end of a stop's grace, which a thread would not notice by itself.
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
+        let size = tokio::task::spawn_blocking(move || copy(&paths, &target, &still));
+        draft.size = size.await.expect("copying does not panic")?;
+        Ok(draft)
+    }
+
+    async fn empty(&self) -> Result<Draft, StorageError> {
         let directory = self.root.join(DRAFTS);
         fs::create_dir_all(&directory).await?;
-        let draft = Draft {
-            path: directory.join(Uuid::new_v4().to_string()),
-            size: 0,
-            etag: String::new(),
-        };
+        let path = directory.join(Uuid::new_v4().to_string());
+        Ok(Draft { path, size: 0, etag: String::new() })
+    }
+
+    /// A draft of what is at `path`, which stays there too where the filesystem lets a file have two names.
+    pub async fn adopt(&self, path: &Path) -> Result<Draft, StorageError> {
+        let draft = self.empty().await?;
         if fs::hard_link(path, &draft.path).await.is_err() {
             fs::rename(path, &draft.path).await?;
         }
@@ -124,9 +132,9 @@ impl Files {
         bucket: &str,
         name: &str,
         version: &str,
-    ) -> Result<ReaderStream<fs::File>, StorageError> {
+    ) -> Result<impl Stream<Item = Result<Bytes, StorageError>> + use<>, StorageError> {
         let path = self.path(bucket, name, version)?;
-        Ok(ReaderStream::new(fs::File::open(path).await?))
+        Ok(ReaderStream::new(fs::File::open(path).await?).map_err(StorageError::from))
     }
 
     /// The row is gone by now, so contents that will not go are an operator's to clean up, not the caller's error.
@@ -145,6 +153,22 @@ impl Files {
             }
         }
     }
+}
+
+/// Copies files one after the other for as long as that is wanted, and says how much it came to.
+fn copy(paths: &[PathBuf], target: &Path, wanted: &Weak<()>) -> std::io::Result<u64> {
+    const STRIDE: u64 = 64 * 1024 * 1024;
+    let mut whole = std::fs::File::create(target)?;
+    for path in paths {
+        let part = std::fs::File::open(path)?;
+        while std::io::copy(&mut (&part).take(STRIDE), &mut whole)? > 0 {
+            if wanted.strong_count() == 0 {
+                return Err(ErrorKind::Interrupted.into());
+            }
+        }
+    }
+    whole.sync_all()?;
+    Ok(whole.metadata()?.len())
 }
 
 /// storage-api's own alphabet, which its S3 heritage sets.
@@ -186,11 +210,28 @@ mod tests {
         assert_eq!(fs::read(&path).await.unwrap(), b"x");
     }
 
+    #[test]
+    fn copies_only_while_it_is_wanted() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        std::fs::write(path("a"), "hello ").unwrap();
+        std::fs::write(path("b"), "world").unwrap();
+        let parts = [path("a"), path("b")];
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
+        assert_eq!(copy(&parts, &path("whole"), &still).unwrap(), 11);
+        assert_eq!(std::fs::read(path("whole")).unwrap(), b"hello world");
+        drop(wanted);
+        let stopped = copy(&parts, &path("whole"), &still);
+        assert_eq!(stopped.unwrap_err().kind(), ErrorKind::Interrupted);
+        assert_eq!(std::fs::read(path("whole")).unwrap(), b"hello ");
+    }
+
     #[tokio::test]
     async fn gives_up_on_contents_that_are_gone() {
         let directory = tempfile::tempdir().unwrap();
         let files = Files::new(directory.path().into());
-        let contents = futures_util::stream::iter([Ok::<_, String>(Bytes::from_static(b"x"))]);
+        let contents = futures_util::stream::iter([Ok(Bytes::from_static(b"x"))]);
         let draft = files.draft(contents, 10).await.unwrap();
         fs::remove_file(&draft.path).await.unwrap();
         let kept = files.keep(&draft, "bucket", "name", "version").await;

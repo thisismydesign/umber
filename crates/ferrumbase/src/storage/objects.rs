@@ -4,9 +4,9 @@ use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, SecondsFormat, Utc};
-use futures_util::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use tower::ServiceExt;
@@ -28,10 +28,10 @@ pub struct Object {
     id: Uuid,
     pub name: String,
     version: Option<String>,
-    metadata: Option<Value>,
-    user_metadata: Option<Value>,
+    pub metadata: Option<Value>,
+    pub user_metadata: Option<Value>,
     created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 impl Object {
@@ -55,7 +55,21 @@ impl Object {
         self.version.as_deref().unwrap_or_default()
     }
 
-    fn etag(&self) -> &str {
+    pub fn size(&self) -> Option<u64> {
+        self.metadata.as_ref()?["size"].as_u64()
+    }
+
+    /// As its contents would be described if they were sent again.
+    pub fn description(&self) -> Description {
+        Description {
+            mime: self.mime().to_owned(),
+            cache_control: self.cache_control().to_owned(),
+            encoding: self.encoding().map(str::to_owned),
+            user_metadata: self.user_metadata.clone(),
+        }
+    }
+
+    pub fn etag(&self) -> &str {
         self.text("eTag").unwrap_or("\"\"")
     }
 
@@ -71,16 +85,27 @@ impl Object {
             let value = HeaderValue::from_str(value).ok().filter(|value| !value.is_empty());
             value.map(|value| response.headers_mut().insert(name, value));
         };
-        set(header::ETAG, self.etag());
-        set(header::CONTENT_TYPE, mime);
-        set(header::CONTENT_ENCODING, self.encoding().unwrap_or_default());
+        // A row may hold anything, and clients refuse an answer whose head is too long.
+        let mut left = MAX_HEADER / 2;
+        let mut fits = |value: &str| {
+            let fits = value.len() <= left;
+            left -= if fits { value.len() } else { 0 };
+            fits
+        };
+        let expires = expires.and_then(|at| DateTime::from_timestamp(at, 0));
+        let cache_control = if expires.is_none() { self.cache_control() } else { "" };
+        for (name, value) in [
+            (header::ETAG, self.etag()),
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_ENCODING, self.encoding().unwrap_or_default()),
+            (header::CACHE_CONTROL, cache_control),
+        ] {
+            set(name, if fits(value) { value } else { "" });
+        }
         set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
         set("x-robots-tag".parse().expect("a header name"), "none");
         set(header::LAST_MODIFIED, &http_date(self.updated_at));
-        match expires.and_then(|at| DateTime::from_timestamp(at, 0)) {
-            Some(at) => set(header::EXPIRES, &http_date(at)),
-            None => set(header::CACHE_CONTROL, self.cache_control()),
-        }
+        set(header::EXPIRES, &expires.map(http_date).unwrap_or_default());
         if runs_scripts(mime) {
             set(header::CONTENT_SECURITY_POLICY, "sandbox");
         }
@@ -97,11 +122,18 @@ impl Object {
 }
 
 /// What a caller says about the contents it sends.
-struct Description {
-    mime: String,
-    cache_control: String,
-    encoding: Option<String>,
-    user_metadata: Option<Value>,
+#[derive(Default, Serialize, Deserialize)]
+pub struct Description {
+    pub mime: String,
+    pub cache_control: String,
+    pub encoding: Option<String>,
+    pub user_metadata: Option<Value>,
+}
+
+/// An object once it is there.
+pub struct Written {
+    pub id: Uuid,
+    pub etag: String,
 }
 
 /// An object to be written, and on whose behalf.
@@ -116,6 +148,7 @@ pub struct Target<'a> {
 }
 
 const UPLOAD: &str = "storage.object.upload";
+const DELETE: &str = "storage.object.delete_many";
 
 /// What a signed link lets its holder do with the one object it names.
 pub struct Grant {
@@ -133,7 +166,7 @@ pub struct LinkQuery {
     pub token: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct ReadQuery {
     /// Present but empty asks for a download under the object's own name.
     download: Option<String>,
@@ -236,15 +269,9 @@ pub async fn copy(
         upsert: header(&headers, "x-upsert") == Some("true"),
         operation: "storage.object.copy",
     };
-    let description = Description {
-        mime: source.mime().to_owned(),
-        cache_control: source.cache_control().to_owned(),
-        encoding: source.encoding().map(str::to_owned),
-        user_metadata: source.user_metadata.clone(),
-    };
     let contents = storage.files.open(from.0, from.1, source.version()).await?;
     let known = source.metadata.clone().unwrap_or_default();
-    let id = storage.write(&target, description, known, contents).await?;
+    let id = storage.write(&target, source.description(), known, contents).await?.id;
     let key = format!("{}/{}", to.0, to.1);
     Ok(Json(json!({ "Key": key, "Id": id })).into_response())
 }
@@ -336,7 +363,7 @@ pub async fn remove(
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    let removed = storage.delete(&caller, &bucket, &names).await?;
+    let removed = storage.delete(&caller, DELETE, &bucket, &names).await?;
     Ok(Json(removed).into_response())
 }
 
@@ -345,7 +372,7 @@ pub async fn remove_one(
     Path((bucket, name)): Located,
     caller: Caller,
 ) -> Result<Response, StorageError> {
-    if storage.delete(&caller, &bucket, &[&name]).await?.is_empty() {
+    if storage.delete(&caller, DELETE, &bucket, &[&name]).await?.is_empty() {
         return Err(StorageError::no_object());
     }
     Ok(message("Successfully deleted"))
@@ -683,7 +710,8 @@ impl Storage {
         };
         let shown = shown(&description.mime, length, description.encoding.as_deref());
         let contents = request.into_body().into_data_stream();
-        self.write(target, description, shown, contents).await
+        let contents = contents.map_err(|e| StorageError::invalid(e.to_string()));
+        Ok(self.write(target, description, shown, contents).await?.id)
     }
 
     /// The form a browser sends: fields that describe the file, then the file.
@@ -721,7 +749,8 @@ impl Storage {
                         Description { mime: mime.into(), cache_control, encoding, user_metadata };
                     let encoding = description.encoding.as_deref();
                     let shown = shown(&description.mime, length, encoding);
-                    return self.write(target, description, shown, field).await;
+                    let contents = field.map_err(|e| StorageError::invalid(e.to_string()));
+                    return Ok(self.write(target, description, shown, contents).await?.id);
                 }
             }
         }
@@ -747,13 +776,13 @@ impl Storage {
     }
 
     /// `shown` is what policies are asked about before the contents come.
-    async fn write<E: std::fmt::Display>(
+    pub async fn write(
         &self,
         target: &Target<'_>,
         description: Description,
         shown: Value,
-        contents: impl Stream<Item = Result<bytes::Bytes, E>>,
-    ) -> Result<Uuid, StorageError> {
+        contents: impl Stream<Item = Result<bytes::Bytes, StorageError>>,
+    ) -> Result<Written, StorageError> {
         // Before reading the contents: a caller who may not write must not fill the disk trying.
         let own = description.user_metadata.as_ref();
         let rules = self.rehearse(target, &shown, own).await?;
@@ -764,7 +793,9 @@ impl Storage {
         let mut metadata = stored(&draft.etag, draft.size, &mime, &cache_control);
         encoded(&mut metadata, encoding.as_deref());
         let version = Uuid::new_v4().to_string();
-        self.publish(target, &draft, &version, &metadata, user_metadata.as_ref()).await
+        let own = user_metadata.as_ref();
+        let id = self.publish(target, &draft, &version, &metadata, own).await?;
+        Ok(Written { id, etag: draft.etag.clone() })
     }
 
     /// Makes a draft the target's contents, if the caller may.
@@ -828,13 +859,14 @@ impl Storage {
     }
 
     /// Removes what the caller may remove of `names`, and says what that was.
-    async fn delete(
+    pub async fn delete(
         &self,
         caller: &Caller,
+        operation: &str,
         bucket: &str,
         names: &[&str],
     ) -> Result<Vec<Value>, StorageError> {
-        let mut tx = self.begin(caller, "storage.object.delete_many").await?;
+        let mut tx = self.begin(caller, operation).await?;
         let removed: Vec<Value> = sqlx::query_scalar(
             "delete from storage.objects where bucket_id = $1 and name = any($2)
              returning to_jsonb(objects) - 'path_tokens'",
@@ -868,7 +900,7 @@ pub fn encoded(metadata: &mut Value, encoding: Option<&str>) {
 }
 
 /// Longer, and what is sent back as a header keeps clients from reading the answer.
-const MAX_HEADER: usize = 8 * 1024;
+pub const MAX_HEADER: usize = 8 * 1024;
 
 /// How contents are packed, as `Content-Encoding` has it and without what stands for not at all.
 pub fn content_encoding(said: &str) -> Result<Option<String>, StorageError> {
@@ -957,7 +989,7 @@ pub fn http_date(at: DateTime<Utc>) -> String {
 }
 
 /// Shown inline, these would run whatever an uploader put in them on the API's own origin.
-fn runs_scripts(mime: &str) -> bool {
+pub fn runs_scripts(mime: &str) -> bool {
     let mime = mime.to_ascii_lowercase();
     mime.contains("html") || mime.contains("xml")
 }

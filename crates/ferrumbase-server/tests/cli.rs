@@ -49,6 +49,7 @@ fn makes_keys_that_differ_each_time() {
     assert_ne!(one, two);
     assert!(one.contains("\nFERRUMBASE_PUBLISHABLE_KEYS=sb_publishable_"));
     assert!(one.contains("\nFERRUMBASE_SECRET_KEYS=sb_secret_"));
+    assert!(one.contains("\nFERRUMBASE_S3_SECRET_ACCESS_KEY="));
 }
 
 #[test]

@@ -1,17 +1,19 @@
 // Two people use Huddle in a browser, against a disposable database.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
+import { promisify } from "node:util";
 import { crc32, deflateSync } from "node:zlib";
 import sharp from "sharp";
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 import { Authenticator } from "./lib/authenticator.ts";
 import { startMail } from "./lib/mail.ts";
 import { CLIENT, SECRET, startProvider } from "./lib/provider.ts";
-import { type Options, type Stack, freePort, start } from "./lib/stack.ts";
+import { type Options, S3_KEY, type Stack, freePort, start } from "./lib/stack.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const shots = join(root, ".bin/huddle");
@@ -165,6 +167,30 @@ test("goes on with a large photo where it was interrupted", async () => {
   // The dialog has a field of the same name, which had the focus.
   assert.equal(await ada.getByLabel("New task").inputValue(), "");
   await shot(ada, "sent");
+  await rm(directory, { recursive: true });
+});
+
+test("has its photos backed up over S3, each once", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "huddle-backup-"));
+  const backUp = async () => {
+    const env = {
+      ...process.env,
+      FERRUMBASE_PUBLIC_URL: stack.url,
+      FERRUMBASE_S3_ACCESS_KEY_ID: S3_KEY.accessKeyId,
+      FERRUMBASE_S3_SECRET_ACCESS_KEY: S3_KEY.secretAccessKey,
+    };
+    const script = join(root, "examples/huddle/backup.ts");
+    const { stdout } = await promisify(execFile)(process.execPath, [script, directory], { env });
+    return stdout.trim();
+  };
+  assert.deepEqual([await backUp(), await backUp()], ["2 photos copied", "0 photos copied"]);
+  const files = await readdir(directory, { recursive: true, withFileTypes: true });
+  const photos = files.filter((file) => file.isFile());
+  const sizes = photos.map(async ({ parentPath, name }) => {
+    const { width, height } = await sharp(join(parentPath, name)).metadata();
+    return `${width}x${height}`;
+  });
+  assert.deepEqual((await Promise.all(sizes)).sort(), ["2000x1500", "600x400"]);
   await rm(directory, { recursive: true });
 });
 

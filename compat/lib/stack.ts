@@ -25,6 +25,8 @@ export type Stack = {
   url: string;
   publishableKey: string;
   secretKey: string;
+  /** The publishable key's predecessor, which is what the reference's S3 protocol knows. */
+  anonKey?: string;
   /** A superuser on the backend's own database. */
   databaseUrl: string;
   /** Where this server keeps files; the reference keeps them in a Docker volume. */
@@ -56,6 +58,11 @@ export type Options = {
 const JWT_SECRET = "super-secret-jwt-token-with-at-least-32-characters-long";
 const PUBLISHABLE_KEY = "sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH";
 const SECRET_KEY = "sb_secret_N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz";
+/** What the Supabase CLI gives every local stack. */
+export const S3_KEY = {
+  accessKeyId: "625729a08b95bf1b7ff351a663f3a23c",
+  secretAccessKey: "850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907",
+};
 const SERVICE_PASSWORD = "disposable";
 
 export async function start(backend: Backend, options: Options = {}): Promise<Stack> {
@@ -73,6 +80,7 @@ async function startReference(): Promise<Stack> {
     url: status.API_URL,
     publishableKey: status.PUBLISHABLE_KEY,
     secretKey: status.SECRET_KEY,
+    anonKey: status.ANON_KEY,
     databaseUrl: status.DB_URL,
     processes: {},
     stop: async () => void (await cli("stop", "--no-backup")),
@@ -204,6 +212,8 @@ async function startFerrumbase(
         FERRUMBASE_PUBLISHABLE_KEYS: PUBLISHABLE_KEY,
         FERRUMBASE_SECRET_KEYS: SECRET_KEY,
         FERRUMBASE_STORAGE_DIR: storage,
+        FERRUMBASE_S3_ACCESS_KEY_ID: S3_KEY.accessKeyId,
+        FERRUMBASE_S3_SECRET_ACCESS_KEY: S3_KEY.secretAccessKey,
         FERRUMBASE_REFRESH_REUSE_INTERVAL: "1",
         FERRUMBASE_AUTH_RATE_LIMIT: "0",
         ...(options.functions && {

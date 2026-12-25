@@ -7,15 +7,16 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use chrono::Utc;
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt, SeekFrom};
-use tokio::sync::{OwnedMutexGuard, watch};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, watch};
 use uuid::Uuid;
 
+use super::error::StorageError;
 use super::resumable::Refusal;
 
 /// Under a name no bucket may have.
@@ -23,7 +24,7 @@ const DIRECTORY: &str = ".uploads";
 /// How long a request waits for the one before it to let go.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How long a client may say nothing in the middle of a piece.
-const SILENCE: Duration = Duration::from_secs(60);
+pub const SILENCE: Duration = Duration::from_secs(60);
 /// Room is given in steps ahead of what arrives, so that it need not be counted for every chunk.
 const STEP: u64 = 64 * 1024;
 /// Unfinished uploads take memory whether or not anything has arrived: how many of one caller, and how many in all.
@@ -75,20 +76,33 @@ pub struct Info {
     pub bucket: String,
     pub name: String,
     pub length: u64,
-    /// As the client sent it, to be told again until the upload is an object.
-    pub metadata: String,
     pub pool: Pool,
     pub who: String,
     /// Unix seconds: when it started, or became an object.
     pub since: i64,
     /// The object it became.
     pub object: Option<Uuid>,
+    /// Sent in numbered parts, as S3 has it, rather than from the first byte to the last.
+    #[serde(default)]
+    pub parts: bool,
+}
+
+/// What is on disk about an upload.
+#[derive(Serialize, Deserialize)]
+struct Note {
+    #[serde(flatten)]
+    info: Info,
+    /// What was said of the file. Not in memory, where it would add up.
+    metadata: String,
 }
 
 pub struct Upload {
     pub id: Uuid,
     pub info: Info,
-    turn: Arc<tokio::sync::Mutex<()>>,
+    /// One request at a time, or any number that send parts.
+    turn: Arc<tokio::sync::RwLock<()>>,
+    /// The parts there have been. Held to put one in place of another.
+    pub numbers: tokio::sync::Mutex<HashSet<u16>>,
     /// Counts the requests that asked for a turn.
     asked: watch::Sender<u64>,
     /// Bytes it takes: what has arrived, and a little ahead of that while more does.
@@ -99,19 +113,51 @@ pub struct Upload {
     gone: AtomicBool,
 }
 
+/// What a part takes while it comes. All of it is given back unless it is kept, however that ends.
+#[must_use]
+pub struct Room {
+    upload: Arc<Upload>,
+    size: u64,
+}
+
+impl Room {
+    pub fn of(upload: &Arc<Upload>) -> Self {
+        Self { upload: upload.clone(), size: 0 }
+    }
+
+    /// Goes on being taken by a part of `size`, in place of others that took `replaced`.
+    pub fn keep(mut self, size: u64, replaced: u64) {
+        self.upload.taken.fetch_add(on_disk(size), Relaxed);
+        self.size = self.size.saturating_add(replaced);
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.upload.taken.fetch_sub(self.size, Relaxed);
+        self.upload.moved.store(Utc::now().timestamp(), Relaxed);
+    }
+}
+
+/// What a part takes on disk, however small it is.
+pub fn on_disk(size: u64) -> u64 {
+    size.max(4096)
+}
+
 /// The right to change an upload, until another request asks for it.
 pub struct Turn {
-    _held: OwnedMutexGuard<()>,
+    _held: OwnedRwLockWriteGuard<()>,
     number: u64,
     asked: watch::Receiver<u64>,
 }
 
 impl Upload {
-    fn new(id: Uuid, info: Info, arrived: u64, moved: i64) -> Arc<Self> {
+    fn new(id: Uuid, info: Info, arrived: u64, moved: i64, numbers: HashSet<u16>) -> Arc<Self> {
         Arc::new(Self {
             id,
             info,
             turn: Arc::default(),
+            numbers: tokio::sync::Mutex::new(numbers),
             asked: watch::Sender::new(0),
             taken: AtomicU64::new(arrived),
             moved: AtomicI64::new(moved),
@@ -126,9 +172,19 @@ impl Upload {
             *asked += 1;
             number = *asked;
         });
-        let held = tokio::time::timeout(PATIENCE, self.turn.clone().lock_owned()).await;
+        let held = tokio::time::timeout(PATIENCE, self.turn.clone().write_owned()).await;
         let held = held.map_err(|_| Refusal::busy())?;
         Ok(Turn { _held: held, number, asked: self.asked.subscribe() })
+    }
+
+    /// The right to add a part, beside others that do.
+    pub async fn share(&self) -> OwnedRwLockReadGuard<()> {
+        self.turn.clone().read_owned().await
+    }
+
+    /// Bytes, those of parts under way included.
+    pub fn takes(&self) -> u64 {
+        self.taken.load(Relaxed)
     }
 
     /// To be asked again once the turn has come: whoever had it before may have ended the upload.
@@ -139,7 +195,7 @@ impl Upload {
     /// Nobody is at it, nor was for some seconds.
     fn idle_for(&self, seconds: i64) -> bool {
         let since = Utc::now().timestamp().saturating_sub(self.moved.load(Relaxed));
-        since >= seconds && self.turn.try_lock().is_ok()
+        since >= seconds && self.turn.try_write().is_ok()
     }
 }
 
@@ -190,11 +246,11 @@ impl Uploads {
         self.expires(info) <= Utc::now().timestamp()
     }
 
-    pub async fn start(&self, info: Info) -> Result<Arc<Upload>, Refusal> {
+    pub async fn start(&self, info: Info, metadata: String) -> Result<Arc<Upload>, Refusal> {
         if info.length > info.pool.of(self.room) {
             return Err(Refusal::too_large());
         }
-        let upload = Upload::new(Uuid::new_v4(), info, 0, Utc::now().timestamp());
+        let upload = Upload::new(Uuid::new_v4(), info, 0, Utc::now().timestamp(), HashSet::new());
         let forgotten = {
             let mut known = self.known();
             let forgotten = make_way(&mut known, &upload)?;
@@ -204,7 +260,7 @@ impl Uploads {
         if let Some(id) = forgotten {
             self.discard(id).await;
         }
-        if let Err(error) = self.write(upload.id, &upload.info).await {
+        if let Err(error) = self.write(upload.id, upload.info.clone(), metadata).await {
             self.remove(&upload).await;
             return Err(error.into());
         }
@@ -212,13 +268,16 @@ impl Uploads {
     }
 
     /// Lets an upload come to `size`, if need be in place of others nobody has touched for long.
-    async fn make_room(&self, upload: &Upload, size: u64) -> Result<(), Refusal> {
+    async fn make_room(&self, upload: &Upload, size: impl Fn(u64) -> u64) -> Result<(), Refusal> {
         let mut forgotten = vec![];
         let made = {
             let mut known = self.known();
+            let taken = upload.taken.load(Relaxed);
+            let size = size(taken);
             loop {
                 let Some(own) = self.short(&known, upload, size) else {
-                    upload.taken.store(size, Relaxed);
+                    // Parts of the same upload may be giving some back at this moment.
+                    upload.taken.fetch_add(size.wrapping_sub(taken), Relaxed);
                     break Ok(());
                 };
                 let idle = idlest(&known, upload, |it| match it.info.who == upload.info.who {
@@ -245,8 +304,9 @@ impl Uploads {
         let (mut all, mut own) = (size, size);
         for other in known.under_way.values().filter(|it| it.id != upload.id) {
             let taken = other.taken.load(Relaxed);
-            all += if other.info.pool == *pool { taken } else { 0 };
-            own += if other.info.pool == *pool && other.info.who == *who { taken } else { 0 };
+            let counts = |ours: bool| if ours { taken } else { 0 };
+            all = all.saturating_add(counts(other.info.pool == *pool));
+            own = own.saturating_add(counts(other.info.pool == *pool && other.info.who == *who));
         }
         // A single file may take more than a share.
         let past_own = own > pool.each(self.room) && own > size;
@@ -270,13 +330,47 @@ impl Uploads {
         noted.find(|(it, _)| *it == id).map(|(_, info)| info.clone()).ok_or_else(Refusal::unknown)
     }
 
+    /// Uploads in parts to a bucket that are under way.
+    pub fn in_parts(&self, bucket: &str) -> Vec<Arc<Upload>> {
+        let known = self.known();
+        let ours = known.under_way.values().filter(|it| it.info.parts && it.info.bucket == bucket);
+        ours.filter(|it| !self.is_over(&it.info)).cloned().collect()
+    }
+
+    /// Contents of a part, with room made for them as they come. Broken off for good once the upload is over, or
+    /// somebody who sends a byte now and then would hold it past its time.
+    pub fn counted<'a>(
+        &'a self,
+        room: &'a mut Room,
+        length: u64,
+        contents: impl Stream<Item = Result<Bytes, StorageError>> + 'a,
+    ) -> impl Stream<Item = Result<Bytes, StorageError>> + 'a {
+        let state = (Box::pin(contents), room, 0_u64);
+        futures_util::stream::try_unfold(state, move |(mut contents, room, arrived)| async move {
+            let Some(chunk) = contents.next().await.transpose()? else { return Ok(None) };
+            let arrived = arrived + chunk.len() as u64;
+            if self.is_over(&room.upload.info) {
+                return Err(Refusal::unknown().into());
+            }
+            if arrived > room.size {
+                let more = arrived.next_multiple_of(STEP).min(length.max(arrived)) - room.size;
+                self.make_room(&room.upload, |taken| taken.saturating_add(more)).await?;
+                room.size += more;
+            }
+            room.upload.moved.store(Utc::now().timestamp(), Relaxed);
+            Ok(Some((chunk, (contents, room, arrived))))
+        })
+    }
+
     async fn size(&self, upload: &Upload) -> u64 {
         fs::metadata(self.path(upload.id)).await.map_or(0, |file| file.len())
     }
 
     /// Whether all of it has come, though nothing says that it became an object.
     pub async fn is_whole(&self, upload: &Upload) -> bool {
-        upload.info.length > 0 && self.size(upload).await == upload.info.length
+        !upload.info.parts
+            && upload.info.length > 0
+            && self.size(upload).await == upload.info.length
     }
 
     /// How much there is. Whole but not yet an object, it lacks its last byte: sending that again is what makes a
@@ -329,7 +423,7 @@ impl Uploads {
             }
             if reaches > upload.taken.load(Relaxed) {
                 let size = reaches.next_multiple_of(STEP).min(upload.info.length);
-                if let Err(full) = self.make_room(upload, size).await {
+                if let Err(full) = self.make_room(upload, |_| size).await {
                     break Err(full);
                 }
             }
@@ -347,13 +441,11 @@ impl Uploads {
 
     /// Keeps a note for a while, for a client that did not hear of it. What it said about the file is with the object.
     pub async fn finish(&self, upload: &Upload, object: Uuid) -> Arc<Info> {
-        let info = Info {
-            metadata: String::new(),
-            since: Utc::now().timestamp(),
-            object: Some(object),
-            ..upload.info.clone()
-        };
-        if let Err(error) = self.write(upload.id, &info).await {
+        let info =
+            Info { since: Utc::now().timestamp(), object: Some(object), ..upload.info.clone() };
+        // Whoever looks before it is known as finished still needs what was said of the file.
+        let metadata = self.metadata(upload.id).await.unwrap_or_default();
+        if let Err(error) = self.write(upload.id, info.clone(), metadata).await {
             tracing::warn!(upload = %upload.id, %error, "not noted as finished");
         }
         let info = Arc::new(info);
@@ -364,7 +456,7 @@ impl Uploads {
             upload.gone.store(true, Relaxed);
             one_too_many(&mut known.noted, &info.who)
         };
-        let _ = fs::remove_file(self.path(upload.id)).await;
+        self.discard_contents(upload.id).await;
         if let Some(id) = forgotten {
             self.discard(id).await;
         }
@@ -378,11 +470,16 @@ impl Uploads {
     }
 
     async fn discard(&self, id: Uuid) {
-        let path = self.path(id);
-        for path in [&path, &path.with_extension("json"), &path.with_extension("new")] {
+        self.discard_contents(id).await;
+        for extension in ["json", "new"] {
             // Gone already is as good.
-            let _ = fs::remove_file(path).await;
+            let _ = fs::remove_file(self.path(id).with_extension(extension)).await;
         }
+    }
+
+    async fn discard_contents(&self, id: Uuid) {
+        let _ = fs::remove_file(self.path(id)).await;
+        let _ = fs::remove_dir_all(self.path(id)).await;
     }
 
     /// Forgets what nobody finished in time, and notes that are old.
@@ -391,7 +488,7 @@ impl Uploads {
             let mut known = self.known();
             let over = known.under_way.values().filter(|it| self.is_over(&it.info));
             let idle =
-                |it: &Arc<Upload>| Some((it.clone(), it.turn.clone().try_lock_owned().ok()?));
+                |it: &Arc<Upload>| Some((it.clone(), it.turn.clone().try_write_owned().ok()?));
             let uploads: Vec<_> = over.filter_map(idle).collect();
             for (upload, _) in &uploads {
                 known.under_way.remove(&upload.id);
@@ -406,12 +503,21 @@ impl Uploads {
         }
     }
 
-    async fn write(&self, id: Uuid, info: &Info) -> std::io::Result<()> {
-        let info = serde_json::to_vec(info).expect("plain fields");
+    /// What was said of an upload's file.
+    pub async fn metadata(&self, id: Uuid) -> Result<String, Refusal> {
+        // It is gone with the upload.
+        let note = fs::read(self.path(id).with_extension("json")).await;
+        let note = note.map_err(|_| Refusal::unknown())?;
+        let note: Note = serde_json::from_slice(&note).map_err(|_| Refusal::unknown())?;
+        Ok(note.metadata)
+    }
+
+    async fn write(&self, id: Uuid, info: Info, metadata: String) -> std::io::Result<()> {
+        let note = serde_json::to_vec(&Note { info, metadata }).expect("plain fields");
         let path = self.path(id);
         fs::create_dir_all(&self.directory).await?;
         // Whole or not at all.
-        fs::write(path.with_extension("new"), info).await?;
+        fs::write(path.with_extension("new"), note).await?;
         fs::rename(path.with_extension("new"), path.with_extension("json")).await
     }
 }
@@ -435,7 +541,7 @@ fn idlest(
 /// Takes an upload out unless somebody has just come back to it.
 fn forget(known: &mut Known, upload: &Upload) -> Option<Uuid> {
     // Held until it is gone, so that nobody takes it up in between.
-    let _held = upload.turn.try_lock().ok()?;
+    let _held = upload.turn.try_write().ok()?;
     known.under_way.remove(&upload.id);
     upload.gone.store(true, Relaxed);
     Some(upload.id)
@@ -480,8 +586,8 @@ fn found(directory: &Path) -> Known {
     let mut known = Known::default();
     let mut noted = vec![];
     for path in files.iter().filter(|path| path.extension().is_some_and(|it| it == "json")) {
-        let info = std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok());
-        let (Some(id), Some(info)): (_, Option<Info>) = (id(path), info) else { continue };
+        let note = std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok());
+        let (Some(id), Some(Note { info, .. })) = (id(path), note) else { continue };
         if info.object.is_some() {
             noted.push((id, Arc::new(info)));
             continue;
@@ -489,8 +595,14 @@ fn found(directory: &Path) -> Known {
         let contents = std::fs::metadata(path.with_extension("")).ok();
         let moved = contents.as_ref().and_then(|file| file.modified().ok());
         let moved = moved.map_or(info.since, |at| chrono::DateTime::<Utc>::from(at).timestamp());
-        let arrived = contents.map_or(0, |file| file.len());
-        known.under_way.insert(id, Upload::new(id, info, arrived, moved));
+        let mut numbers = HashSet::new();
+        let mut arrived = contents.filter(|it| it.is_file()).map_or(0, |file| file.len());
+        for part in std::fs::read_dir(path.with_extension("")).into_iter().flatten().flatten() {
+            let name = part.file_name().to_string_lossy().into_owned();
+            numbers.extend(name.split('-').next().and_then(|number| number.parse::<u16>().ok()));
+            arrived += part.metadata().map_or(0, |file| on_disk(file.len()));
+        }
+        known.under_way.insert(id, Upload::new(id, info, arrived, moved, numbers));
     }
     noted.sort_by_key(|(_, info)| info.since);
     known.noted = noted.split_off(noted.len().saturating_sub(NOTES)).into();
@@ -503,6 +615,7 @@ fn found(directory: &Path) -> Known {
         });
         if !kept {
             let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_dir_all(path);
         }
     }
     known
@@ -521,11 +634,11 @@ mod tests {
             bucket: "bucket".into(),
             name: "name".into(),
             length,
-            metadata: "a".into(),
             pool: Pool::People,
             who: who.into(),
             since: Utc::now().timestamp(),
             object: None,
+            parts: false,
         }
     }
 
@@ -542,7 +655,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn waits_for_nobody_for_ever() {
         let (_root, uploads) = uploads(LARGE);
-        let upload = uploads.start(info("ada", 9)).await.ok().unwrap();
+        let upload = uploads.start(info("ada", 9), "a".into()).await.ok().unwrap();
         let mut turn = upload.turn().await.ok().unwrap();
         assert!(upload.turn().await.is_err());
         turn.number = u64::MAX;
@@ -556,7 +669,7 @@ mod tests {
     async fn holds_nobody_past_their_time() {
         let (_root, mut uploads) = uploads(LARGE);
         uploads.lasts = 0;
-        let upload = uploads.start(info("ada", 9)).await.ok().unwrap();
+        let upload = uploads.start(info("ada", 9), "a".into()).await.ok().unwrap();
         let mut turn = upload.turn().await.ok().unwrap();
         // Held, it is not swept; the next byte ends it.
         uploads.sweep().await;
@@ -575,8 +688,9 @@ mod tests {
     #[tokio::test]
     async fn makes_room_where_nobody_has_been_for_long() {
         let (root, uploads) = uploads(LARGE);
-        let start = async |who: &str| uploads.start(info(who, LARGE / 2)).await.ok().unwrap();
-        let fill = async |upload: &Upload, steps| uploads.make_room(upload, steps * STEP).await;
+        let start =
+            async |who: &str| uploads.start(info(who, LARGE / 2), "a".into()).await.ok().unwrap();
+        let fill = async |upload: &Upload, steps| uploads.make_room(upload, |_| steps * STEP).await;
         // Half the room is people's, a tenth is one's.
         let (first, second) = (start("ada").await, start("ada").await);
         fill(&first, 1).await.unwrap();
@@ -612,7 +726,7 @@ mod tests {
     #[tokio::test]
     async fn bounds_how_many_there_are() {
         let (_root, uploads) = uploads(LARGE);
-        let start = async |who: &str| uploads.start(info(who, 9)).await;
+        let start = async |who: &str| uploads.start(info(who, 9), "a".into()).await;
         let first = start("ada").await.ok().unwrap();
         first.taken.store(LITTLE, Relaxed);
         for _ in 2..UPLOADS_EACH {
@@ -630,7 +744,7 @@ mod tests {
 
         // Starting takes nothing, so it does not cost another what they are at.
         let add = |who: String, taken| {
-            let upload = Upload::new(Uuid::new_v4(), info(&who, 9), taken, 0);
+            let upload = Upload::new(Uuid::new_v4(), info(&who, 9), taken, 0, HashSet::new());
             uploads.known().under_way.insert(upload.id, upload.clone());
             upload
         };
@@ -651,14 +765,14 @@ mod tests {
         // Those of the secret key are counted by themselves, and all together.
         for _ in 0..=UPLOADS_EACH {
             let info = Info { pool: Pool::Secret, ..info("service_role", 9) };
-            uploads.start(info).await.ok().unwrap();
+            uploads.start(info, "a".into()).await.ok().unwrap();
         }
     }
 
     #[tokio::test]
     async fn knows_after_a_restart_what_had_arrived_and_when() {
         let (root, uploads) = uploads(LARGE);
-        let upload = uploads.start(info("ada", 9)).await.ok().unwrap();
+        let upload = uploads.start(info("ada", 9), "a".into()).await.ok().unwrap();
         let file = std::fs::File::create(uploads.path(upload.id)).unwrap();
         file.set_len(5).unwrap();
         let then = std::time::SystemTime::now() - Duration::from_secs(FORSAKEN as u64);
@@ -673,7 +787,7 @@ mod tests {
     async fn notes_what_was_finished_and_little_of_it() {
         let (root, uploads) = uploads(LARGE);
         let finish = async |who: &str| {
-            let upload = uploads.start(info(who, 0)).await.ok().unwrap();
+            let upload = uploads.start(info(who, 0), "a".into()).await.ok().unwrap();
             uploads.finish(&upload, upload.id).await;
             upload.id
         };
@@ -683,8 +797,9 @@ mod tests {
             finish("ada").await;
         }
         assert!(uploads.find(first).is_err());
-        let small = |note: &Info| note.metadata.is_empty() && note.object == Some(other);
-        assert!(matches!(uploads.find(other), Ok(Found::Finished(_, note)) if small(&note)));
+        let noted = |note: &Info| note.object == Some(other);
+        assert!(matches!(uploads.find(other), Ok(Found::Finished(_, note)) if noted(&note)));
+        assert_eq!(uploads.metadata(other).await.as_deref(), Ok("a"));
         assert_eq!(files(&root), NOTES_EACH + 1);
 
         let note = |who: usize| (Uuid::new_v4(), Arc::new(info(&who.to_string(), 0)));
@@ -698,7 +813,8 @@ mod tests {
         let directory = root.path().join(DIRECTORY);
         let since = Utc::now().timestamp();
         for n in 0..NOTES as i64 {
-            let note = Info { object: Some(other), since: since - n, ..info("cy", 0) };
+            let info = Info { object: Some(other), since: since - n, ..info("cy", 0) };
+            let note = Note { info, metadata: String::new() };
             let path = directory.join(Uuid::new_v4().to_string()).with_extension("json");
             std::fs::write(path, serde_json::to_vec(&note).unwrap()).unwrap();
         }
@@ -720,18 +836,18 @@ mod tests {
         let directory = root.path().join(DIRECTORY);
         std::fs::write(&directory, "in the way").unwrap();
         let uploads = Uploads::new(root.path(), 60, LARGE);
-        assert!(uploads.start(info("ada", 1)).await.is_err());
+        assert!(uploads.start(info("ada", 1), "a".into()).await.is_err());
         assert!(uploads.known().under_way.is_empty());
         // The object is there, whether that could be noted or not.
-        let upload = Upload::new(Uuid::new_v4(), info("ada", 1), 0, 0);
+        let upload = Upload::new(Uuid::new_v4(), info("ada", 1), 0, 0, HashSet::new());
         let note = uploads.finish(&upload, upload.id).await;
         assert_eq!(note.object, Some(upload.id));
 
         // Nor does it leave what it began to write.
         std::fs::remove_file(&directory).unwrap();
-        let blocked = Upload::new(Uuid::new_v4(), info("ada", 1), 0, 0);
+        let blocked = Upload::new(Uuid::new_v4(), info("ada", 1), 0, 0, HashSet::new());
         std::fs::create_dir_all(uploads.path(blocked.id).with_extension("json")).unwrap();
-        assert!(uploads.write(blocked.id, &blocked.info).await.is_err());
+        assert!(uploads.write(blocked.id, blocked.info.clone(), String::new()).await.is_err());
         std::fs::remove_dir(uploads.path(blocked.id).with_extension("json")).unwrap();
         uploads.remove(&blocked).await;
         assert_eq!(files(&root), 0);

@@ -170,6 +170,9 @@ fn is_public(method: &Method, path: &str) -> bool {
         _ if path.starts_with("/storage/v1/object/sign/") => read,
         _ if path.starts_with("/storage/v1/render/image/public/") => read,
         _ if path.starts_with("/storage/v1/render/image/sign/") => read,
+        // Its requests are signed.
+        "/storage/v1/s3" => true,
+        _ if path.starts_with("/storage/v1/s3/") => true,
         _ if path.starts_with("/storage/v1/object/upload/sign/") => method == Method::PUT,
         _ => false,
     }

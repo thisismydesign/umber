@@ -45,7 +45,7 @@ use tokio::net::TcpListener;
 pub use auth::{EncryptionKeys, Mail, OAuthProviders};
 pub use bootstrap::{MigrateError, bootstrap, migrate};
 pub use client::{Context, ServiceError, Session, User};
-pub use config::{Backend, Config, ConfigError};
+pub use config::{Backend, Config, ConfigError, S3Key};
 pub use db::Caller;
 pub use functions::{Access, EdgeFunctions};
 pub use gateway::ClientAddr;

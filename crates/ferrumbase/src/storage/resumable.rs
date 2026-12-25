@@ -24,7 +24,8 @@ use super::buckets::Rules;
 use super::error::StorageError;
 use super::files::{check_bucket_name, check_name};
 use super::objects::{
-    Grant, LinkQuery, Target, content_encoding, encoded, header, http_date, shown, stored,
+    Grant, LinkQuery, MAX_HEADER, Target, content_encoding, encoded, header, http_date, shown,
+    stored,
 };
 use super::uploads::{Found, Info, Pool, Turn, Upload};
 use super::{Shared, Storage};
@@ -41,13 +42,13 @@ const EXPIRES: HeaderName = HeaderName::from_static("upload-expires");
 const CONTENTS: &str = "application/offset+octet-stream";
 /// A signed link's path; what allows the upload is its signature, not the caller.
 const SIGNED: &str = "/upload/resumable/sign";
-const MAX_METADATA: usize = 16 * 1024;
+const MAX_METADATA: usize = MAX_HEADER;
 
 /// The protocol's refusals are plain text.
 #[derive(Debug, PartialEq)]
 pub struct Refusal {
-    status: StatusCode,
-    message: String,
+    pub status: StatusCode,
+    pub message: String,
 }
 
 impl Refusal {
@@ -189,16 +190,7 @@ impl Writer {
         }
         let caller = Caller::from_request_parts(parts, storage).await?;
         let owner = caller.user_id().map(str::to_owned);
-        // A guest has an account for the asking.
-        let known = owner.clone().filter(|_| caller.claims["is_anonymous"] != true);
-        let (pool, who) = match known {
-            _ if caller.role == "service_role" => (Pool::Secret, caller.role.clone()),
-            Some(user) => (Pool::People, user),
-            None => {
-                let address = parts.extensions.get::<ClientAddr>().map(|it| network(it.0));
-                (Pool::Others, format!("address {address:?}"))
-            }
-        };
+        let (pool, who) = standing(&caller, parts);
         let upsert = header(&parts.headers, "x-upsert") == Some("true");
         Ok(Self { caller, owner, upsert, pool, who })
     }
@@ -207,6 +199,20 @@ impl Writer {
         let owner = self.owner.as_deref();
         let Info { bucket, name, .. } = info;
         Target { caller: &self.caller, owner, bucket, name, upsert: self.upsert, operation }
+    }
+}
+
+/// Whose room a caller's unfinished uploads take, and by what name.
+pub fn standing(caller: &Caller, parts: &Parts) -> (Pool, String) {
+    // A guest has an account for the asking.
+    let known = caller.user_id().filter(|_| caller.claims["is_anonymous"] != true);
+    match known {
+        _ if caller.role == "service_role" => (Pool::Secret, caller.role.clone()),
+        Some(user) => (Pool::People, user.to_owned()),
+        None => {
+            let address = parts.extensions.get::<ClientAddr>().map(|it| network(it.0));
+            (Pool::Others, format!("address {address:?}"))
+        }
     }
 }
 
@@ -297,13 +303,13 @@ async fn create(State(storage): Shared, request: Request) -> Result<Response, Re
 
     let writer = Writer::of(&storage, &mut parts, &bucket, &name).await?;
     let (pool, who, since) = (writer.pool, writer.who.clone(), Utc::now().timestamp());
-    let info = Info { bucket, name, length, metadata, pool, who, since, object: None };
-    let rules = storage.may_write(&writer, &info, CREATE).await?;
+    let info = Info { bucket, name, length, pool, who, since, object: None, parts: false };
+    let rules = storage.may_write(&writer, &info, &metadata, CREATE).await?;
     if length > rules.size_limit(storage.file_size_limit) {
         return Err(Refusal::too_large());
     }
-    rules.check_mime(&Said::of(&info.metadata).kind)?;
-    let upload = storage.uploads.start(info).await?;
+    rules.check_mime(&Said::of(&metadata).kind)?;
+    let upload = storage.uploads.start(info, metadata).await?;
 
     let place = format!("{}{}/{}", storage.path, parts.uri.path().trim_end_matches('/'), upload.id);
     let mut answer = StatusCode::CREATED.into_response();
@@ -337,6 +343,9 @@ async fn known(
         Found::UnderWay(upload) => &upload.info,
         Found::Finished(_, info) => info,
     };
+    if info.parts {
+        return Err(Refusal::unknown());
+    }
     let writer = Writer::of(storage, parts, &info.bucket, &info.name).await?;
     Ok((storage.settled(found).await?, writer))
 }
@@ -357,7 +366,8 @@ async fn status(
     let (mut answer, length) = match found {
         Found::Finished(id, info) => (done(id, &info), info.length),
         Found::UnderWay(upload) => {
-            let metadata = HeaderValue::from_str(&upload.info.metadata).expect("it was a header");
+            let metadata = storage.uploads.metadata(upload.id).await?;
+            let metadata = HeaderValue::from_str(&metadata).expect("it was a header");
             let offset = storage.uploads.received(&upload).await.into();
             let mut answer = [(OFFSET, offset), (METADATA, metadata)].into_response();
             storage.tell_expiry(&upload, &mut answer);
@@ -430,6 +440,11 @@ fn done(id: Uuid, info: &Info) -> Response {
     (StatusCode::NO_CONTENT, headers).into_response()
 }
 
+/// Work that a client cannot stop halfway by going away.
+pub async fn apart<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> T {
+    tokio::spawn(work).await.expect("writing does not panic")
+}
+
 impl Storage {
     fn tell_expiry(&self, upload: &Upload, answer: &mut Response) {
         let at = DateTime::from_timestamp(self.uploads.expires(&upload.info), 0);
@@ -442,9 +457,10 @@ impl Storage {
         &self,
         writer: &Writer,
         info: &Info,
+        metadata: &str,
         operation: &'static str,
     ) -> Result<Rules, StorageError> {
-        let said = Said::of(&info.metadata);
+        let said = Said::of(metadata);
         let shown = shown(&said.kind, Some(info.length), said.encoding.as_deref());
         self.rehearse(&writer.target(info, operation), &shown, said.own.as_ref()).await
     }
@@ -456,7 +472,8 @@ impl Storage {
         upload: &Upload,
         operation: &'static str,
     ) -> Result<Option<Turn>, Refusal> {
-        self.may_write(writer, &upload.info, operation).await?;
+        let metadata = self.uploads.metadata(upload.id).await;
+        self.may_write(writer, &upload.info, &metadata?, operation).await?;
         let turn = upload.turn().await?;
         Ok((!upload.is_gone()).then_some(turn))
     }
@@ -468,13 +485,18 @@ impl Storage {
             return Ok(found);
         }
         let _turn = upload.turn().await?;
-        // Whoever had it may have been about to.
-        let found = self.uploads.find(upload.id)?;
+        self.outcome(upload.id).await
+    }
+
+    /// What an upload has come to, asked with its turn: whoever had it before may have made it an object, and not
+    /// have lived to note it.
+    pub async fn outcome(&self, id: Uuid) -> Result<Found, Refusal> {
+        let found = self.uploads.find(id)?;
         let Found::UnderWay(upload) = &found else { return Ok(found) };
         let Info { bucket, name, .. } = &upload.info;
-        let object = self.object_of(bucket, name, &upload.id.to_string()).await;
+        let object = self.object_of(bucket, name, &id.to_string()).await;
         let Some(object) = object.map_err(StorageError::from)? else { return Ok(found) };
-        Ok(Found::Finished(upload.id, self.uploads.finish(upload, object).await))
+        Ok(Found::Finished(id, self.uploads.finish(upload, object).await))
     }
 
     /// Takes a piece, and makes an object of the upload if that was the last.
@@ -492,8 +514,7 @@ impl Storage {
             return Err(Refusal::too_long());
         }
         let storage = self.clone();
-        // On its own, so that a client that goes away cannot stop it halfway through a write.
-        let work = tokio::spawn(async move {
+        apart(async move {
             let reached = storage.uploads.append(&upload, &mut turn, offset, body).await?;
             if reached == upload.info.length {
                 let target = writer.target(&upload.info, operation);
@@ -503,8 +524,8 @@ impl Storage {
             let mut answer = (StatusCode::NO_CONTENT, headers).into_response();
             storage.tell_expiry(&upload, &mut answer);
             Ok(answer)
-        });
-        work.await.expect("writing does not panic")
+        })
+        .await
     }
 
     async fn complete(&self, upload: &Upload, to: &Target<'_>) -> Result<Arc<Info>, Refusal> {
@@ -521,7 +542,8 @@ impl Storage {
     }
 
     async fn make_object(&self, upload: &Upload, to: &Target<'_>) -> Result<Uuid, StorageError> {
-        let Said { kind, cache_control, encoding, own } = Said::of(&upload.info.metadata);
+        let metadata = self.uploads.metadata(upload.id).await?;
+        let Said { kind, cache_control, encoding, own } = Said::of(&metadata);
         // The bucket may have changed its mind meanwhile.
         let rules = self.rules(to.bucket).await?;
         rules.check_mime(&kind)?;

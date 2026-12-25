@@ -16,6 +16,8 @@ env=examples/huddle/.huddle.env
   (umask 077 && target/release/ferrumbase keys > $env)
   echo "DATABASE_PASSWORD=$(openssl rand -hex 16)" >> $env
 }
+# From before there was one.
+grep -q S3_ACCESS_KEY_ID $env || target/release/ferrumbase keys | grep S3_ >> $env
 set -a
 . $env
 DATABASE_URL="postgres://authenticator:$DATABASE_PASSWORD@${ADMIN_DATABASE_URL##*@}"

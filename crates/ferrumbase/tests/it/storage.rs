@@ -9,7 +9,7 @@ use ferrumbase_testing::{Answer, App, JWT_SECRET, SECRET_KEY, sign};
 
 const PNG: &[u8] = b"\x89PNG and more";
 
-trait StorageCalls {
+pub trait StorageCalls {
     async fn put_png(&self, token: &str, path: &str) -> Answer;
     async fn storage(&self, method: &str, path: &str, token: &str, body: Value) -> Answer;
     fn files(&self) -> usize;
@@ -662,7 +662,7 @@ async fn names_what_it_does_not_support() {
         let call = app.call("GET", &format!("/storage/v1{path}"));
         call.key(SECRET_KEY).send().await
     };
-    for path in ["/iceberg/v1", "/vector/a", "/s3/x"] {
+    for path in ["/iceberg/v1", "/vector/a"] {
         assert_eq!(ask(path).await.status, StatusCode::NOT_IMPLEMENTED);
     }
     assert_eq!(ask("/none").await.status, StatusCode::NOT_FOUND);

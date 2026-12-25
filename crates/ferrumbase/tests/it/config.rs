@@ -61,6 +61,9 @@ fn reads_every_variable() {
         ("FERRUMBASE_FILE_SIZE_LIMIT", "1024"),
         ("FERRUMBASE_RESUMABLE_EXPIRY", "60"),
         ("FERRUMBASE_RESUMABLE_LIMIT", "4096"),
+        ("FERRUMBASE_S3_ACCESS_KEY_ID", "id"),
+        ("FERRUMBASE_S3_SECRET_ACCESS_KEY", "secret"),
+        ("FERRUMBASE_S3_REGION", "eu-west-1"),
         ("FERRUMBASE_REALTIME_MAX_CONNECTIONS", "8"),
         ("FERRUMBASE_REALTIME_MAX_EVENTS", "9"),
         ("FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE", "10"),
@@ -92,6 +95,14 @@ fn reads_every_variable() {
     assert!(config.enable_signup && config.enable_manual_linking && config.trust_forwarded_for);
     assert_eq!(config.file_size_limit, 1024);
     assert_eq!((config.resumable_expiry, config.resumable_limit), (60, 4096));
+    let key = config.s3_key.unwrap();
+    assert_eq!((&*key.id, &*key.secret, &*config.s3_region), ("id", "secret", "eu-west-1"));
+    for [one, other] in
+        [["ACCESS_KEY_ID", "SECRET_ACCESS_KEY"], ["SECRET_ACCESS_KEY", "ACCESS_KEY_ID"]]
+    {
+        let alone = error(&[(&format!("FERRUMBASE_S3_{one}"), "x")]);
+        assert_eq!(alone, format!("FERRUMBASE_S3_{other} is required"));
+    }
     assert_eq!((config.realtime_max_connections, config.realtime_max_events), (8, 9));
     assert_eq!(config.realtime_max_message_size, 10);
     assert_eq!((config.otp_length, config.anonymous_rate_limit), (8, 11));

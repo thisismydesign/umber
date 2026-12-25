@@ -26,7 +26,7 @@ The API is at `http://127.0.0.1:8000`; give a client that and the publishable ke
 
 ## Steps
 
-1. `ferrumbase keys` prints a JWT secret and a pair of API keys. Put them in the environment, with the variables below.
+1. `ferrumbase keys` prints a JWT secret, a pair of API keys and one for S3. Put them in the environment, with the variables below.
 2. `ferrumbase migrate <directory>` prepares the database, then applies the directory's migrations, `<version>_<name>.sql`, in order. Run it again after adding one. It keeps the Supabase CLI's ledger, so `supabase db push --db-url` works on the same database.
 3. `ferrumbase serve`.
 
@@ -117,7 +117,9 @@ WantedBy=multi-user.target
 | `FERRUMBASE_STORAGE_DIR` | `storage` | Object contents |
 | `FERRUMBASE_FILE_SIZE_LIMIT` | 50 MiB | Bytes |
 | `FERRUMBASE_RESUMABLE_EXPIRY` | `86400` | Seconds a resumable upload may take before what has arrived is removed |
-| `FERRUMBASE_RESUMABLE_LIMIT` | 10 GiB | Bytes that unfinished resumable uploads may take on disk; `0` turns them off. See [Resumable uploads](#resumable-uploads) |
+| `FERRUMBASE_RESUMABLE_LIMIT` | 10 GiB | Bytes that unfinished resumable uploads, and uploads in parts over S3, may take on disk; `0` turns them off. See [Resumable uploads](#resumable-uploads) |
+| `FERRUMBASE_S3_ACCESS_KEY_ID`, `FERRUMBASE_S3_SECRET_ACCESS_KEY` | | One pair for S3 tools, with a secret key's rights; without it S3 is off. See [S3](#s3) |
+| `FERRUMBASE_S3_REGION` | `local` | What a bucket's location says. Clients may name any |
 | `FERRUMBASE_REALTIME_MAX_CONNECTIONS` | `1000` | Open WebSockets; `0` turns Realtime off. Each takes a file descriptor, so the limit on those (`ulimit -n`, `LimitNOFILE`) MUST leave some hundreds beyond this |
 | `FERRUMBASE_REALTIME_MAX_EVENTS` | `100` | Messages a second, over ten seconds, from one WebSocket, or from one address over HTTP without a secret key; `0` is no limit |
 | `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE` | 256 KiB | Bytes; also of all presence in one channel. A client may lag behind by sixteen such messages before it is cut off |
@@ -171,10 +173,26 @@ Set `FERRUMBASE_FUNCTIONS_DIR`; `config.toml` is read from beside it. A function
 - Callers without an account and guests are told apart by address. Behind a proxy that takes `FERRUMBASE_TRUST_FORWARDED_FOR`, or they all count as one.
 - When room is short, a caller's own upload that has rested for a minute makes way, and after an hour anybody's in the same part. To start one more than may be, one of others with less than 1 MiB goes after 10 seconds, and a larger one after an hour.
 - A client that says nothing for a minute is cut off.
+- An upload in parts over S3 counts as one, and takes the room of its parts until they are an object, each at least 4 KiB. A part that replaces another needs room for both.
+
+## S3
+
+With `FERRUMBASE_S3_ACCESS_KEY_ID` and `FERRUMBASE_S3_SECRET_ACCESS_KEY` set, tools that speak S3 find the buckets at `<FERRUMBASE_PUBLIC_URL>/storage/v1/s3`, with the bucket in the path:
+
+```bash
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_REGION=local
+aws --endpoint-url https://api.example/storage/v1/s3 s3 sync s3://photos backup/photos
+```
+
+- The pair passes over row security, as a secret key does. It MUST stay on servers.
+- For a user's rights, sign with any access key ID, a publishable key as the secret and the user's access token as the session token.
+- A signature covers the address. A proxy MUST leave the path as it is and pass on `Host`, or have the name in `FERRUMBASE_PUBLIC_URL`.
+- Clocks may differ by 15 minutes.
+- Completing an upload in parts copies them before it answers, some 5 seconds per GiB on an ordinary disk. With a `FERRUMBASE_FILE_SIZE_LIMIT` of many GiB, clients and a proxy need a timeout to match; asked again, it answers with what became of it.
 
 ## Keys
 
-- To rotate an API key, add the new one to the list, move clients over, remove the old one.
+- To rotate an API key, add the new one to the list, move clients over, remove the old one. Of S3 pairs there is one, so its clients change with it.
 - To rotate the JWT secret, move it to `FERRUMBASE_PREVIOUS_JWT_SECRETS` and set a new one. Sessions and storage links signed before stay valid until they expire; then drop it.
 - `FERRUMBASE_ENCRYPTION_KEYS` keeps the secrets of authenticators from whoever gets hold of the database or a backup. A key is 32 random bytes: `openssl rand -base64 32 | tr '+/' '-_' | tr -d =`, under an id of your choice. The first in the list seals, all of them open, and a secret sealed with another is sealed anew when it is next used. Without its key an authenticator is lost, so keep the keys, but not with the backup. They are GoTrue's `GOTRUE_SECURITY_DB_ENCRYPTION_…` keys.
 

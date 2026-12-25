@@ -6,9 +6,11 @@ mod buckets;
 mod error;
 mod files;
 mod images;
+mod listing;
 mod objects;
 mod render;
 mod resumable;
+mod s3;
 mod uploads;
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -21,7 +23,7 @@ use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{any, get, post, put};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -29,7 +31,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 pub use error::StorageError;
 pub use resumable::abilities;
 
-use crate::config::Config;
+use crate::config::{Config, S3Key};
 use crate::db::{self, Caller};
 use crate::jwt::{Jwt, JwtError};
 use files::Files;
@@ -44,6 +46,11 @@ pub struct Storage {
     uploads: Uploads,
     /// Where clients find this service, after the host.
     path: String,
+    /// By that name.
+    host: String,
+    s3: Option<S3Key>,
+    s3_region: String,
+    publishable_keys: Vec<String>,
     file_size_limit: u64,
 }
 
@@ -53,6 +60,8 @@ type Body = Result<axum::Json<Value>, axum::extract::rejection::JsonRejection>;
 
 impl Storage {
     pub fn new(config: &Config, pool: PgPool, jwt: Jwt) -> Self {
+        let host = config.public_url.split_once("://").map(|(_, rest)| rest);
+        let host = host.and_then(|rest| rest.split('/').next());
         let public = url::Url::parse(&config.public_url).map(|url| url.path().to_owned());
         let (lasts, room) = (config.resumable_expiry, config.resumable_limit);
         Self {
@@ -62,6 +71,10 @@ impl Storage {
             images: Images::new(config.storage_dir.join(files::DRAFTS)),
             uploads: Uploads::new(&config.storage_dir, lasts, room),
             path: format!("{}/storage/v1", public.unwrap_or_default().trim_end_matches('/')),
+            host: host.unwrap_or_default().to_owned(),
+            s3: config.s3_key.clone(),
+            s3_region: config.s3_region.clone(),
+            publishable_keys: config.publishable_keys.clone(),
             file_size_limit: config.file_size_limit,
         }
     }
@@ -77,6 +90,7 @@ impl Storage {
             .route("/bucket/{id}", get(buckets::get).put(buckets::update).delete(buckets::delete))
             .route("/bucket/{id}/empty", post(buckets::empty))
             .route("/object/list/{bucket}", post(objects::list))
+            .route("/object/list-v2/{bucket}", post(listing::list))
             .route("/object/copy", post(objects::copy))
             .route("/object/move", post(objects::relocate))
             .route("/object/sign/{bucket}", post(objects::sign_many))
@@ -103,6 +117,11 @@ impl Storage {
             .route("/render/image/public/{bucket}/{*name}", get(render::public))
             .route("/render/image/authenticated/{bucket}/{*name}", get(render::authenticated))
             .route("/render/image/sign/{bucket}/{*name}", get(render::signed))
+            .route("/s3", any(s3::root))
+            .route("/s3/", any(s3::root))
+            .route("/s3/{bucket}", any(s3::bucket))
+            .route("/s3/{bucket}/", any(s3::bucket))
+            .route("/s3/{bucket}/{*name}", any(s3::object))
             .merge(resumable::router())
             .fallback(fallback)
             .layer(from_fn_with_state(storage.file_size_limit, read_out))
@@ -212,12 +231,7 @@ const READ_OUT: Duration = Duration::from_secs(30);
 /// Names what is left out on purpose, so a client's developer does not go looking for a typo.
 async fn fallback(request: Request) -> Response {
     let path = request.uri().path();
-    let unsupported = [
-        ("/object/list-v2", "Listing with a cursor"),
-        ("/s3", "The S3 protocol"),
-        ("/iceberg", "Analytics buckets"),
-        ("/vector", "Vector buckets"),
-    ];
+    let unsupported = [("/iceberg", "Analytics buckets"), ("/vector", "Vector buckets")];
     for (prefix, what) in unsupported {
         if path.starts_with(prefix) {
             return StorageError::unsupported(what).into_response();

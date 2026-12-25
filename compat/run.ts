@@ -26,6 +26,7 @@ const tests = spawn(process.execPath, ["--test", ...files], {
       COMPAT_URL: stack.url,
       COMPAT_PUBLISHABLE_KEY: stack.publishableKey,
       COMPAT_SECRET_KEY: stack.secretKey,
+      COMPAT_ANON_KEY: stack.anonKey,
     }),
   },
 });

@@ -20,6 +20,13 @@ pub enum Backend {
     Proxy(Uri),
 }
 
+/// The pair S3 tools sign with, for a secret key's rights.
+#[derive(Clone)]
+pub struct S3Key {
+    pub id: String,
+    pub secret: String,
+}
+
 /// Holds secrets, so it has no `Debug`.
 #[derive(Clone)]
 pub struct Config {
@@ -84,6 +91,10 @@ pub struct Config {
     pub storage_dir: PathBuf,
     /// Bytes; a bucket's own limit applies when it is lower.
     pub file_size_limit: u64,
+    /// Without one there is no S3.
+    pub s3_key: Option<S3Key>,
+    /// What S3 tools are told; any they name is taken.
+    pub s3_region: String,
     /// Seconds a file sent in pieces may take from the first to the last.
     pub resumable_expiry: u32,
     /// Bytes that all such files together may come to while they are unfinished; one caller may take a tenth.
@@ -153,6 +164,8 @@ impl Config {
             trust_forwarded_for: false,
             storage_dir: "storage".into(),
             file_size_limit: 50 * 1024 * 1024,
+            s3_key: None,
+            s3_region: "local".into(),
             resumable_expiry: 24 * 3600,
             resumable_limit: 10 * 1024 * 1024 * 1024,
             realtime_max_connections: 1000,
@@ -195,6 +208,16 @@ impl Config {
         }
         if let Some(value) = var("FERRUMBASE_SCHEMAS") {
             config.schemas = list(&value);
+        }
+        let pair = (var("FERRUMBASE_S3_ACCESS_KEY_ID"), var("FERRUMBASE_S3_SECRET_ACCESS_KEY"));
+        config.s3_key = match pair {
+            (Some(id), Some(secret)) => Some(S3Key { id, secret }),
+            (None, None) => None,
+            (None, _) => return Err(ConfigError::Missing("FERRUMBASE_S3_ACCESS_KEY_ID")),
+            (_, None) => return Err(ConfigError::Missing("FERRUMBASE_S3_SECRET_ACCESS_KEY")),
+        };
+        if let Some(value) = var("FERRUMBASE_S3_REGION") {
+            config.s3_region = value;
         }
         if let Some(value) = var("FERRUMBASE_STORAGE_DIR") {
             config.storage_dir = value.into();

@@ -19,6 +19,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button
 | GraphQL                   | "Overview": what is next on every list, how much is left and who is on it, in one request                                                    |
 | Functions in the database | `join_list`, which an invitation calls                                                                                                       |
 | Storage                   | Photos in a private bucket, by signed link: cut to small squares for the list, whole in the task; large ones go up in pieces and resume      |
+| S3                        | `backup.ts` copies the photos that are not there yet into a directory, with Amazon's own client                                              |
 | Realtime                  | Who is here, who is typing, and others' changes as they happen                                                                               |
 | Edge Functions            | "Digest", a list's open tasks as text for a chat: `supabase/functions/digest`, TypeScript as Supabase runs it                                |
 | Handlers in Rust          | The calendar feed: `src/lib.rs`                                                                                                              |

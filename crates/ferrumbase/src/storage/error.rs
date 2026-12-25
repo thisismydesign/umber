@@ -24,6 +24,11 @@ impl StorageError {
         Self { http: StatusCode::BAD_REQUEST, status, error, code, message: message.into() }
     }
 
+    /// One of the S3 protocol's own, which says `error` with its code.
+    pub fn s3(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(status, code, code, message)
+    }
+
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(400, "Error", "InvalidRequest", message)
     }

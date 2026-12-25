@@ -14,4 +14,5 @@ mod oauth;
 mod realtime;
 mod rest;
 mod resumable;
+mod s3;
 mod storage;

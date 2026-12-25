@@ -23,6 +23,7 @@ futures-util = "0.3"
 gif = "0.14"
 graphql-parser = "0.4"
 http-body-util = "0.1"
+hmac = "0.13"
 hyper = { version = "1", features = ["http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "rustls-native-certs"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
@@ -34,6 +35,7 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 md-5 = "0.11"
 moxcms = { version = "0.8", default-features = false }
 percent-encoding = "2"
+quick-xml = "0.43"
 # Exact, since a minor release may change what a request is answered; see docs/technical.md before moving.
 postrust-auth = "=4.0.0"
 postrust-core = { version = "=4.0.0", features = ["compat-key-order"] }
@@ -44,6 +46,7 @@ ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sha1 = "0.11"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "json", "chrono", "uuid", "derive"] }
 tempfile = "3"

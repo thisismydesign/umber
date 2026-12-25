@@ -12,6 +12,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["compat", "bench"],
+  "include": ["compat", "bench", "examples/huddle/*.ts"],
   "exclude": ["compat/supabase"]
 }

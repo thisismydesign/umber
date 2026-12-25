@@ -43,6 +43,8 @@ async fn run(arguments: &[String]) -> Result<()> {
             println!("FERRUMBASE_JWT_SECRET={}", generate_key(""));
             println!("FERRUMBASE_PUBLISHABLE_KEYS={}", generate_key(PUBLISHABLE_PREFIX));
             println!("FERRUMBASE_SECRET_KEYS={}", generate_key(SECRET_PREFIX));
+            println!("FERRUMBASE_S3_ACCESS_KEY_ID={}", generate_key(""));
+            println!("FERRUMBASE_S3_SECRET_ACCESS_KEY={}", generate_key(""));
         }
         ["migrate"] => prepare(None).await?,
         ["migrate", directory] => prepare(Some(directory.into())).await?,

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 
 export { claims } from "./claims.ts";
+export { S3_KEY } from "./stack.ts";
 
 const required = (name: string) => {
   const value = process.env[name];
@@ -15,6 +16,8 @@ export const BACKEND = required("COMPAT_BACKEND");
 export const URL_ = required("COMPAT_URL");
 export const PUBLISHABLE_KEY = required("COMPAT_PUBLISHABLE_KEY");
 export const SECRET_KEY = required("COMPAT_SECRET_KEY");
+/** Supabase's S3 protocol knows only the publishable key's predecessor. */
+export const ANON_KEY = process.env.COMPAT_ANON_KEY ?? PUBLISHABLE_KEY;
 export const PASSWORD = "a long password";
 
 /** Where Ferrumbase differs from the local stack on purpose; docs/compatibility.md says why. */

@@ -67,7 +67,10 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 | MIME types and size limits, per bucket and server | yes |
 | Image transformation of JPEG, PNG, WebP and GIF: size, `resize`, `quality`, `format`, WebP by `Accept`, signed | yes |
 | Resumable uploads, as `tus-js-client` and Uppy send them, with a session, a key or a signed upload link | yes |
-| AVIF output, `gravity`, `transform` when signing several, uploads of unknown length or put together from parts, S3, versioning, `list-v2`, analytics and vector buckets | `501` |
+| `listV2`: pages by cursor, folders, order | yes |
+| S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts | yes |
+| S3's versions, tags, ACLs, encryption, lifecycles, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts | `501` |
+| AVIF output, `gravity`, `transform` when signing several, resumable uploads of unknown length or put together from parts, versioning, analytics and vector buckets | `501` |
 
 ## Realtime
 
@@ -113,6 +116,11 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - When the last piece has arrived and the object could not be made, `HEAD` says that a byte is missing, so that the client asks again. Supabase says that all is there, and the client takes the file for stored. Refused for good, the upload is gone.
 - A finished resumable upload is remembered for an hour, less if the caller finishes over a hundred, and `HEAD` no longer tells its metadata. Asked for again it answers success, where Supabase says `409` without `x-upsert`.
 - An object that was uploaded resumably has an `ETag` of its version, not a digest.
+- S3 is off until a key pair is set. Requests that ask for something not done here, such as a `Content-Disposition` to keep, are refused with `501`. Supabase passes over most: it writes over an object in spite of `If-None-Match: *`, and answers `GetBucketAcl` with a listing.
+- An S3 session is signed with a publishable key, where Supabase takes the older `anon` key, and with any access key ID, where Supabase wants the project's reference. An unknown key ID is `InvalidAccessKeyId`, not `AccessDenied`.
+- An S3 request must sign its `Host` and all its `x-amz-` headers, and be made within 15 minutes of the server's clock.
+- An S3 client that says nothing for a minute is cut off, and what is said of an object there may come to 8 KiB, as may the metadata of a resumable upload. Of an object that has more, S3 tells what fits and counts the rest in `x-amz-missing-meta`.
+- An unfinished upload in parts lasts as long as a resumable one, and is seen in a listing by whoever began it or by a secret key.
 - Without a content type, a resumable upload to a bucket with `allowed_mime_types` is refused. Supabase takes it.
 - Before a file has come, policies see its MIME type, its length if the client says it, and its own metadata, as on Supabase; when an upload link is signed, nothing. Of a form the length is that of the whole form.
 - HTML, SVG and XML objects are served with `Content-Security-Policy: sandbox`.

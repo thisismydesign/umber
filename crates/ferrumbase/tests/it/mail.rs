@@ -289,10 +289,10 @@ async fn says_what_a_request_for_mail_lacks() {
     let app = app(&sink, |_| {}).await;
     for (path, body, expected) in [
         ("/otp", json!({}), (400, "validation_failed")),
-        ("/otp", json!({ "phone": "+15551234567" }), (501, "not_supported")),
+        ("/otp", json!({ "phone": "+15551234567" }), (400, "phone_provider_disabled")),
         ("/recover", json!({ "email": "x" }), (400, "validation_failed")),
         ("/resend", json!({ "email": "a@x.test" }), (400, "validation_failed")),
-        ("/resend", json!({ "type": "sms" }), (501, "not_supported")),
+        ("/resend", json!({ "type": "sms" }), (400, "validation_failed")),
         ("/resend", json!({ "type": "email_change" }), (400, "validation_failed")),
     ] {
         let answer = ask(&app, path, body.clone()).await;
@@ -498,7 +498,7 @@ async fn returns_from_a_link_that_does_not_open() {
     let unknown = open(&app, "/auth/v1/verify?type=x&token=x").await;
     assert!(unknown.starts_with(&format!("{site}error=invalid_request&error_code=validation")));
     let later = open(&app, "/auth/v1/verify?type=sms&token=x").await;
-    assert!(later.starts_with(&format!("{site}error=server_error&error_code=not_supported")));
+    assert!(later.starts_with(&format!("{site}error=invalid_request&error_code=validation")));
 }
 
 #[tokio::test]
@@ -1003,4 +1003,17 @@ async fn trades_codes_for_everyone_behind_one_address() {
     }
     let body = json!({ "auth_code": code, "code_verifier": secret });
     assert_eq!(ask(&app, "/token?grant_type=pkce", body).await.status, StatusCode::OK);
+}
+
+/// Whatever changed the address, and whether or not it ended what was out.
+#[tokio::test]
+async fn opens_only_what_went_to_the_address_there_is() {
+    let sink = Sink::default();
+    let app = app(&sink, |_| {}).await;
+    app.context.create_user("ada@x.test", PASSWORD).await.unwrap();
+    ask(&app, "/recover", json!({ "email": "ada@x.test" })).await;
+    app.database.run("update auth.users set email = 'new@x.test'").await;
+    assert!(open(&app, &sink.link()).await.contains("error_code=otp_expired"));
+    app.database.run("update auth.users set email = 'ada@x.test'").await;
+    assert!(open(&app, &sink.link()).await.contains("#access_token="));
 }

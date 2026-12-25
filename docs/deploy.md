@@ -94,10 +94,11 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MIN_PASSWORD_LENGTH` | `8` | |
 | `FERRUMBASE_ENABLE_SIGNUP` | `false` | Public sign-up. Without mail no address is confirmed |
 | `FERRUMBASE_ENABLE_ANONYMOUS` | `false` | Guests: accounts without an address, `is_anonymous` in their token. Needs `FERRUMBASE_ENABLE_SIGNUP`. They have the role `authenticated`, so policies that mean members only must say so |
-| `FERRUMBASE_ANONYMOUS_RATE_LIMIT` | `30` | Guests an hour per address; `0` is no limit |
+| `FERRUMBASE_ANONYMOUS_RATE_LIMIT` | `30` | Guests an hour per address, counted as for `FERRUMBASE_AUTH_RATE_LIMIT`; `0` is no limit |
 | `FERRUMBASE_SECURE_PASSWORD_CHANGE` | `false` | Changing a password from a session older than a day takes a code from the mail |
 | `FERRUMBASE_MFA_TOTP_ENROLL` | `true` | People may add an authenticator app as a second factor. What a session without it may do is for policies to say: `auth.jwt() ->> 'aal'` is `aal2` with it |
 | `FERRUMBASE_MFA_TOTP_VERIFY` | `true` | They may use the ones they have |
+| `FERRUMBASE_MFA_PHONE_ENROLL`, `FERRUMBASE_MFA_PHONE_VERIFY` | `false` | The same for a code sent to a phone, which is worth less: whoever gets hold of the number has it. Needs [text messages](#text-messages) |
 | `FERRUMBASE_MFA_MAX_FACTORS` | `10` | Second factors per person |
 | `FERRUMBASE_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators in the database; see [Keys](#keys) |
 | `FERRUMBASE_JWT_KEYS` | | Keys that sign sessions so that others can verify them: JSON, or the path of a file with it; see [Keys](#keys) |
@@ -111,7 +112,8 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MAIL_FREQUENCY` | `60` | Seconds before the same user gets another mail |
 | `FERRUMBASE_MAIL_RATE_LIMIT` | `30` | Mails an hour, to anyone; `0` is no limit |
 | `FERRUMBASE_MAIL_TEMPLATES` | | A directory; see [Mail](#mail) |
-| `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per address in five minutes; `0` is no limit. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
+| `FERRUMBASE_SMS_…` | | Accounts by phone; see [Text messages](#text-messages) |
+| `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per address in five minutes; `0` is no limit. An IPv6 /64 counts as one address, and all of a /48 get ten times as many. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
 | `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default |
 | `FERRUMBASE_META_DATABASE_URL` | | A login on the same database, as which `/pg` runs SQL and changes the schema; see [Schema over HTTP](#schema-over-http) |
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
@@ -153,9 +155,34 @@ With `FERRUMBASE_SMTP_URL` set, signing up waits for the address to be confirmed
 - The application gets the provider's tokens once, with the session. They are not kept.
 - Providers are reached over TLS, which needs the system's CA certificates. `postgres:17` has none, and the server does not start without. What an issuer says about itself is asked anew once it is an hour old, and used for up to a day while it does not answer.
 
+## Text messages
+
+With one of these variables people may sign up and in by phone number.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `FERRUMBASE_SMS_PROVIDER` | | `twilio`, `twilio_verify`, `messagebird`, `vonage` or `textlocal`; with a hook, `FERRUMBASE_HOOK_SEND_SMS`, none is needed. TLS needs the system's CA certificates |
+| `FERRUMBASE_SMS_ACCOUNT` | required for Twilio and Vonage | Twilio's account SID, Vonage's API key |
+| `FERRUMBASE_SMS_SECRET` | required with a provider | Auth token, access key, API secret or API key |
+| `FERRUMBASE_SMS_FROM` | required with a provider | A number, a sender's name, or the SID of Twilio's messaging or Verify service |
+| `FERRUMBASE_SMS_CONTENT_SID` | | The template Twilio sends by WhatsApp |
+| `FERRUMBASE_SMS_URL` | the provider's | Another address of its API |
+| `FERRUMBASE_SMS_AUTOCONFIRM` | `false` | Numbers count as confirmed at sign-up, without a message |
+| `FERRUMBASE_SMS_TEMPLATE`, `FERRUMBASE_MFA_PHONE_TEMPLATE` | `Your code is {{ .Code }}` | |
+| `FERRUMBASE_SMS_OTP_EXPIRY` | `60` | Seconds a code lasts; Twilio Verify's last ten minutes |
+| `FERRUMBASE_SMS_OTP_LENGTH` | `6` | Digits of a code, up to 10 |
+| `FERRUMBASE_SMS_FREQUENCY` | `60` | Seconds before the same user gets another message |
+| `FERRUMBASE_SMS_RATE_LIMIT` | `30` | Messages an hour, to anyone; `0` is no limit |
+| `FERRUMBASE_SMS_NUMBER_LIMIT` | `5` | Messages an hour to one number, and twice as many to a thousand numbers in a row; as many again for whoever has shown that it is theirs, so that no stranger uses up the codes to their second factor; `0` is no limit |
+| `FERRUMBASE_SMS_COUNTRIES` | all | What numbers must begin with: `1,44,36` |
+| `FERRUMBASE_SMS_TEST_OTP` | | `15550001111=123456,…`: numbers that always get this code, and no message. Whoever knows one can sign in with it |
+| `FERRUMBASE_SMS_TEST_OTP_VALID_UNTIL` | | When those end: `2027-01-31T00:00:00Z` |
+
+Every message costs money, and some people earn by having them sent, to numbers they are paid for. Set `FERRUMBASE_SMS_COUNTRIES` to where your people are; no other limit does as much. An hour costs at most `FERRUMBASE_SMS_RATE_LIMIT` messages, but whoever uses those up keeps everybody else from getting theirs. Two accounts that want to change to the same number share the ten tries for its codes.
+
 ## Hooks
 
-Auth can ask before it goes on, as on Supabase: `FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN`, `…_SEND_EMAIL`, `…_BEFORE_USER_CREATED`, `…_MFA_VERIFICATION_ATTEMPT` and `…_PASSWORD_VERIFICATION_ATTEMPT` each name one of
+Auth can ask before it goes on, as on Supabase: `FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN`, `…_SEND_EMAIL`, `…_SEND_SMS`, `…_BEFORE_USER_CREATED`, `…_MFA_VERIFICATION_ATTEMPT` and `…_PASSWORD_VERIFICATION_ATTEMPT` each name one of
 
 - `pg-functions://postgres/<schema>/<function>`, which takes and returns `jsonb`, within two seconds. `supabase_auth_admin` needs `usage` on the schema and `execute` on the function; take `execute` from everybody else.
 - an `https://` address, or `http://` on this machine, which answers within five seconds. `FERRUMBASE_HOOK_<NAME>_SECRETS` signs the calls: `v1,whsec_` and 24 bytes or more in base64, two of them separated by `|` while you replace one.

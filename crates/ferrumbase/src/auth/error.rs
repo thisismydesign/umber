@@ -63,6 +63,11 @@ impl AuthError {
         Self::unprocessable("email_exists", message)
     }
 
+    pub fn phone_exists() -> Self {
+        let message = "A user with this phone number has already been registered";
+        Self::unprocessable("phone_exists", message)
+    }
+
     /// What OAuth calls it, for answers that travel in a URL.
     fn oauth(&self) -> &'static str {
         match (self.status, self.code) {
@@ -89,11 +94,10 @@ impl AuthError {
 
 impl From<sqlx::Error> for AuthError {
     fn from(error: sqlx::Error) -> Self {
-        let taken = error
-            .as_database_error()
-            .is_some_and(|e| e.constraint() == Some("users_email_partial_key"));
-        if taken {
-            return Self::email_exists();
+        match error.as_database_error().and_then(|e| e.constraint()) {
+            Some("users_email_partial_key") => return Self::email_exists(),
+            Some("users_phone_key") => return Self::phone_exists(),
+            _ => {}
         }
         tracing::error!(?error, "auth failed");
         let status = StatusCode::INTERNAL_SERVER_ERROR;

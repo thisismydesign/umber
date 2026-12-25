@@ -1,6 +1,7 @@
 //! A backend on a disposable database, called without a network.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -55,6 +56,13 @@ impl Database {
         run(&self.admin_url, sql).await;
     }
 
+    /// Until as many statements as `count` wait for what somebody else holds.
+    pub async fn waited_for(&self, count: i64) {
+        let waiting = "select count(*) from pg_stat_activity
+                       where datname = current_database() and wait_event_type = 'Lock'";
+        until(async || self.scalar(waiting).await.as_i64() >= Some(count)).await;
+    }
+
     pub async fn scalar(&self, sql: &str) -> Value {
         let mut connection = PgConnection::connect(&self.admin_url).await.unwrap();
         let sql = AssertSqlSafe(format!("select to_jsonb(({sql}))"));
@@ -76,9 +84,19 @@ impl Drop for Database {
         });
         // PostgreSQL waits for every login under way, and one of the test's own needs the thread this blocks. The
         // server goes on with the statement by itself.
-        let waited = dropped.recv_timeout(std::time::Duration::from_secs(1));
+        let waited = dropped.recv_timeout(Duration::from_secs(1));
         assert_ne!(waited, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
     }
+}
+
+/// Waits for something to be so, on however slow a machine.
+pub async fn until(is_so: impl AsyncFn() -> bool) {
+    let waiting = async {
+        while !is_so().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), waiting).await.expect("it is so in time");
 }
 
 /// Runs statements on any database, outside a transaction.

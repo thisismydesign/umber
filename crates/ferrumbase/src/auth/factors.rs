@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
@@ -15,6 +15,7 @@ use super::error::AuthError;
 use super::guesses::Guesser;
 use super::hooks::{Point, decision};
 use super::sessions::{self, Device, TOTP};
+use super::sms::{Errand, Purpose, number};
 use super::users::{self, User};
 use super::{Admin, Auth, Input, Shared, SignedIn, pkce, too_often, totp};
 
@@ -27,10 +28,12 @@ struct Factor {
     factor_type: String,
     status: String,
     secret: Option<String>,
+    phone: Option<String>,
+    last_challenged_at: Option<DateTime<Utc>>,
 }
 
 fn unsupported() -> AuthError {
-    AuthError::unsupported("A second factor other than an authenticator app")
+    AuthError::unsupported("A security key as a second factor")
 }
 
 fn denied(code: &'static str, message: impl Into<String>) -> AuthError {
@@ -45,7 +48,7 @@ impl Factor {
             AuthError::new(StatusCode::NOT_FOUND, "validation_failed", message)
         })?;
         let factor = sqlx::query_as(
-            "select id, factor_type::text, status::text, secret from auth.mfa_factors
+            "select id, factor_type::text, status::text, secret, phone, last_challenged_at from auth.mfa_factors
              where id = $1 and user_id = $2 for update",
         );
         let factor = factor.bind(id).bind(user).fetch_optional(db).await?;
@@ -56,6 +59,11 @@ impl Factor {
 
     fn is_verified(&self) -> bool {
         self.status == "verified"
+    }
+
+    /// How a session that has used it says so.
+    fn method(&self) -> String {
+        if self.factor_type == "totp" { TOTP.into() } else { format!("mfa/{}", self.factor_type) }
     }
 
     /// Takes it away, and what it raised sessions to.
@@ -69,11 +77,7 @@ impl Factor {
              where session_id in (select id from lowered) and authentication_method = $2",
         )
         .bind(self.id)
-        .bind(if self.factor_type == "totp" {
-            TOTP.into()
-        } else {
-            format!("mfa/{}", self.factor_type)
-        })
+        .bind(self.method())
         .execute(&mut *db)
         .await?;
         sqlx::query("delete from auth.mfa_factors where id = $1").bind(self.id).execute(db).await?;
@@ -90,24 +94,37 @@ pub async fn enroll(
         let message = "Anonymous user not allowed to perform these actions";
         return Err(AuthError::new(StatusCode::FORBIDDEN, "no_authorization", message));
     }
-    match body["factor_type"].as_str().unwrap_or_default() {
-        "totp" => {}
-        "phone" | "webauthn" => return Err(unsupported()),
+    let phone = match body["factor_type"].as_str().unwrap_or_default() {
+        "totp" if !auth.totp_enroll => {
+            return Err(denied("mfa_totp_enroll_not_enabled", "MFA enroll is disabled for TOTP"));
+        }
+        "phone" if !auth.phone_enroll => {
+            return Err(denied("mfa_phone_enroll_not_enabled", "MFA enroll is disabled for Phone"));
+        }
+        "totp" => None,
+        "phone" => match body["phone"].as_str().filter(|phone| !phone.is_empty()) {
+            Some(phone) => Some(number(phone)?),
+            None => {
+                let message = "Phone number required to enroll Phone factor";
+                return Err(AuthError::invalid(message));
+            }
+        },
+        "webauthn" => return Err(unsupported()),
         _ => {
             let message = "factor_type needs to be totp, phone, or webauthn";
             return Err(AuthError::invalid(message));
         }
-    }
-    if !auth.totp_enroll {
-        return Err(denied("mfa_totp_enroll_not_enabled", "MFA enroll is disabled for TOTP"));
-    }
+    };
     let name = body["friendly_name"].as_str().unwrap_or_default();
     let issuer = body["issuer"].as_str().filter(|issuer| !issuer.is_empty());
     let site = auth.site_url.split_once("://").map_or("", |(_, rest)| rest);
     let issuer = issuer.unwrap_or_else(|| site.split('/').next().unwrap_or_default());
     let secret = totp::new_secret();
     let uri = totp::address(issuer, &user.email, &secret);
-    let picture = totp::picture(&uri).ok_or_else(|| AuthError::invalid("issuer is too long"))?;
+    let picture = match phone {
+        Some(_) => String::new(),
+        None => totp::picture(&uri).ok_or_else(|| AuthError::invalid("issuer is too long"))?,
+    };
 
     let mut tx = auth.pool.begin().await?;
     user.hold(&mut tx).await?;
@@ -124,6 +141,22 @@ pub async fn enroll(
     .bind(EXPIRY)
     .execute(&mut *tx)
     .await?;
+    // Whoever begins anew with a number did not finish the last time.
+    sqlx::query(
+        "delete from auth.mfa_factors where user_id = $1 and phone = $2 and status = 'unverified'",
+    )
+    .bind(user.id)
+    .bind(&phone)
+    .execute(&mut *tx)
+    .await?;
+    let known = "select exists (select from auth.mfa_factors where user_id = $1 and phone = $2)";
+    let known: bool =
+        sqlx::query_scalar(known).bind(user.id).bind(&phone).fetch_one(&mut *tx).await?;
+    if known {
+        let message =
+            "A verified phone factor already exists, unenroll the existing factor to continue";
+        return Err(denied("mfa_verified_factor_exists", message));
+    }
     let (count, verified, same): (i64, bool, bool) = sqlx::query_as(
         "select count(*), coalesce(bool_or(status = 'verified'), false),
            coalesce(bool_or(coalesce(friendly_name, '') = $2), false)
@@ -148,16 +181,24 @@ pub async fn enroll(
     }
     let id = Uuid::new_v4();
     sqlx::query(
-        "insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, secret, created_at, updated_at)
-         values ($1, $2, $3, 'totp', 'unverified', $4, now(), now())",
+        "insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, secret, phone, created_at, updated_at)
+         values ($1, $2, $3, case when $5::text is null then 'totp' else 'phone' end::auth.factor_type,
+           'unverified', $4, $5, now(), now())",
     )
     .bind(id)
     .bind(user.id)
     .bind(name)
-    .bind(auth.encryption_keys.seal(id, &secret))
+    .bind(phone.is_none().then(|| auth.encryption_keys.seal(id, &secret)))
+    .bind(&phone)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    if phone.is_some() {
+        let made = json!({
+            "id": id, "type": "phone", "friendly_name": name, "phone": body["phone"],
+        });
+        return Ok(Json(made).into_response());
+    }
     Ok(Json(json!({
         "id": id, "type": "totp", "friendly_name": name,
         "totp": { "qr_code": picture, "secret": secret, "uri": uri },
@@ -168,26 +209,51 @@ pub async fn enroll(
 impl Auth {
     /// Whether a factor can be used here at all.
     fn usable(&self, factor: &Factor) -> Result<(), AuthError> {
-        if factor.factor_type != "totp" {
-            return Err(unsupported());
+        match factor.factor_type.as_str() {
+            "totp" if !self.totp_verify => {
+                let message = "MFA verification is disabled for TOTP";
+                Err(denied("mfa_totp_verify_not_enabled", message))
+            }
+            "phone" if !self.phone_verify => {
+                let message = "MFA verification is disabled for Phone";
+                Err(denied("mfa_phone_verify_not_enabled", message))
+            }
+            "totp" | "phone" => Ok(()),
+            _ => Err(unsupported()),
         }
-        if !self.totp_verify {
-            let message = "MFA verification is disabled for TOTP";
-            return Err(denied("mfa_totp_verify_not_enabled", message));
-        }
-        Ok(())
     }
 }
 
 pub async fn challenge(
     State(auth): Shared,
     SignedIn { user, .. }: SignedIn,
-    Path(factor): Path<String>,
+    Path(wanted): Path<String>,
     device: Device,
+    Input(body): Input,
 ) -> Result<Response, AuthError> {
     let mut tx = auth.pool.begin().await?;
-    let factor = Factor::of(&mut tx, user.id, &factor).await?;
+    let mut factor = Factor::of(&mut tx, user.id, &wanted).await?;
     auth.usable(&factor)?;
+    let id = Uuid::new_v4();
+    let mut code = None;
+    // Somebody else's gateway is not to be waited for with a hold on the database.
+    if let Some(phone) = factor.phone.clone() {
+        tx.rollback().await?;
+        let texter = auth.texter("Unsupported phone provider")?;
+        auth.limit(device.address)?;
+        let _claim = texter.claim(&phone)?;
+        texter.pace(factor.last_challenged_at)?;
+        let channel = auth.channel(&body)?;
+        let errand = Errand {
+            phone: &phone,
+            purpose: Purpose::Factor { verified: factor.is_verified() },
+            channel,
+        };
+        let sent = auth.text(texter, &user, errand, &device).await?;
+        code = Some(auth.encryption_keys.seal(id, &sent));
+        tx = auth.pool.begin().await?;
+        factor = Factor::of(&mut tx, user.id, &wanted).await?;
+    }
     sqlx::query(
         "delete from auth.mfa_challenges where factor_id = $1 and verified_at is null
            and created_at < now() - make_interval(secs => $2)",
@@ -196,14 +262,14 @@ pub async fn challenge(
     .bind(EXPIRY)
     .execute(&mut *tx)
     .await?;
-    let id = Uuid::new_v4();
     sqlx::query(
-        "insert into auth.mfa_challenges (id, factor_id, created_at, ip_address)
-         values ($1, $2, now(), $3::inet)",
+        "insert into auth.mfa_challenges (id, factor_id, created_at, ip_address, otp_code)
+         values ($1, $2, now(), $3::inet, $4)",
     )
     .bind(id)
     .bind(factor.id)
     .bind(address(&device))
+    .bind(code)
     .execute(&mut *tx)
     .await?;
     sqlx::query("update auth.mfa_factors set last_challenged_at = clock_timestamp() where id = $1")
@@ -238,11 +304,13 @@ pub async fn verify(
     tokio::time::sleep(wait).await;
     let mut wrong = false;
     let checked = async {
-        if let Some(valid) = auth.tried(&user, session, &factor, &device, &body).await? {
+        let approval = auth.asked(&user, &factor, &body).await?;
+        let check = || auth.check(&user, session, &factor, &device, &body, approval);
+        if let Some(valid) = auth.tried(check).await? {
             wrong = !valid;
             auth.heard(&user, &factor, &device, valid).await?;
         }
-        auth.settle(&device, || auth.check(&user, session, &factor, &device, &body)).await
+        auth.settle(&device, check).await
     };
     let checked = checked.await;
     // A wrong code counts, whatever a hook has to say about it.
@@ -255,19 +323,32 @@ pub async fn verify(
 const WRONG: &str = "mfa_verification_failed";
 
 impl Auth {
-    /// Whether a code is right, where a hook wants to know before anything comes of it.
-    async fn tried(
+    /// What the gateway says of a code it made up itself.
+    async fn asked(
         &self,
         user: &User,
-        session: Uuid,
         factor: &str,
-        device: &Device,
         body: &Value,
     ) -> Result<Option<bool>, AuthError> {
+        let factor = {
+            let mut tx = self.pool.begin().await?;
+            Factor::of(&mut tx, user.id, factor).await?
+        };
+        let (Some(phone), Some(code)) = (factor.phone, body["code"].as_str()) else {
+            return Ok(None);
+        };
+        Ok(self.approval(&phone, Purpose::Factor { verified: true }, code).await)
+    }
+
+    /// Whether a code is right, where a hook wants to know before anything comes of it.
+    async fn tried<F>(&self, check: impl Fn() -> F) -> Result<Option<bool>, AuthError>
+    where
+        F: Future<Output = Result<(Transaction<'static, Postgres>, sessions::Issued), AuthError>>,
+    {
         if !self.hooks.has(Point::Factor) {
             return Ok(None);
         }
-        match self.check(user, session, factor, device, body).await {
+        match check().await {
             Ok((tx, _)) => Ok(Some(tx.rollback().await.map(|()| true)?)),
             Err(error) if error.code == WRONG => Ok(Some(false)),
             Err(error) => Err(error),
@@ -282,8 +363,11 @@ impl Auth {
         device: &Device,
         valid: bool,
     ) -> Result<(), AuthError> {
+        let mine = user.factors.as_ref().and_then(Value::as_array).into_iter().flatten();
+        let kind = mine.into_iter().find(|known| known["id"] == *factor);
         let asked = json!({
-            "user_id": user.id, "factor_id": factor, "factor_type": "totp", "valid": valid,
+            "user_id": user.id, "factor_id": factor, "valid": valid,
+            "factor_type": kind.map(|known| &known["factor_type"]),
         });
         let answer = self.hooks.ask(&self.pool, Point::Factor, device, asked).await?;
         let Some(rejection) = decision(answer)? else { return Ok(()) };
@@ -300,6 +384,7 @@ impl Auth {
         factor: &str,
         device: &Device,
         body: &Value,
+        approval: Option<bool>,
     ) -> Result<(Transaction<'static, Postgres>, sessions::Issued), AuthError> {
         let code = body["code"].as_str().unwrap_or_default();
         let mut tx = self.pool.begin().await?;
@@ -314,52 +399,69 @@ impl Auth {
             .and_then(|id| id.parse().ok())
             .ok_or_else(|| AuthError::invalid("challenge_id must be an UUID"))?;
 
-        let found: Option<(bool, bool)> = sqlx::query_as(
-        "select verified_at is null and ip_address = $3::inet, created_at > now() - make_interval(secs => $4)
-         from auth.mfa_challenges where id = $1 and factor_id = $2",
-    )
-    .bind(challenge)
-    .bind(factor.id)
-    .bind(address(device))
-    .bind(EXPIRY)
-    .fetch_optional(&mut *tx)
-    .await?;
-        match found {
+        let found: Option<(bool, bool, Option<String>)> = sqlx::query_as(
+            "select verified_at is null and ip_address = $3::inet,
+               created_at > now() - make_interval(secs => $4), otp_code
+             from auth.mfa_challenges where id = $1 and factor_id = $2",
+        )
+        .bind(challenge)
+        .bind(factor.id)
+        .bind(address(device))
+        .bind(EXPIRY)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let sent = match found {
             None => {
                 let message = "MFA factor with the provided challenge ID not found";
                 return Err(denied("mfa_factor_not_found", message));
             }
-            Some((false, _)) => {
+            Some((false, ..)) => {
                 let message = "Challenge and verify IP addresses mismatch.";
                 return Err(denied("mfa_ip_address_mismatch", message));
             }
-            Some((_, false)) => {
+            Some((_, false, _)) => {
                 let message = format!(
                     "MFA challenge {challenge} has expired, verify against another challenge or create a new challenge."
                 );
                 return Err(denied("mfa_challenge_expired", message));
             }
-            Some((true, true)) => {}
-        }
+            Some((true, true, sent)) => sent,
+        };
 
-        let stored = factor.secret.as_deref().unwrap_or_default();
-        let (secret, stale) = self.encryption_keys.open(factor.id, stored).ok_or_else(|| {
-        tracing::error!(factor = %factor.id, "no key in FERRUMBASE_ENCRYPTION_KEYS opens this secret");
-        let status = StatusCode::INTERNAL_SERVER_ERROR;
-        AuthError::new(status, "unexpected_failure", "Internal server error")
-    })?;
-        let period = totp::period(&secret, code, Utc::now().timestamp());
-        // The period of the last code taken, kept with its challenge: whoever saw it typed cannot use it again.
-        let last: Option<i64> = sqlx::query_scalar(
-            "select max(substr(otp_code, 8)::bigint) from auth.mfa_challenges
-         where factor_id = $1 and verified_at is not null and otp_code like 'period/%'",
-        )
-        .bind(factor.id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let period = period
-            .filter(|period| last.is_none_or(|last| *period > last))
-            .ok_or_else(|| denied(WRONG, "Invalid TOTP code entered"))?;
+        let sealed = |owner: Uuid, stored: &str| {
+            self.encryption_keys.open(owner, stored).ok_or_else(|| {
+                tracing::error!(%owner, "no key in FERRUMBASE_ENCRYPTION_KEYS opens this secret");
+                let status = StatusCode::INTERNAL_SERVER_ERROR;
+                AuthError::new(status, "unexpected_failure", "Internal server error")
+            })
+        };
+        let mut secret = factor.secret.clone();
+        let mut spent = None;
+        if factor.phone.is_some() {
+            let (sent, _) = sealed(challenge, &sent.unwrap_or_default())?;
+            if !approval.unwrap_or(!sent.is_empty() && sent == code) {
+                return Err(denied(WRONG, "Invalid MFA Phone code entered"));
+            }
+        } else {
+            let stored = factor.secret.as_deref().unwrap_or_default();
+            let (opened, stale) = sealed(factor.id, stored)?;
+            let period = totp::period(&opened, code, Utc::now().timestamp());
+            // The period of the last code taken, kept with its challenge: whoever saw it typed cannot use it again.
+            let last: Option<i64> = sqlx::query_scalar(
+                "select max(substr(otp_code, 8)::bigint) from auth.mfa_challenges
+                 where factor_id = $1 and verified_at is not null and otp_code like 'period/%'",
+            )
+            .bind(factor.id)
+            .fetch_one(&mut *tx)
+            .await?;
+            let period = period
+                .filter(|period| last.is_none_or(|last| *period > last))
+                .ok_or_else(|| denied(WRONG, "Invalid TOTP code entered"))?;
+            spent = Some(format!("period/{period}"));
+            if stale {
+                secret = Some(self.encryption_keys.seal(factor.id, &opened));
+            }
+        }
 
         sqlx::query(
             "delete from auth.mfa_challenges where factor_id = $1 and verified_at is not null",
@@ -367,30 +469,32 @@ impl Auth {
         .bind(factor.id)
         .execute(&mut *tx)
         .await?;
-        sqlx::query("update auth.mfa_challenges set verified_at = now(), otp_code = 'period/' || $2 where id = $1")
-        .bind(challenge)
-        .bind(period.to_string())
-        .execute(&mut *tx)
-        .await?;
-        if stale || !factor.is_verified() {
-            let secret =
-                if stale { self.encryption_keys.seal(factor.id, &secret) } else { stored.into() };
-            sqlx::query(
-            "update auth.mfa_factors set status = 'verified', secret = $2, updated_at = now() where id = $1",
+        sqlx::query(
+            "update auth.mfa_challenges set verified_at = now(), otp_code = $2 where id = $1",
         )
-        .bind(factor.id)
-        .bind(secret)
+        .bind(challenge)
+        .bind(spent)
         .execute(&mut *tx)
         .await?;
+        if secret != factor.secret || !factor.is_verified() {
+            sqlx::query(
+                "update auth.mfa_factors set status = 'verified', secret = $2, updated_at = now() where id = $1",
+            )
+            .bind(factor.id)
+            .bind(secret)
+            .execute(&mut *tx)
+            .await?;
         }
         sqlx::query(
-        "delete from auth.mfa_factors where user_id = $1 and status = 'unverified' and factor_type = 'totp'",
-    )
-    .bind(user.id)
-    .execute(&mut *tx)
-    .await?;
+            "delete from auth.mfa_factors
+         where user_id = $1 and status = 'unverified' and factor_type::text = $2",
+        )
+        .bind(user.id)
+        .bind(&factor.factor_type)
+        .execute(&mut *tx)
+        .await?;
         let user = user.reload(&mut tx).await?;
-        let issued = self.raise(&mut tx, user, session, factor.id, device).await?;
+        let issued = self.raise(&mut tx, user, session, &factor, device).await?;
         Ok((tx, issued))
     }
 }
@@ -448,7 +552,7 @@ impl Auth {
         db: &mut PgConnection,
         user: User,
         session: Uuid,
-        factor: Uuid,
+        factor: &Factor,
         device: &Device,
     ) -> Result<sessions::Issued, AuthError> {
         // It may have ended since the request was let in.
@@ -459,14 +563,14 @@ impl Auth {
              on conflict (session_id, authentication_method) do update set updated_at = now()",
         )
         .bind(session)
-        .bind(TOTP)
+        .bind(factor.method())
         .execute(&mut *db)
         .await?;
         sqlx::query(
             "update auth.sessions set aal = 'aal2', factor_id = $2, updated_at = now() where id = $1",
         )
         .bind(session)
-        .bind(factor)
+        .bind(factor.id)
         .execute(&mut *db)
         .await?;
         sqlx::query(
@@ -483,6 +587,6 @@ impl Auth {
             .execute(&mut *db)
             .await?;
         let token = sessions::new_token(db, user.id, session, "").await?;
-        self.issue(db, user, session, token, TOTP, device).await
+        self.issue(db, user, session, token, &factor.method(), device).await
     }
 }

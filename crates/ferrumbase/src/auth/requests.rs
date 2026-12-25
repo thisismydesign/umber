@@ -1,4 +1,4 @@
-//! What people ask for that is answered by mail.
+//! What people ask for that is answered by mail, or on their phone.
 
 use axum::Json;
 use axum::extract::{Request, State};
@@ -11,18 +11,36 @@ use super::links::ReturnTo;
 use super::mail::{CONFIRMATION, EMAIL_CHANGE, INVITE, MAGIC_LINK, REAUTHENTICATION, RECOVERY};
 use super::pkce::Challenge;
 use super::sessions::Device;
+use super::sms::{Errand, Purpose};
 use super::users::{NewUser, User, address};
 use super::{Admin, Auth, Input, Shared, SignedIn};
 
 /// The address in a body, where `missing` says what is wrong when there is none.
 fn email(body: &Value, missing: &str) -> Result<String, AuthError> {
-    if body["email"].as_str().is_none_or(str::is_empty) {
-        return Err(match body["phone"].as_str() {
-            Some(phone) if !phone.is_empty() => AuthError::unsupported("Signing in by phone"),
-            _ => AuthError::invalid(missing),
-        });
+    if !given(body, "email") {
+        return Err(AuthError::invalid(missing));
     }
     address(&body["email"])
+}
+
+fn given(body: &Value, field: &str) -> bool {
+    body[field].as_str().is_some_and(|text| !text.is_empty())
+}
+
+/// Whether a body is about a phone, and not about an address too.
+pub fn by_phone(body: &Value, both: &str) -> Result<bool, AuthError> {
+    match (given(body, "email"), given(body, "phone")) {
+        (true, true) => Err(AuthError::invalid(both)),
+        (_, phone) => Ok(phone),
+    }
+}
+
+/// The same whether there was anyone to text or not.
+fn texted(posted: Result<(), AuthError>) -> Result<Response, AuthError> {
+    match posted {
+        Err(error) if error.code != "user_not_found" => Err(error),
+        _ => Ok(nothing()),
+    }
 }
 
 /// Goes on when the client hangs up, so that a mail that left is recorded.
@@ -49,6 +67,9 @@ pub async fn otp(
     ReturnTo(return_to): ReturnTo,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
+    if by_phone(&body, "Only an email address or phone number should be provided")? {
+        return texted(auth.otp_by_phone(&body, &device).await);
+    }
     let mailer = auth.mailer()?;
     let email = email(&body, "One of email or phone must be set")?;
     let challenge = Challenge::read(&body)?;
@@ -109,15 +130,21 @@ pub async fn resend(
     ReturnTo(return_to): ReturnTo,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
-    let mailer = auth.mailer()?;
+    let phone = by_phone(&body, "Only an email address or phone number should be provided.")?;
     match body["type"].as_str().unwrap_or_default() {
         "signup" | "email_change" => {}
-        "sms" | "phone_change" => return Err(AuthError::unsupported("Signing in by phone")),
+        "sms" | "phone_change" if phone => {
+            return texted(auth.resend_by_phone(&body, &device).await);
+        }
+        "sms" | "phone_change" => {
+            return Err(AuthError::invalid("Type provided requires a phone number"));
+        }
         _ => {
             let message = "Missing one of these types: signup, email_change, sms, phone_change";
             return Err(AuthError::invalid(message));
         }
     }
+    let mailer = auth.mailer()?;
     let email = email(&body, "Type provided requires an email address")?;
     let challenge = Challenge::read(&body)?;
     auth.limit(device.address)?;
@@ -165,7 +192,21 @@ pub async fn reauthenticate(
     signed_in: SignedIn,
     device: Device,
 ) -> Result<Response, AuthError> {
-    let (mailer, user) = (auth.mailer()?, signed_in.user);
+    let user = signed_in.user;
+    if user.email.is_empty() && !user.phone.is_empty() {
+        if user.phone_confirmed_at.is_none() {
+            let message = "Please verify your phone first.";
+            return Err(AuthError::unprocessable("phone_not_confirmed", message));
+        }
+        let texter = auth.texter("Unsupported phone provider")?;
+        let _claim = texter.claim(&user.phone)?;
+        let user = auth.again(&user).await?;
+        let purpose = Purpose::Reauthentication;
+        let errand = Errand { phone: &user.phone, purpose, channel: "sms" };
+        let posted = auth.post_text(texter, &user, None, errand, &device).await;
+        return texted(posted.map(drop));
+    }
+    let mailer = auth.mailer()?;
     if user.email.is_empty() {
         let message = "Reauthentication requires the user to have an email or a phone number";
         return Err(AuthError::invalid(message));

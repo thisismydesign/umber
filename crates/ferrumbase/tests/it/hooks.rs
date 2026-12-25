@@ -10,7 +10,7 @@ use axum::response::IntoResponse;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ferrumbase::sqlx::{self, AssertSqlSafe, Connection, PgConnection};
-use ferrumbase::{AuthHooks, Config};
+use ferrumbase::{AuthHooks, Config, Sms};
 use ferrumbase_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY};
 use ring::hmac;
 use serde_json::{Value, json};
@@ -584,10 +584,46 @@ fn reads_hooks() {
             "{bad}"
         );
     }
-    for name in ["SEND_SMS", "AFTER_USER_CREATED"] {
-        let refused = read(&[(name, "https://x.test")]).map(|_| ()).unwrap_err();
-        assert!(refused.contains("not supported"), "{refused}");
-    }
+    let refused = read(&[("AFTER_USER_CREATED", "https://x.test")]).map(|_| ()).unwrap_err();
+    assert!(refused.contains("not supported"), "{refused}");
+}
+
+/// So do texts, for which no provider is needed.
+#[tokio::test]
+async fn sends_texts() {
+    let ears = Ears::open().await;
+    let hook = |name: &str| match name {
+        "FERRUMBASE_HOOK_SEND_SMS" => Some("on".to_owned()),
+        "FERRUMBASE_SMS_FREQUENCY" => Some("0".to_owned()),
+        _ => None,
+    };
+    let app = app(&ears, &["SEND_SMS"], |config| {
+        (config.max_connections, config.sms) = (1, Sms::from_vars(hook).unwrap());
+        (config.mfa_phone_enroll, config.mfa_phone_verify) = (true, true);
+    })
+    .await;
+    let busy = "select count(*) from pg_stat_activity where datname = current_database()
+                  and usename = 'supabase_auth_admin' and state <> 'idle'";
+    *ears.meanwhile.lock().unwrap() = Some((app.database.admin_url.clone(), busy.into()));
+    let ask = json!({ "phone": "+15550100001", "channel": "pigeon" });
+    ears.say("send_sms", no());
+    assert_eq!(refusal(&post(&app, "/otp", ask.clone()).await), (403, "No".into()));
+    assert_eq!(count(&app, "auth.users").await, 0);
+    ears.say("send_sms", json!({}));
+    assert_eq!(post(&app, "/otp", ask).await.status, StatusCode::OK);
+    let sms = ears.heard("send_sms")[1].2["sms"].clone();
+    let code = json!({ "type": "sms", "phone": sms["phone"], "token": sms["otp"] });
+    let session = post(&app, "/verify", code).await.json();
+    let token = session["access_token"].as_str().unwrap();
+    let mine = async |path: &str, body: Value| {
+        let path = format!("/auth/v1/factors{path}");
+        app.call("POST", &path).key(PUBLISHABLE_KEY).token(token).json(body).send().await
+    };
+    let factor = json!({ "factor_type": "phone", "phone": "15550100001" });
+    let factor = mine("", factor).await.json();
+    mine(&format!("/{}/challenge", factor["id"].as_str().unwrap()), json!({})).await;
+    assert_eq!(ears.heard("send_sms")[2].2["sms"]["sms_type"], "mfa");
+    assert!(ears.seen.lock().unwrap().iter().all(|busy| *busy == 0));
 }
 
 /// Mail a hook sends needs no server, and is limited as any other.

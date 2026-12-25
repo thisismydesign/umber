@@ -23,6 +23,10 @@ impl<K: Eq + Hash> Limiter<K> {
 
     /// Counts an attempt at `now`; false when it is one too many.
     pub fn allows(&self, who: K, now: Instant) -> bool {
+        self.count(who, now, self.max)
+    }
+
+    fn count(&self, who: K, now: Instant, max: u32) -> bool {
         if self.max == 0 {
             return true;
         }
@@ -35,7 +39,7 @@ impl<K: Eq + Hash> Limiter<K> {
             (*since, *count) = (now, 0);
         }
         *count = count.saturating_add(1);
-        *count <= self.max
+        *count <= max
     }
 
     /// Takes back an attempt that does not count after all.
@@ -44,6 +48,20 @@ impl<K: Eq + Hash> Limiter<K> {
         if let Some((_, count)) = attempts.get_mut(who) {
             *count = count.saturating_sub(1);
         }
+    }
+}
+
+impl Limiter {
+    /// Counts an attempt from an address, and against its site: an IPv6 /48, which is easy to come by, holds 65,536
+    /// networks. Together they get ten times as much as one.
+    pub fn allows_from(&self, address: IpAddr, now: Instant) -> bool {
+        let site = match address.to_canonical() {
+            // The last bit tells it from the first of its networks.
+            IpAddr::V6(v6) => Some(IpAddr::V6((u128::from(v6) >> 80 << 80 | 1).into())),
+            IpAddr::V4(_) => None,
+        };
+        self.allows(network(address), now)
+            && site.is_none_or(|site| self.count(site, now, self.max.saturating_mul(10)))
     }
 }
 
@@ -82,6 +100,16 @@ mod tests {
         one.refund(&());
         one.refund(&());
         assert!(one.allows((), start) && !one.allows((), start));
+    }
+
+    #[test]
+    fn counts_the_networks_of_one_site_together() {
+        let limiter = Limiter::new(2, WINDOW);
+        let now = Instant::now();
+        let ask = |address: String| limiter.allows_from(address.parse().unwrap(), now);
+        assert!((0..20).all(|network| ask(format!("2001:db8:1:{network}::1"))));
+        assert!(!ask("2001:db8:1:20::1".into()) && ask("2001:db8:2::1".into()));
+        assert!((0..100).all(|host| ask(format!("10.0.0.{host}"))));
     }
 
     #[test]

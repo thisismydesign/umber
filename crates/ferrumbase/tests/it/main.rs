@@ -17,4 +17,5 @@ mod realtime;
 mod rest;
 mod resumable;
 mod s3;
+mod sms;
 mod storage;

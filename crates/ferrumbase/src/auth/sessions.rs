@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -14,12 +16,14 @@ use super::hooks::{Point, decision};
 use super::links::ReturnTo;
 use super::mail::{CONFIRMATION, EMAIL_CHANGE};
 use super::pkce::{self, Challenge};
+use super::requests::by_phone;
+use super::sms::{Errand, Purpose, number};
 use super::users::{INSTANCE, NewUser, User, address};
 use super::{Auth, Input, Shared, SignedIn, within};
 use crate::gateway::ClientAddr;
 
 /// How a session was opened, as its tokens say; a session by PKCE names the kind of link instead.
-const PASSWORD: &str = "password";
+pub const PASSWORD: &str = "password";
 const ANONYMOUS: &str = "anonymous";
 pub const OTP: &str = "otp";
 pub const OAUTH: &str = "oauth";
@@ -210,20 +214,27 @@ impl Auth {
     }
 
     async fn password_grant(&self, body: &Value, device: Device) -> Result<Response, AuthError> {
-        let given = |field: &str| body[field].as_str().is_some_and(|value| !value.is_empty());
-        if given("phone") {
-            return Err(AuthError::unsupported("Signing in by phone"));
-        }
-        if !given("email") {
+        let given = |field: &str| body[field].as_str().filter(|value| !value.is_empty());
+        by_phone(body, "Only an email address or phone number should be provided on login.")?;
+        let phone = given("phone").map(|phone| phone.trim_start_matches('+').replace(' ', ""));
+        if phone.is_none() && given("email").is_none() {
             return Err(AuthError::invalid("missing email or phone"));
         }
+        if phone.is_some() {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            let enabled = self.texter("Phone logins are disabled");
+            enabled.map_err(|error| AuthError { status, ..error })?;
+        }
         self.limit(device.address)?;
-        let email = body["email"].as_str().unwrap_or_default().trim().to_lowercase();
+        let email = given("email").unwrap_or_default().trim().to_lowercase();
         let password = body["password"].as_str().unwrap_or_default();
         let user = {
             // Not kept while hashing, which takes longer than everything else together.
             let mut db = self.pool.acquire().await?;
-            User::by_email(&mut db, &email).await?
+            match &phone {
+                Some(phone) => User::by_phone(&mut db, phone).await?,
+                None => User::by_email(&mut db, &email).await?,
+            }
         };
         let hash = user.as_ref().and_then(|user| self.hash_of(user));
         let matches = self.passwords.matches(password, hash.as_deref()).await;
@@ -232,9 +243,12 @@ impl Auth {
         }
         let user = user.filter(|_| matches).ok_or_else(AuthError::credentials)?;
         let checked = user.encrypted_password.clone();
-        if user.email_confirmed_at.is_none() && !user.is_banned() {
-            let status = StatusCode::BAD_REQUEST;
-            return Err(AuthError::new(status, "email_not_confirmed", "Email not confirmed"));
+        let (confirmed, code, message) = match phone {
+            Some(_) => (user.phone_confirmed_at, "phone_not_confirmed", "Phone not confirmed"),
+            None => (user.email_confirmed_at, "email_not_confirmed", "Email not confirmed"),
+        };
+        if confirmed.is_none() && !user.is_banned() {
+            return Err(AuthError::new(StatusCode::BAD_REQUEST, code, message));
         }
         let open = || async {
             let mut tx = self.pool.begin().await?;
@@ -488,10 +502,12 @@ pub async fn sign_up(
     Input(body): Input,
 ) -> Result<Response, AuthError> {
     let given = |field: &str| body[field].as_str().is_some_and(|value| !value.is_empty());
-    match (given("email"), given("phone")) {
-        (true, _) => {}
-        (false, true) => return Err(AuthError::unsupported("Signing in by phone")),
-        (false, false) => return auth.admit_guest(&body, &device).await,
+    let both = "Only an email address or phone number should be provided on signup.";
+    if by_phone(&body, both)? {
+        return auth.sign_up_by_phone(&body, &device).await;
+    }
+    if !given("email") {
+        return auth.admit_guest(&body, &device).await;
     }
     auth.open_to_signup()?;
     let challenge = Challenge::read(&body)?;
@@ -519,7 +535,7 @@ pub async fn sign_up(
             return Err(AuthError::unprocessable("user_already_exists", message));
         }
         Some(user) if user.email_confirmed_at.is_some() => {
-            return Ok(someone_new(&email, &body["data"]));
+            return Ok(someone_new("email", &email, &body["data"]));
         }
         // Left as it is: nothing shows that the same person asks again.
         Some(user) => (user, None),
@@ -552,7 +568,7 @@ impl Auth {
     }
 
     /// An account, and a session in it.
-    async fn welcome(
+    pub async fn welcome(
         &self,
         new: NewUser<'_>,
         method: &str,
@@ -569,17 +585,18 @@ impl Auth {
     }
 }
 
-/// The answer to signing up with an address that is taken, which does not say so. As with GoTrue, only the empty
+/// The answer to signing up with an address or a number that is taken, which does not say so. As with GoTrue, only the empty
 /// `role` and `identities` tell.
-fn someone_new(email: &str, data: &Value) -> Response {
+pub fn someone_new(provider: &str, whose: &str, data: &Value) -> Response {
     let now = Utc::now();
-    Json(json!({
-        "id": Uuid::new_v4(), "aud": "authenticated", "role": "", "email": email, "phone": "",
-        "confirmation_sent_at": now, "app_metadata": { "provider": "email", "providers": ["email"] },
+    let mut user = json!({
+        "id": Uuid::new_v4(), "aud": "authenticated", "role": "", "email": "", "phone": "",
+        "confirmation_sent_at": now, "app_metadata": { "provider": provider, "providers": [provider] },
         "user_metadata": data.as_object().cloned().unwrap_or_default(), "identities": [],
         "created_at": now, "updated_at": now, "is_anonymous": false,
-    }))
-    .into_response()
+    });
+    user[provider] = json!(whose);
+    Json(user).into_response()
 }
 
 #[derive(Deserialize)]
@@ -628,19 +645,22 @@ pub async fn update_self(
 ) -> Result<Response, AuthError> {
     let SignedIn { mut user, session, aal2 } = signed_in;
     let given = |field: &str| body[field].as_str().filter(|given| !given.is_empty());
-    if given("phone").is_some_and(|phone| phone != user.phone) {
-        return Err(AuthError::unsupported("Signing in by phone"));
-    }
+    let phone = given("phone").map(number).transpose()?.filter(|phone| *phone != user.phone);
+    let channel = auth.channel(&body)?;
     let email = given("email").map(|_| address(&body["email"])).transpose()?;
     let email = email.filter(|email| *email != user.email);
     let challenge = Challenge::read(&body)?;
     let password = given("password");
-    if user.is_anonymous && password.is_some() && email.is_none() {
+    if email.is_some() && phone.is_some() {
+        let message = "Only an email address or phone number should be changed at a time";
+        return Err(AuthError::invalid(message));
+    }
+    if user.is_anonymous && password.is_some() && email.is_none() && phone.is_none() {
         let message =
             "Updating password of an anonymous user without an email or phone is not allowed";
         return Err(AuthError::unprocessable("validation_failed", message));
     }
-    if password.is_some() || email.is_some() {
+    if password.is_some() || email.is_some() || phone.is_some() {
         if user.has_factor() && !aal2 {
             let message =
                 "AAL2 session is required to update email or password when MFA is enabled.";
@@ -653,6 +673,18 @@ pub async fn update_self(
     let mails = email.is_some() && !(user.is_anonymous && !auth.confirms());
     let whose = if user.email.is_empty() { user.id.to_string() } else { user.email.clone() };
     let _claim = if mails { Some(auth.mailer()?.claim(&whose)?) } else { None };
+    let texter = match &phone {
+        Some(_) => Some(auth.texter("Unsupported phone provider")?),
+        None => None,
+    };
+    let texter = texter.filter(|texter| !texter.sms.autoconfirm);
+    let _texting = match (texter, &phone) {
+        // Theirs as well, or they might ask for many numbers at once.
+        (Some(texter), Some(phone)) => {
+            Some((texter.claim(&user.id.to_string())?, texter.claim(phone)?))
+        }
+        _ => None,
+    };
     let hash = match password {
         Some(password) => {
             auth.passwords.check(password)?;
@@ -664,12 +696,27 @@ pub async fn update_self(
         }
         None => None,
     };
+    let nonce = auth.nonce(&user, given("nonce"), &device).await;
     let mut sent = None;
+    let mut texted = None;
+    if let (Some(texter), Some(phone)) = (texter, &phone) {
+        let mut tx = auth.pool.begin().await?;
+        if hash.is_some() {
+            auth.recently(&mut tx, &user, session, nonce).await?;
+        }
+        user.phone_not_taken(&mut tx, phone).await?;
+        user = user.reload(&mut tx).await?;
+        tx.rollback().await?;
+        texter.pace(user.phone_change_sent_at)?;
+        user.new_phone.clone_from(phone);
+        let errand = Errand { phone, purpose: Purpose::Change, channel };
+        texted = Some(auth.text(texter, &user, errand, &device).await?);
+    }
     if let Some(email) = email.as_ref().filter(|_| mails) {
         // Whatever would refuse the change does so before the mail.
         let mut tx = auth.pool.begin().await?;
         if hash.is_some() {
-            auth.recently(&mut tx, &user, session, given("nonce")).await?;
+            auth.recently(&mut tx, &user, session, nonce).await?;
         }
         user.not_taken(&mut tx, email).await?;
         user = user.reload(&mut tx).await?.wanting(email.clone());
@@ -682,7 +729,7 @@ pub async fn update_self(
     user.hold(&mut tx).await?;
     alive(&mut tx, session, user.id).await?;
     if let Some(hash) = hash {
-        auth.recently(&mut tx, &user, session, given("nonce")).await?;
+        auth.recently(&mut tx, &user, session, nonce).await?;
         user.set_password(&mut tx, &hash, Some(session)).await?;
     }
     user.merge_metadata(&mut tx, None, body["data"].as_object()).await?;
@@ -693,19 +740,49 @@ pub async fn update_self(
         user.not_taken(&mut tx, &email).await?;
         user.change_address(&mut tx, &email, false).await?;
     }
+    match (texted, &phone) {
+        (Some(code), Some(phone)) => {
+            auth.record_text(&mut tx, &user, phone, Purpose::Change, &code).await?;
+        }
+        (None, Some(phone)) => {
+            user.phone_not_taken(&mut tx, phone).await?;
+            user.change_phone(&mut tx, phone, false).await?;
+        }
+        _ => {}
+    }
     let user = user.reload(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(user).into_response())
 }
 
+/// A code somebody was sent to show it is still them, and whether the gateway that made it up says so.
+type Nonce<'a> = Option<(&'a str, bool)>;
+
 impl Auth {
+    /// Asks the gateway where that is needed, so callers MUST hold no connection.
+    async fn nonce<'a>(&self, user: &User, code: Option<&'a str>, device: &Device) -> Nonce<'a> {
+        let code = code?;
+        let asks = self.secure_password_change && user.email.is_empty();
+        let mut texter = self.texter.iter().filter(|_| asks);
+        if texter.any(|texter| !texter.codes.tried(&user.phone, device.address, Instant::now())) {
+            // No code there is.
+            return Some(("", false));
+        }
+        let approval = if asks {
+            self.approval(&user.phone, Purpose::Reauthentication, code).await
+        } else {
+            None
+        };
+        Some((code, approval.unwrap_or(false)))
+    }
+
     /// Where passwords are guarded so, a session older than a day needs a code from the mail as well.
     async fn recently(
         &self,
         db: &mut PgConnection,
         user: &User,
         session: Uuid,
-        code: Option<&str>,
+        nonce: Nonce<'_>,
     ) -> Result<(), AuthError> {
         if !self.secure_password_change {
             return Ok(());
@@ -716,12 +793,12 @@ impl Auth {
         if old == Some(false) {
             return Ok(());
         }
-        let Some(code) = code else {
+        let Some((code, approved)) = nonce else {
             let message = "Password update requires reauthentication";
             let status = StatusCode::BAD_REQUEST;
             return Err(AuthError::new(status, "reauthentication_needed", message));
         };
-        if self.reauthenticated(db, user, code).await? {
+        if self.reauthenticated(db, user, code, approved).await? {
             return Ok(());
         }
         let message = "Nonce has expired or is invalid";

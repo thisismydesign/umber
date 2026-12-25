@@ -17,15 +17,17 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | PKCE for every link that is mailed; `exchangeCodeForSession` | yes |
 | Guests: `signInAnonymously`, and keeping the account with `updateUser` | off unless `FERRUMBASE_ENABLE_ANONYMOUS`; never deleted by themselves |
 | Second factor: authenticator apps (TOTP) to enroll, challenge, verify and unenroll; `aal` and `amr` in the token; administration | yes |
-| Phones, security keys and recovery codes as a second factor | `501` |
+| A code by text as a second factor | off unless `FERRUMBASE_MFA_PHONE_ENROLL` and `FERRUMBASE_MFA_PHONE_VERIFY` |
+| Security keys and recovery codes as a second factor | `501` |
 | `signInWithOAuth` with Apple, Azure, Discord, Facebook, GitHub, GitLab, Google, Keycloak and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session | with `FERRUMBASE_OAUTH_PROVIDERS` |
 | `signInWithIdToken` for those that make ID tokens: Apple, Azure, Facebook, Google, Keycloak and `custom:<name>` | yes |
 | `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `FERRUMBASE_ENABLE_MANUAL_LINKING` |
 | Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `FERRUMBASE_JWT_KEYS` |
-| Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `before_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
-| Hooks `send_sms` and `after_user_created` | refused at start |
+| Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `send_sms`, `before_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
+| Hook `after_user_created` | refused at start |
 | Other providers, changing them while the server runs, an invitation accepted with one | refused |
-| SMS and phone, SSO, passkeys, soft deletion | `501` |
+| Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `FERRUMBASE_SMS_PROVIDER`, else refused |
+| SSO, passkeys, soft deletion | `501` |
 
 ## REST
 
@@ -199,7 +201,7 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Mail templates come from files, not URLs, and know `if`, `else`, `eq`, `ne`, `and`, `or` and `not`. Anything else, an unknown name, a condition in a comment, or a value inside a script, a style or an unquoted attribute stops the server at start. GoTrue sends its default, leaves the name empty, or escapes for the script.
 - Values in a mail's subject are written as they are; GoTrue escapes them as HTML. A list or an object in a mail is written as JSON.
 - The hourly limit on mail also holds when addresses confirm themselves. Signing up as someone unconfirmed is then refused; GoTrue opens a session without checking the password.
-- `/magiclink`, which clients no longer call, answers as `/otp` does. Fields that contradict each other, such as an address and a phone number, are not refused.
+- `/magiclink`, which clients no longer call, answers as `/otp` does.
 - Changing a password or an address, by its owner or an administrator, ends a change of address that was asked for before, and a PKCE code that nobody traded yet; signing out everywhere ends the code too. GoTrue leaves the code, and with a new password the change, so that whoever asked, from a session since ended, may still get the account.
 - A change of address takes both agreements also when addresses confirm themselves, unless `FERRUMBASE_MAIL_DOUBLE_CONFIRM` is off; GoTrue then takes either one.
 - A PKCE code lasts five minutes from when its link is opened. GoTrue counts from when the link was asked for, except to sign in, so a sign-up confirmed later brings a code that no longer works.
@@ -209,6 +211,10 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Somebody with a second factor who came in by password and has not used it ends only their own session when signing out, whatever the scope. GoTrue lets the password alone end every other one.
 - The authenticator's QR code is drawn coarser, as one shape; its address is the same.
 - With `FERRUMBASE_ENCRYPTION_KEYS`, the secrets of authenticators are sealed the way GoTrue seals them. Password hashes GoTrue sealed are read; those written here are not sealed.
+- Text messages are limited by number, and by thousand numbers in a row, besides the hour's total, and may be kept to some countries. A message that a provider refuses, or that never left, still counts.
+- A code by text is worth nothing after ten wrong ones from the address that asked for it, or ten from all others; GoTrue counts by address alone.
+- A code by text is good for its number only. GoTrue takes its hash wherever it takes one from a mail, and then holds the account's address for confirmed.
+- With Twilio Verify, a number that two accounts want to change to goes to neither until one of them has waited ten minutes; GoTrue gives it to one of them.
 - An address a provider does not vouch for never opens or joins an account that has it. GoTrue takes its word when addresses confirm themselves, and otherwise leaves an account without an address behind.
 - A provider opens an account with the same address only if one of the account's identities shows that a mail, a provider or an administrator vouched for the address. A provider whose person has another address by now no longer does. One that was confirmed because no mail is sent, at sign-up or by a guest, is good for signing in, but whoever made it need not be the owner: they sign in and link. With GoTrue whoever signed up first with somebody's address stays in the account they then share.
 - So that this can be told, opening any mail and an administrator's `email_confirm` set `email_verified` in the identities with that address; GoTrue sets it for a confirmed sign-up and a change of address.
@@ -247,4 +253,4 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 
 ## Out of scope
 
-Studio, sending SMS.
+Studio.

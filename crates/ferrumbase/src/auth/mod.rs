@@ -2,6 +2,7 @@
 
 mod error;
 mod factors;
+mod gateways;
 mod guesses;
 mod hooks;
 mod identities;
@@ -16,8 +17,10 @@ mod providers;
 mod requests;
 mod sealed;
 mod sessions;
+mod sms;
 mod templates;
 mod totp;
+mod underway;
 mod users;
 mod web;
 
@@ -52,6 +55,8 @@ pub use hooks::AuthHooks;
 pub use mail::Mail;
 pub use providers::OAuthProviders;
 pub use sealed::EncryptionKeys;
+pub use sms::Sms;
+use sms::Texter;
 
 /// How long attempts to sign in count against an address.
 const WINDOW: Duration = Duration::from_secs(300);
@@ -68,6 +73,7 @@ pub struct Auth {
     /// Guests an hour, by address.
     guests: Limiter,
     mailer: Option<Mailer>,
+    texter: Option<Texter>,
     /// This service's own public address, which its tokens name.
     issuer: String,
     site_url: String,
@@ -81,6 +87,8 @@ pub struct Auth {
     secure_password_change: bool,
     totp_enroll: bool,
     totp_verify: bool,
+    phone_enroll: bool,
+    phone_verify: bool,
     max_factors: u32,
     encryption_keys: EncryptionKeys,
     providers: OAuthProviders,
@@ -100,6 +108,7 @@ impl Auth {
             guesses: Guesses::new(),
             guests: Limiter::new(config.anonymous_rate_limit, HOUR),
             mailer: config.mail.clone().map(Mailer::new),
+            texter: config.sms.clone().map(Texter::new),
             issuer: format!("{}/auth/v1", config.public_url),
             site_url: config.site_url.clone(),
             redirect_urls: config.redirect_urls.clone(),
@@ -112,6 +121,8 @@ impl Auth {
             secure_password_change: config.secure_password_change,
             totp_enroll: config.mfa_totp_enroll,
             totp_verify: config.mfa_totp_verify,
+            phone_enroll: config.mfa_phone_enroll,
+            phone_verify: config.mfa_phone_verify,
             max_factors: config.mfa_max_factors,
             encryption_keys: config.encryption_keys.clone(),
             providers: config.oauth_providers.clone(),
@@ -130,6 +141,7 @@ impl Auth {
             .route("/invite", post(requests::invite))
             .route("/reauthenticate", get(requests::reauthenticate))
             .route("/user", get(sessions::read_self).put(sessions::update_self))
+            .route("/factors/{id}/challenge", post(factors::challenge))
             .route("/callback", get(oauth::callback).post(oauth::callback))
             .route("/token", post(sessions::token))
             .route_layer(from_fn(requests::to_the_end))
@@ -158,7 +170,6 @@ impl Auth {
             .route("/admin/generate_link", post(links::generate))
             .route("/factors", post(factors::enroll))
             .route("/factors/{id}", delete(factors::unenroll))
-            .route("/factors/{id}/challenge", post(factors::challenge))
             .route("/factors/{id}/verify", post(factors::verify));
         for path in ["/admin/custom-providers", "/admin/custom-providers/{*rest}"] {
             let refuse = async || AuthError::unsupported("Changing providers while running");
@@ -180,7 +191,7 @@ impl Auth {
 
 /// Calls from this process carry no address, and are not guesses.
 fn within(limiter: &Limiter, address: Option<ClientAddr>) -> Result<(), AuthError> {
-    let allowed = address.is_none_or(|from| limiter.allows(network(from.0), Instant::now()));
+    let allowed = address.is_none_or(|from| limiter.allows_from(from.0, Instant::now()));
     allowed.then_some(()).ok_or_else(too_often)
 }
 
@@ -217,7 +228,6 @@ async fn settings(State(auth): Shared) -> Json<Value> {
         "linkedin",
         "linkedin_oidc",
         "notion",
-        "phone",
         "slack",
         "slack_oidc",
         "snapchat",
@@ -227,7 +237,9 @@ async fn settings(State(auth): Shared) -> Json<Value> {
         "workos",
         "zoom",
     ];
-    let mut external = json!({ "email": true, "anonymous_users": auth.enable_anonymous });
+    let mut external = json!({
+        "email": true, "phone": auth.texter.is_some(), "anonymous_users": auth.enable_anonymous,
+    });
     for name in known {
         external[name] = json!(false);
     }
@@ -238,8 +250,8 @@ async fn settings(State(auth): Shared) -> Json<Value> {
         "external": external,
         "disable_signup": !auth.enable_signup,
         "mailer_autoconfirm": !auth.confirms(),
-        "phone_autoconfirm": false,
-        "sms_provider": "",
+        "phone_autoconfirm": auth.texter.as_ref().is_some_and(|texter| texter.sms.autoconfirm),
+        "sms_provider": auth.texter.as_ref().map_or("", |texter| texter.sms.provider()),
         "saml_enabled": false,
         "passkeys_enabled": false,
     }))

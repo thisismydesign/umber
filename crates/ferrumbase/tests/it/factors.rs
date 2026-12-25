@@ -174,7 +174,7 @@ async fn slows_down_guessing_a_code_without_locking_its_owner_out() {
     for _ in 0..10 {
         let thief = Person { app: &app, id: ada.id.clone(), session: sign_in(&app).await };
         for _ in 0..10 {
-            let hurry = std::time::Duration::from_secs(2);
+            let hurry = std::time::Duration::from_secs(10);
             match tokio::time::timeout(hurry, thief.verify(&factor, &wrong)).await {
                 Ok(answer) if answer.status == StatusCode::TOO_MANY_REQUESTS => waiting += 1,
                 Ok(answer) => assert_eq!(refusal(&answer), refused(422, "mfa_verification_failed")),
@@ -242,7 +242,7 @@ async fn answers_a_refresh_that_waited_for_a_code() {
     sqlx::raw_sql("begin").execute(&mut hold).await.unwrap();
     sqlx::raw_sql(session).execute(&mut hold).await.unwrap();
     let raising = async {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        app.database.waited_for(1).await;
         // As verifying does, in the transaction that holds the session.
         sqlx::raw_sql(gone).execute(&mut hold).await.unwrap();
         sqlx::raw_sql("commit").execute(&mut hold).await.unwrap();
@@ -392,7 +392,7 @@ async fn says_what_is_wrong_with_a_factor() {
     let (factor, secret) = ada.enroll("phone").await;
     let now = code(&secret, 0);
     for (kind, expected) in [
-        ("phone", refused(501, "not_supported")),
+        ("phone", refused(422, "mfa_phone_enroll_not_enabled")),
         ("webauthn", refused(501, "not_supported")),
         ("smoke", refused(400, "validation_failed")),
     ] {
@@ -420,7 +420,7 @@ async fn says_what_is_wrong_with_a_factor() {
     let odd = ada.ask("DELETE", "/factors/x", json!({})).await;
     assert_eq!(refusal(&odd), refused(404, "validation_failed"));
     // One that came from elsewhere.
-    app.database.run("update auth.mfa_factors set factor_type = 'phone'").await;
+    app.database.run("update auth.mfa_factors set factor_type = 'webauthn'").await;
     let path = format!("/factors/{factor}/challenge");
     assert_eq!(refusal(&ada.ask("POST", &path, json!({})).await), refused(501, "not_supported"));
     assert_eq!(

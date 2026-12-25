@@ -179,7 +179,7 @@ async fn lets_users_change_themselves() {
         (json!({ "password": "short" }), refused(422, "weak_password")),
         (json!({ "password": PASSWORD }), refused(422, "same_password")),
         (json!({ "email": "new@x.test" }), refused(501, "not_supported")),
-        (json!({ "phone": "+15551234567" }), refused(501, "not_supported")),
+        (json!({ "phone": "+15551234567" }), refused(400, "phone_provider_disabled")),
     ] {
         assert_eq!(refusal(&change(body).await), expected);
     }
@@ -240,7 +240,7 @@ async fn administers_users() {
         (json!({ "email": "b@x.test", "ban_duration": "x" }), refused(400, "validation_failed")),
         (json!({ "email": "b@x.test", "password": "short" }), refused(422, "weak_password")),
         (json!({ "email": "b@x.test", "password_hash": "x" }), refused(400, "validation_failed")),
-        (json!({ "phone": "+15551234567" }), refused(501, "not_supported")),
+        (json!({ "phone": "x" }), refused(400, "validation_failed")),
         (json!({ "email": "ADA@x.test" }), refused(422, "email_exists")),
     ] {
         assert_eq!(create(body.clone()).await, expected, "{body}");
@@ -403,7 +403,8 @@ async fn opens_a_token_once_and_in_time() {
             json!({ "type": "email", "token": "1", "email": "ada@x.test" }),
             refused(403, "otp_expired"),
         ),
-        (json!({ "type": "sms", "token": "1", "phone": "1" }), refused(501, "not_supported")),
+        (json!({ "type": "sms", "token": "1", "phone": "1" }), refused(400, "validation_failed")),
+        (json!({ "type": "sms", "token": "1", "phone": "1555" }), refused(403, "otp_expired")),
         (json!({ "type": "email_change", "token": "1" }), refused(400, "validation_failed")),
     ] {
         assert_eq!(refusal(&verify(body.clone()).await), expected, "{body}");
@@ -466,7 +467,7 @@ async fn signs_people_up_only_when_told_to() {
     for (body, expected) in [
         (body, refused(422, "user_already_exists")),
         (json!({}), refused(422, "anonymous_provider_disabled")),
-        (json!({ "phone": "+15551234567" }), refused(501, "not_supported")),
+        (json!({ "phone": "+15551234567" }), refused(400, "phone_provider_disabled")),
         (json!({ "email": "b@x.test", "password": "short" }), refused(422, "weak_password")),
     ] {
         assert_eq!(refusal(&app.auth("/signup", body).await), expected);
@@ -585,7 +586,7 @@ async fn names_what_it_does_not_do() {
     }
     let phone = json!({ "phone": "+15551234567", "password": PASSWORD });
     let phone = app.auth("/token?grant_type=password", phone).await;
-    assert_eq!(refusal(&phone), refused(501, "not_supported"));
+    assert_eq!(refusal(&phone), refused(422, "phone_provider_disabled"));
     assert_eq!(app.auth("/none", json!({})).await.status, StatusCode::NOT_FOUND);
     let get = async |path: &str| app.call("GET", path).key(PUBLISHABLE_KEY).send().await;
     assert_eq!(get("/auth/v1/health").await.json()["name"], "Ferrumbase");
@@ -602,4 +603,23 @@ async fn reports_its_own_failures_without_detail() {
     let session = app.sign_in("ada@x.test").await;
     assert_eq!(session["error_code"], "unexpected_failure");
     assert_eq!(session["msg"], "Internal server error");
+}
+
+/// Sites with IPv6 have 65,536 networks to ask from.
+#[tokio::test]
+async fn limits_a_whole_site_too() {
+    let settings = |config: &mut ferrumbase::Config| {
+        (config.auth_rate_limit, config.trust_forwarded_for) = (1, true);
+    };
+    let app = App::with(settings, |app| app).await;
+    let ask = async |address: String| {
+        let call = app.call("POST", "/auth/v1/verify").key(PUBLISHABLE_KEY);
+        let body = json!({ "type": "email", "token_hash": "x" });
+        call.header("x-forwarded-for", &address).json(body).send().await.status.as_u16()
+    };
+    for network in 0..10 {
+        assert_eq!(ask(format!("2001:db8:1:{network}::1")).await, 403);
+    }
+    assert_eq!(ask("2001:db8:1:99::1".into()).await, 429);
+    assert_eq!(ask("2001:db8:2:99::1".into()).await, 403);
 }

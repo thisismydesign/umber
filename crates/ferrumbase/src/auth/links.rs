@@ -18,6 +18,7 @@ use super::error::AuthError;
 use super::oauth::in_fragment;
 use super::pkce::{self, PREFIX};
 use super::sessions::{Device, Ending, Issued, OTP, banned};
+use super::sms;
 use super::users::{NewUser, User, address};
 use super::{Admin, Auth, Input, Shared};
 use crate::client::Session;
@@ -35,7 +36,6 @@ fn opened_by(kind: &str) -> Result<&'static [&'static str], AuthError> {
         "magiclink" | "recovery" => Ok(&[RECOVERY]),
         "email" => Ok(&[CONFIRMATION, RECOVERY]),
         "email_change" => Ok(&[CURRENT, NEW]),
-        "sms" | "phone_change" => Err(AuthError::unsupported("Signing in by phone")),
         _ => Err(AuthError::invalid("Invalid email verification type")),
     }
 }
@@ -52,6 +52,11 @@ fn stored_as(kind: &str) -> (&'static str, &'static str) {
             CONFIRMATION,
             "update auth.users set confirmation_token = $2, confirmation_sent_at = now(),
                invited_at = now() where id = $1",
+        ),
+        "sms" => stored_as("signup"),
+        "phone_change" => (
+            "phone_change_token",
+            "update auth.users set phone_change_token = $2, phone_change_sent_at = now() where id = $1",
         ),
         "email_change_current" => {
             (CURRENT, "update auth.users set email_change_token_current = $2 where id = $1")
@@ -110,6 +115,12 @@ pub struct Token {
 }
 
 impl Token {
+    /// One that was sent to a phone, which opens no link.
+    pub fn texted(phone: &str, kind: &'static str, code: &str) -> Self {
+        let link = String::new();
+        Self { kind, address: phone.into(), code: code.into(), hash: hash(phone, code), link }
+    }
+
     /// Replaces the user's last token of the same kind.
     pub async fn store(&self, db: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error> {
         let (stored, note) = stored_as(self.kind);
@@ -270,10 +281,13 @@ impl Auth {
         .execute(&mut *tx)
         .await?;
         let opened: Option<(Uuid, String)> = sqlx::query_as(
-            "delete from auth.one_time_tokens
-             where token_hash = any($1) and token_type::text = any($2)
-               and created_at > (now() at time zone 'utc') - make_interval(secs => $3)
-             returning user_id, token_type::text",
+            // Only one that was mailed, and to the address it speaks for: codes to a phone are kept beside them.
+            "delete from auth.one_time_tokens t using auth.users u
+             where t.user_id = u.id and token_hash = any($1) and token_type::text = any($2)
+               and relates_to like '%@%' and relates_to = lower(case token_type
+                 when 'email_change_token_new' then u.email_change else u.email end)
+               and t.created_at > (now() at time zone 'utc') - make_interval(secs => $3)
+             returning t.user_id, token_type::text",
         )
         .bind(hashes)
         .bind(opened_by(kind)?)
@@ -306,21 +320,31 @@ impl Auth {
         Ok((tx, opened))
     }
 
-    /// Whether `code` is the one the user was sent to show it is still them; it works once.
+    /// Whether `code` is the one the user was sent to show it is still them; it works once. `approved` says that the
+    /// gateway that made it up knows it.
     pub async fn reauthenticated(
         &self,
         db: &mut PgConnection,
         user: &User,
         code: &str,
+        approved: bool,
     ) -> Result<bool, sqlx::Error> {
+        // To their phone where they have no address.
+        let (whose, expiry) = match (&self.texter, user.email.as_str()) {
+            (Some(texter), "") => (&user.phone, texter.sms.otp_expiry),
+            _ => (&user.email, self.otp_expiry),
+        };
         let spent = sqlx::query(
             "delete from auth.one_time_tokens
-             where user_id = $1 and token_type = 'reauthentication_token' and token_hash = $2
+             where user_id = $1 and token_type = 'reauthentication_token' and (token_hash = $2 or $4)
+               and relates_to = lower($5)
                and created_at > (now() at time zone 'utc') - make_interval(secs => $3)",
         )
         .bind(user.id)
-        .bind(hash(&user.email, code))
-        .bind(f64::from(self.otp_expiry))
+        .bind(hash(whose, code))
+        .bind(f64::from(if approved { sms::THEIRS } else { expiry }))
+        .bind(approved)
+        .bind(whose)
         .execute(db)
         .await?;
         Ok(spent.rows_affected() > 0)
@@ -400,8 +424,16 @@ pub async fn verify(
     let text = |field: &str| body[field].as_str().filter(|text| !text.is_empty());
     let kind =
         text("type").ok_or_else(|| AuthError::invalid("Verify requires a verification type"))?;
-    opened_by(kind)?;
+    let phone = matches!(kind, "sms" | "phone_change");
+    if !phone {
+        opened_by(kind)?;
+    }
     auth.limit(device.address)?;
+    if let (true, None, Some(code)) = (phone, text("token_hash"), text("token")) {
+        let number = sms::number(text("phone").unwrap_or_default())?;
+        let issued = auth.open_by_text(kind, &number, code, &device).await?;
+        return Ok(auth.answer(&issued));
+    }
     let opened = match (text("token_hash"), text("token"), &body["email"]) {
         (Some(hash), _, _) => auth.open(kind, &[hash], &device, false).await?,
         (None, Some(code), email @ Value::String(_)) => {

@@ -27,15 +27,17 @@ use crate::config::ConfigError;
 pub enum Point {
     AccessToken,
     Mail,
+    Sms,
     NewUser,
     Factor,
     Password,
 }
 
 /// By variable, and by the name GoTrue gives each in what it says.
-const POINTS: [(Point, &str, &str); 5] = [
+const POINTS: [(Point, &str, &str); 6] = [
     (Point::AccessToken, "FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN", "customize-access-token"),
     (Point::Mail, "FERRUMBASE_HOOK_SEND_EMAIL", "send-email"),
+    (Point::Sms, "FERRUMBASE_HOOK_SEND_SMS", "send-sms"),
     (Point::NewUser, "FERRUMBASE_HOOK_BEFORE_USER_CREATED", "before-user-created"),
     (Point::Factor, "FERRUMBASE_HOOK_MFA_VERIFICATION_ATTEMPT", "mfa-verification"),
     (Point::Password, "FERRUMBASE_HOOK_PASSWORD_VERIFICATION_ATTEMPT", "password-verification"),
@@ -67,13 +69,10 @@ impl AuthHooks {
     /// Reads the `FERRUMBASE_HOOK_…` variables, over any lookup.
     pub fn from_vars(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let var = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
-        for (name, what) in [
-            ("FERRUMBASE_HOOK_SEND_SMS", "sending SMS is not supported yet"),
-            ("FERRUMBASE_HOOK_AFTER_USER_CREATED", "is not supported; use a trigger on auth.users"),
-        ] {
-            if var(name).is_some() {
-                return Err(ConfigError::Invalid(name, what.into()));
-            }
+        let after = "FERRUMBASE_HOOK_AFTER_USER_CREATED";
+        if var(after).is_some() {
+            let what = "is not supported; use a trigger on auth.users";
+            return Err(ConfigError::Invalid(after, what.into()));
         }
         let mut hooks = Self::default();
         for (point, name, _) in POINTS {

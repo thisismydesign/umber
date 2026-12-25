@@ -16,7 +16,7 @@ use super::mail::CONFIRMATION;
 use super::providers::{Profile, Provider};
 use super::sessions::{self, Device, banned};
 use super::users::{NewUser, User};
-use super::{Auth, Shared, SignedIn, pkce};
+use super::{Auth, Shared, SignedIn};
 
 /// What became of them.
 enum Admitted {
@@ -122,8 +122,7 @@ impl User {
             "with others as (
                delete from auth.identities where user_id = $1 and (provider, provider_id) <> ($2, $3)
              )
-             update auth.users set encrypted_password = '', email_change = '',
-               email_change_confirm_status = 0, raw_user_meta_data = $4 where id = $1",
+             update auth.users set encrypted_password = '', phone = null, raw_user_meta_data = $4 where id = $1",
         )
         .bind(self.id)
         .bind(&provider.name)
@@ -131,7 +130,7 @@ impl User {
         .bind(sqlx::types::Json(&profile.claims))
         .execute(&mut *db)
         .await?;
-        self.forget_tokens(db).await?;
+        self.end_pending(db).await?;
         sessions::end(db, self.id, None).await
     }
 }
@@ -226,7 +225,7 @@ impl Auth {
         let Some(user) = user else {
             return self.admit_newcomer(db, provider, profile).await;
         };
-        let pending = !user.email.is_empty() && user.email_confirmed_at.is_none();
+        let pending = !user.email.is_empty() && user.confirmed_at.is_none();
         if pending && self.confirms() && !verified.contains(&user.email.as_str()) {
             return Ok(Admitted::Unconfirmed(Some(user)));
         }
@@ -283,7 +282,7 @@ impl Auth {
         provider: &Provider,
     ) -> Result<(), AuthError> {
         // One that waits to be confirmed is handed over instead.
-        if user.email_confirmed_at.is_none() {
+        if user.confirmed_at.is_none() {
             return Ok(());
         }
         let proven: bool = sqlx::query_scalar(
@@ -406,7 +405,18 @@ pub async fn unlink(
         return Err(AuthError::unprocessable("identity_not_found", "Identity doesn't exist"));
     }
     sqlx::query("delete from auth.identities where id = $1").bind(id).execute(&mut *tx).await?;
-    if !user.email.is_empty() && !kept.iter().any(|identity| identity["email"] == user.email) {
+    let phone = gone[0]["provider"] == "phone";
+    if phone {
+        sqlx::query("update auth.users set phone = null, phone_confirmed_at = null where id = $1")
+            .bind(user.id)
+            .execute(&mut *tx)
+            .await?;
+        user.end_pending(&mut tx).await?;
+    }
+    if !phone
+        && !user.email.is_empty()
+        && !kept.iter().any(|identity| identity["email"] == user.email)
+    {
         let email: Option<String> = sqlx::query_scalar(
             "select email from auth.identities i
              where user_id = $1 and identity_data->>'email_verified' = 'true' and not exists (
@@ -416,21 +426,25 @@ pub async fn unlink(
         .bind(user.id)
         .fetch_optional(&mut *tx)
         .await?;
-        let email = email.ok_or_else(|| {
+        // Their phone is enough to come in by.
+        let by_phone = auth.texter.is_some()
+            && user.phone_confirmed_at.is_some()
+            && kept.iter().any(|identity| identity["provider"] == "phone");
+        if email.is_none() && !by_phone {
             let message = "Unable to unlink identity due to email conflict";
-            AuthError::unprocessable("email_conflict_identity_not_deletable", message)
-        })?;
+            let code = "email_conflict_identity_not_deletable";
+            return Err(AuthError::unprocessable(code, message));
+        }
         sqlx::query(
-            "update auth.users set email = $2, email_change = '', email_change_confirm_status = 0,
-               updated_at = now() where id = $1",
+            "update auth.users set email = $2,
+               email_confirmed_at = case when $2::text is null then null else email_confirmed_at end
+             where id = $1",
         )
         .bind(user.id)
         .bind(email)
         .execute(&mut *tx)
         .await?;
-        // They show whose the old address is.
-        user.forget_tokens(&mut tx).await?;
-        pkce::forget(&mut tx, user.id).await?;
+        user.end_pending(&mut tx).await?;
     }
     user.update_providers(&mut tx).await?;
     tx.commit().await?;

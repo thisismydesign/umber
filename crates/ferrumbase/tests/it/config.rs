@@ -76,6 +76,8 @@ fn reads_every_variable() {
         ("FERRUMBASE_MIN_PASSWORD_LENGTH", "12"),
         ("FERRUMBASE_ENABLE_SIGNUP", "true"),
         ("FERRUMBASE_ENABLE_MANUAL_LINKING", "true"),
+        ("FERRUMBASE_MFA_PHONE_ENROLL", "true"),
+        ("FERRUMBASE_MFA_PHONE_VERIFY", "true"),
         ("FERRUMBASE_AUTH_RATE_LIMIT", "7"),
         ("FERRUMBASE_TRUST_FORWARDED_FOR", "true"),
         ("FERRUMBASE_FILE_SIZE_LIMIT", "1024"),

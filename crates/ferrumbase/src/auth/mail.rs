@@ -1,9 +1,9 @@
 //! What Auth sends, and through which server.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -27,6 +27,7 @@ use super::links::Token;
 use super::pkce::Challenge;
 use super::sessions::Device;
 use super::templates::Template;
+use super::underway::{Claim, Underway};
 use super::users::{NewUser, User};
 use super::{Auth, HOUR};
 use crate::config::ConfigError;
@@ -201,19 +202,7 @@ pub struct Mailer {
     /// Mail servers take only so many at once; the rest wait here, holding nothing.
     lines: Semaphore,
     /// Whose mail is on its way.
-    awaited: Mutex<HashSet<String>>,
-}
-
-/// Holds off other mails to somebody until the one on its way is recorded.
-pub struct Claim<'a> {
-    mailer: &'a Mailer,
-    whose: String,
-}
-
-impl Drop for Claim<'_> {
-    fn drop(&mut self) {
-        self.mailer.awaited().remove(&self.whose);
-    }
+    awaited: Underway,
 }
 
 /// A mail the server took. Its links open nothing until it is recorded.
@@ -247,21 +236,14 @@ impl Mailer {
         Self {
             sent: Limiter::new(mail.rate_limit, HOUR),
             lines: Semaphore::new(LINES),
-            awaited: Mutex::default(),
+            awaited: Underway::default(),
             mail,
         }
     }
 
-    fn awaited(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.awaited.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// To be taken before reading when the last mail was sent; `whose` is an address, or an id where there is none.
     pub fn claim(&self, whose: &str) -> Result<Claim<'_>, AuthError> {
-        if self.awaited().insert(whose.to_owned()) {
-            return Ok(Claim { mailer: self, whose: whose.into() });
-        }
-        Err(too_soon(self.mail.frequency.into()))
+        self.awaited.claim(whose).ok_or_else(|| too_soon(self.mail.frequency.into()))
     }
 
     /// Refuses a mail too soon after the last.
@@ -318,8 +300,11 @@ fn unsent(kind: &str, error: &dyn std::fmt::Display) -> AuthError {
 }
 
 fn too_soon(seconds: i64) -> AuthError {
-    let after = "For security purposes, you can only request this after";
-    too_many(format!("{after} {seconds} seconds."))
+    too_many(patience(seconds))
+}
+
+pub fn patience(seconds: i64) -> String {
+    format!("For security purposes, you can only request this after {seconds} seconds.")
 }
 
 fn too_many(message: impl Into<String>) -> AuthError {
@@ -436,11 +421,7 @@ impl Auth {
         if let Some(new) = new {
             new.create(&mut tx).await?;
         }
-        user.hold(&mut tx).await?;
-        let wanted = user.reload(&mut tx).await?.new_email;
-        if kind.token == EMAIL_CHANGE.token && wanted != user.new_email {
-            return Err(AuthError::no_user());
-        }
+        user.still_wants(&mut tx).await?;
         sent.record(&mut tx, user, kind, challenge, self.otp_expiry).await?;
         let user = user.reload(&mut tx).await?;
         tx.commit().await?;

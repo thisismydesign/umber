@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::http::Uri;
 use url::Url;
 
-use crate::auth::{AuthHooks, EncryptionKeys, Mail, OAuthProviders};
+use crate::auth::{AuthHooks, EncryptionKeys, Mail, OAuthProviders, Sms};
 use crate::functions::EdgeFunctions;
 use crate::signing::SigningKeys;
 
@@ -81,6 +81,9 @@ pub struct Config {
     pub mfa_totp_enroll: bool,
     /// They may use the ones they have.
     pub mfa_totp_verify: bool,
+    /// The same for a code on their phone, for which `sms` is needed.
+    pub mfa_phone_enroll: bool,
+    pub mfa_phone_verify: bool,
     /// Second factors per person.
     pub mfa_max_factors: u32,
     /// Seal the secrets of second factors in the database.
@@ -93,6 +96,8 @@ pub struct Config {
     pub auth_hooks: AuthHooks,
     /// Nothing is sent without it.
     pub mail: Option<Mail>,
+    /// Nobody has a phone number without it.
+    pub sms: Option<Sms>,
     /// Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per client address in five minutes; 0 is no limit.
     pub auth_rate_limit: u32,
     /// Take the client's address from `X-Forwarded-For`; only behind a proxy that sets it.
@@ -169,12 +174,15 @@ impl Config {
             secure_password_change: false,
             mfa_totp_enroll: true,
             mfa_totp_verify: true,
+            mfa_phone_enroll: false,
+            mfa_phone_verify: false,
             mfa_max_factors: 10,
             encryption_keys: EncryptionKeys::default(),
             oauth_providers: OAuthProviders::default(),
             enable_manual_linking: false,
             auth_hooks: AuthHooks::default(),
             mail: None,
+            sms: None,
             auth_rate_limit: 30,
             trust_forwarded_for: false,
             storage_dir: "storage".into(),
@@ -330,6 +338,8 @@ impl Config {
             "FERRUMBASE_SECURE_PASSWORD_CHANGE" => secure_password_change,
             "FERRUMBASE_MFA_TOTP_ENROLL" => mfa_totp_enroll,
             "FERRUMBASE_MFA_TOTP_VERIFY" => mfa_totp_verify,
+            "FERRUMBASE_MFA_PHONE_ENROLL" => mfa_phone_enroll,
+            "FERRUMBASE_MFA_PHONE_VERIFY" => mfa_phone_verify,
             "FERRUMBASE_MFA_MAX_FACTORS" => mfa_max_factors,
             "FERRUMBASE_ENABLE_MANUAL_LINKING" => enable_manual_linking,
             "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
@@ -351,6 +361,7 @@ impl Config {
         config.oauth_providers = OAuthProviders::from_vars(&lookup)?;
         config.auth_hooks = AuthHooks::from_vars(&lookup)?;
         config.mail = mail(&var)?;
+        config.sms = Sms::from_vars(&lookup)?;
         config.check()?;
         Ok(config)
     }
@@ -485,7 +496,7 @@ fn parse_upstream(name: &'static str, value: &str) -> Result<Uri, ConfigError> {
         .ok_or_else(|| ConfigError::Invalid(name, "want http://host:port".into()))
 }
 
-fn parse<T: std::str::FromStr>(name: &'static str, value: &str) -> Result<T, ConfigError>
+pub(crate) fn parse<T: std::str::FromStr>(name: &'static str, value: &str) -> Result<T, ConfigError>
 where
     T::Err: std::fmt::Display,
 {

@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::error::AuthError;
 use super::hooks::Point;
 use super::sessions::Device;
+use super::sms::number;
 use super::{Admin, Auth, Input, Shared, pkce, sessions};
 
 /// GoTrue finds users by this column, which only its hosted form ever set to anything else.
@@ -30,6 +31,13 @@ pub struct User {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invited_at: Option<DateTime<Utc>>,
     pub phone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_confirmed_at: Option<DateTime<Utc>>,
+    #[sqlx(rename = "phone_change")]
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub new_phone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_change_sent_at: Option<DateTime<Utc>>,
     /// Asked for, and not theirs until it is confirmed.
     #[sqlx(rename = "email_change")]
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -71,7 +79,8 @@ macro_rules! select {
             "select id, aud, role, coalesce(email, '') as email, encrypted_password, email_confirmed_at,
                invited_at, coalesce(email_change, '') as email_change, email_change_sent_at,
                coalesce(email_change_confirm_status, 0) as email_change_confirm_status, reauthentication_sent_at,
-               coalesce(phone, '') as phone, confirmation_sent_at, confirmed_at, recovery_sent_at,
+               coalesce(phone, '') as phone, phone_confirmed_at,
+               coalesce(phone_change, '') as phone_change, phone_change_sent_at, confirmation_sent_at, confirmed_at, recovery_sent_at,
                last_sign_in_at, coalesce(raw_app_meta_data, '{}') as raw_app_meta_data,
                coalesce(raw_user_meta_data, '{}') as raw_user_meta_data, created_at, updated_at,
                banned_until, is_anonymous
@@ -102,6 +111,12 @@ impl User {
         let user =
             sqlx::query_as(select!("where email = $1 and not is_sso_user and deleted_at is null"));
         let user = user.bind(email).fetch_optional(&mut *db).await?;
+        Self::whole(db, user).await
+    }
+
+    pub async fn by_phone(db: &mut PgConnection, phone: &str) -> Result<Option<Self>, sqlx::Error> {
+        let user = sqlx::query_as(select!("where phone = $1 and deleted_at is null"));
+        let user = user.bind(phone).fetch_optional(&mut *db).await?;
         Self::whole(db, user).await
     }
 
@@ -143,12 +158,10 @@ impl User {
         Ok(())
     }
 
-    /// Every one-time token of theirs, in both places GoTrue looks for them.
-    pub async fn forget_tokens(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    pub async fn confirm_phone(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "with gone as (delete from auth.one_time_tokens where user_id = $1)
-             update auth.users set confirmation_token = '', recovery_token = '', email_change_token_new = '',
-               email_change_token_current = '', reauthentication_token = '' where id = $1",
+            "update auth.users set phone_confirmed_at = coalesce(phone_confirmed_at, now()),
+               is_anonymous = false, updated_at = now() where id = $1",
         )
         .bind(self.id)
         .execute(db)
@@ -156,16 +169,110 @@ impl User {
         Ok(())
     }
 
-    /// Keeps the user as they are until `db` is done, if they still have the address they were read with.
+    /// Makes `to` their confirmed number, by which a guest becomes a member. `proven` says that a code sent to it was
+    /// given, or that an administrator knows.
+    pub async fn change_phone(
+        &self,
+        db: &mut PgConnection,
+        to: &str,
+        proven: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "update auth.users set phone = $2, phone_confirmed_at = now(),
+               is_anonymous = false, updated_at = now() where id = $1",
+        )
+        .bind(self.id)
+        .bind(to)
+        .execute(&mut *db)
+        .await?;
+        self.end_pending(db).await?;
+        self.identify_phone(db, to, proven).await
+    }
+
+    /// Records that they may sign in with a number.
+    pub async fn identify_phone(
+        &self,
+        db: &mut PgConnection,
+        phone: &str,
+        verified: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "insert into auth.identities as i (provider_id, user_id, provider, identity_data,
+               last_sign_in_at, created_at, updated_at)
+             values ($1::text, $1, 'phone', jsonb_build_object('sub', $1, 'phone', $2::text,
+               'phone_verified', $3::boolean, 'email_verified', false), now(), now(), now())
+             on conflict (provider_id, provider) do update set updated_at = now(),
+               identity_data = i.identity_data || excluded.identity_data - 'email_verified'",
+        )
+        .bind(self.id)
+        .bind(phone)
+        .bind(verified)
+        .execute(&mut *db)
+        .await?;
+        self.update_providers(db).await
+    }
+
+    /// Ends whatever was asked for before a new password, address or number, which may be somebody else's wish: changes
+    /// of either, every code and link that is out, and those that would add a provider. A resend under way finds that
+    /// out with [`User::still_wants`]. Every
+    /// route to such a change MUST come through here, but for a provider that brings an account its first address.
+    pub async fn end_pending(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "update auth.users set email_change = '', email_change_confirm_status = 0, phone_change = '',
+               updated_at = now() where id = $1",
+        )
+        .bind(self.id)
+        .execute(&mut *db)
+        .await?;
+        self.forget_tokens(db).await?;
+        pkce::forget(db, self.id).await
+    }
+
+    /// [`User::hold`], if they are also still waiting for the same address and number.
+    pub async fn still_wants(&self, db: &mut PgConnection) -> Result<(), AuthError> {
+        self.hold(db).await?;
+        let now = self.reload(db).await?;
+        let same = (&now.new_email, &now.new_phone) == (&self.new_email, &self.new_phone);
+        same.then_some(()).ok_or_else(AuthError::no_user)
+    }
+
+    /// Every one-time token of theirs, in both places GoTrue looks for them.
+    pub async fn forget_tokens(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "with gone as (delete from auth.one_time_tokens where user_id = $1)
+             update auth.users set confirmation_token = '', recovery_token = '', email_change_token_new = '',
+               email_change_token_current = '', reauthentication_token = '', phone_change_token = '' where id = $1",
+        )
+        .bind(self.id)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    /// Keeps the user as they are until `db` is done, if they still have the address and number they were read with.
     pub async fn hold(&self, db: &mut PgConnection) -> Result<(), AuthError> {
         let same: Option<bool> = sqlx::query_scalar(
-            "select coalesce(email, '') = $2 from auth.users where id = $1 for no key update",
+            "select coalesce(email, '') = $2 and coalesce(phone, '') = $3 from auth.users
+             where id = $1 for no key update",
         )
         .bind(self.id)
         .bind(&self.email)
+        .bind(&self.phone)
         .fetch_optional(db)
         .await?;
         same.filter(|same| *same).map(drop).ok_or_else(AuthError::no_user)
+    }
+
+    /// Refuses a number that somebody else has.
+    pub async fn phone_not_taken(
+        &self,
+        db: &mut PgConnection,
+        phone: &str,
+    ) -> Result<(), AuthError> {
+        match Self::by_phone(db, phone).await? {
+            Some(other) if other.id != self.id => Err(AuthError::phone_exists()),
+            _ => Ok(()),
+        }
     }
 
     /// Refuses an address that somebody else has.
@@ -236,15 +343,14 @@ impl User {
         proven: bool,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "update auth.users set email = $2, email_change = '', email_change_confirm_status = 0,
-               is_anonymous = false, updated_at = now() where id = $1",
+            "update auth.users set email = $2, is_anonymous = false,
+               updated_at = now() where id = $1",
         )
         .bind(self.id)
         .bind(to)
         .execute(&mut *db)
         .await?;
-        self.forget_tokens(db).await?;
-        pkce::forget(db, self.id).await?;
+        self.end_pending(db).await?;
         self.confirm_email(db).await?;
         self.identify(db, to, proven).await
     }
@@ -300,14 +406,13 @@ impl User {
         except: Option<Uuid>,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "update auth.users set encrypted_password = $2, email_change = '',
-               email_change_confirm_status = 0, updated_at = now() where id = $1",
+            "update auth.users set encrypted_password = $2, updated_at = now() where id = $1",
         )
         .bind(self.id)
         .bind(hash)
         .execute(&mut *db)
         .await?;
-        self.forget_tokens(db).await?;
+        self.end_pending(db).await?;
         sessions::end(db, self.id, except).await
     }
 
@@ -344,12 +449,14 @@ impl User {
 #[derive(Clone, Copy, Default)]
 pub struct NewUser<'a> {
     pub id: Option<Uuid>,
-    /// None makes a guest, unless they come `by` a provider.
+    /// None makes a guest, unless they come with a phone or `by` a provider.
     pub email: &'a str,
+    pub phone: &'a str,
     /// The provider that vouches for them, and who they are there; `user_metadata` is then what it says of them.
     pub by: Option<(&'a str, &'a str)>,
     pub password_hash: Option<&'a str>,
     pub confirmed: bool,
+    pub phone_confirmed: bool,
     /// By themselves, in which case GoTrue keeps their claims and their data as one, in both places.
     pub signed_up: bool,
     pub role: Option<&'a str>,
@@ -372,60 +479,78 @@ impl NewUser<'_> {
     pub async fn create(self, db: &mut PgConnection) -> Result<User, AuthError> {
         let id = self.id.unwrap_or_else(Uuid::new_v4);
         let own_id = id.to_string();
-        let (provider, id_there) = self.by.unwrap_or(("email", &own_id));
-        let guest = self.email.is_empty() && self.by.is_none();
+        // Whoever signs up may have anyone's; an administrator confirms only what they know.
+        let email = json!({
+            "sub": id, "email": self.email, "phone_verified": false,
+            "email_verified": self.confirmed && !self.signed_up,
+        });
+        let mut phone = json!({ "sub": id, "phone_verified": false, "email_verified": false });
+        if !self.signed_up {
+            phone["phone"] = json!(self.phone);
+        }
+        let mut identities = match self.by {
+            Some((provider, id_there)) => vec![(provider, id_there, json!({}))],
+            None => vec![("email", own_id.as_str(), email), ("phone", &own_id, phone)],
+        };
+        identities.retain(|(provider, ..)| match *provider {
+            "email" => !self.email.is_empty(),
+            "phone" => !self.phone.is_empty(),
+            _ => true,
+        });
+        let providers: Vec<_> = identities.iter().map(|(provider, ..)| *provider).collect();
+        let app_metadata = match providers.first() {
+            Some(provider) => json!({ "provider": provider, "providers": providers }),
+            None => json!({}),
+        };
         // GoTrue cannot read a null in the token columns, so they are empty from the start.
         sqlx::query(
-            "insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+            "insert into auth.users (instance_id, id, aud, role, email, phone, encrypted_password,
                raw_app_meta_data, raw_user_meta_data, created_at, updated_at, confirmation_token,
                recovery_token, email_change_token_new, email_change, is_anonymous)
-             values ($1, $2, 'authenticated', $3, nullif($4, ''), $5,
-               case when $7 then '{}' else jsonb_build_object('provider', $8::text, 'providers', array[$8]) end,
-               coalesce($6, '{}'), now(), now(), '', '', '', '', $7)",
+             values ($1, $2, 'authenticated', $3, nullif($4, ''), nullif($5, ''), $6, $7,
+               coalesce($8, '{}'), now(), now(), '', '', '', '', $9)",
         )
         .bind(INSTANCE)
         .bind(id)
         .bind(self.role.unwrap_or("authenticated"))
         .bind(self.email)
+        .bind(self.phone)
         .bind(self.password_hash.unwrap_or_default())
+        .bind(app_metadata)
         .bind(self.user_metadata.map(sqlx::types::Json))
-        .bind(guest)
-        .bind(provider)
+        .bind(identities.is_empty())
         .execute(&mut *db)
         .await?;
-        if guest {
-            return User::by_id(db, id).await?.ok_or_else(AuthError::no_user);
+        let mut user_metadata = self.user_metadata.cloned();
+        for (provider, id_there, own) in &identities {
+            let all = self.signed_up || self.by.is_some();
+            let mut claims = self.user_metadata.filter(|_| all).cloned().unwrap_or_default();
+            claims.extend(own.as_object().cloned().unwrap_or_default());
+            sqlx::query(
+                "insert into auth.identities (provider_id, user_id, provider, identity_data,
+                   last_sign_in_at, created_at, updated_at)
+                 values ($1, $2, $3, $4, now(), now(), now())",
+            )
+            .bind(id_there)
+            .bind(id)
+            .bind(provider)
+            .bind(sqlx::types::Json(&claims))
+            .execute(&mut *db)
+            .await?;
+            if self.signed_up {
+                user_metadata = Some(claims);
+            }
         }
-        let own = json!({
-            "sub": id, "email": self.email, "phone_verified": false,
-            // Whoever signs up may have anyone's; an administrator confirms only what they know.
-            "email_verified": self.confirmed && !self.signed_up,
-        });
-        let own = own
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(name, claim)| (name.clone(), claim.clone()));
-        let all = self.signed_up || self.by.is_some();
-        let data = self.user_metadata.filter(|_| all).cloned().unwrap_or_default();
-        let own = own.filter(|_| self.by.is_none());
-        let claims: Map<String, Value> = data.into_iter().chain(own).collect();
-        sqlx::query(
-            "insert into auth.identities (provider_id, user_id, provider, identity_data,
-               last_sign_in_at, created_at, updated_at)
-             values ($1, $2, $3, $4, now(), now(), now())",
-        )
-        .bind(id_there)
-        .bind(id)
-        .bind(provider)
-        .bind(sqlx::types::Json(&claims))
-        .execute(&mut *db)
-        .await?;
         let user = User::by_id(db, id).await?.ok_or_else(AuthError::no_user)?;
-        let user_metadata = if self.signed_up { Some(&claims) } else { self.user_metadata };
-        user.merge_metadata(db, self.app_metadata, user_metadata).await?;
+        if identities.is_empty() {
+            return Ok(user);
+        }
+        user.merge_metadata(db, self.app_metadata, user_metadata.as_ref()).await?;
         if self.confirmed {
             user.confirm_email(db).await?;
+        }
+        if self.phone_confirmed {
+            user.confirm_phone(db).await?;
         }
         user.reload(db).await
     }
@@ -510,11 +635,14 @@ fn ban(value: &Value) -> Result<Option<DateTime<Utc>>, AuthError> {
         .ok_or_else(|| AuthError::invalid(format!("invalid format for ban duration: {text:?}")))
 }
 
-fn unsupported(body: &Value) -> Result<(), AuthError> {
-    if body["phone"].as_str().is_some_and(|phone| !phone.is_empty()) {
-        return Err(AuthError::unsupported("Signing in by phone"));
-    }
-    Ok(())
+/// The address and number in a body, where they are given.
+fn contacts(body: &Value) -> Result<(Option<String>, Option<String>), AuthError> {
+    let given = |field: &str| body[field].as_str().filter(|text| !text.is_empty());
+    let email = match given("email") {
+        None if body["email"].is_null() || body["email"] == "" => None,
+        _ => Some(address(&body["email"])?),
+    };
+    Ok((email, given("phone").map(number).transpose()?))
 }
 
 pub async fn create(
@@ -522,11 +650,10 @@ pub async fn create(
     _: Admin,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
-    unsupported(&body)?;
-    if body["email"].as_str().is_none_or(str::is_empty) {
+    let (email, phone) = contacts(&body)?;
+    if email.is_none() && phone.is_none() {
         return Err(AuthError::invalid("Cannot create a user without either an email or phone"));
     }
-    let email = address(&body["email"])?;
     let id = match &body["id"] {
         Value::Null => None,
         id => Some(
@@ -549,15 +676,25 @@ pub async fn create(
         _ => None,
     };
     let mut tx = auth.pool.begin().await?;
-    if User::by_email(&mut tx, &email).await?.is_some() {
+    if let Some(email) = &email
+        && User::by_email(&mut tx, email).await?.is_some()
+    {
         return Err(AuthError::email_exists());
+    }
+    if let Some(phone) = &phone
+        && User::by_phone(&mut tx, phone).await?.is_some()
+    {
+        let message = "Phone number already registered by another user".into();
+        return Err(AuthError { message, ..AuthError::phone_exists() });
     }
     let new = NewUser {
         id,
-        email: &email,
+        email: email.as_deref().unwrap_or_default(),
+        phone: phone.as_deref().unwrap_or_default(),
         by: None,
         password_hash: hash.as_deref(),
-        confirmed: body["email_confirm"].as_bool().unwrap_or(false),
+        confirmed: email.is_some() && body["email_confirm"] == true,
+        phone_confirmed: phone.is_some() && body["phone_confirm"] == true,
         signed_up: false,
         role: body["role"].as_str().filter(|role| !role.is_empty()),
         app_metadata: body["app_metadata"].as_object(),
@@ -605,12 +742,8 @@ pub async fn update(
     Path(user): Path<String>,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
-    unsupported(&body)?;
     let id = id(&user)?;
-    let email = match &body["email"] {
-        Value::Null => None,
-        email => Some(address(email)?),
-    };
+    let (email, phone) = contacts(&body)?;
     let banned_until = match &body["ban_duration"] {
         Value::Null => None,
         duration => Some(ban(duration)?),
@@ -625,15 +758,11 @@ pub async fn update(
     let mut tx = auth.pool.begin().await?;
     let user = User::by_id(&mut tx, id).await?.ok_or_else(AuthError::no_user)?;
     if let Some(email) = email {
-        // Another address that was asked for before is not wanted any more.
-        sqlx::query(
-            "update auth.users set email = $2, email_change = '', email_change_confirm_status = 0,
-               updated_at = now() where id = $1",
-        )
-        .bind(id)
-        .bind(&email)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("update auth.users set email = $2, updated_at = now() where id = $1")
+            .bind(id)
+            .bind(&email)
+            .execute(&mut *tx)
+            .await?;
         let confirmed = body["email_confirm"].as_bool() == Some(true);
         user.identify(&mut tx, &email, confirmed).await?;
         if confirmed {
@@ -642,9 +771,24 @@ pub async fn update(
                 .execute(&mut *tx)
                 .await?;
         }
-        // They show whose the old address is.
-        user.forget_tokens(&mut tx).await?;
-        pkce::forget(&mut tx, id).await?;
+        user.end_pending(&mut tx).await?;
+    }
+    if let Some(phone) = phone {
+        user.phone_not_taken(&mut tx, &phone).await?;
+        let confirmed = body["phone_confirm"] == true;
+        if confirmed {
+            user.change_phone(&mut tx, &phone, true).await?;
+        } else {
+            sqlx::query("update auth.users set phone = $2, updated_at = now() where id = $1")
+                .bind(id)
+                .bind(&phone)
+                .execute(&mut *tx)
+                .await?;
+            user.identify_phone(&mut tx, &phone, false).await?;
+            user.end_pending(&mut tx).await?;
+        }
+    } else if body["phone_confirm"] == true && !user.phone.is_empty() {
+        user.confirm_phone(&mut tx).await?;
     }
     if let Some(role) = body["role"].as_str().filter(|role| !role.is_empty()) {
         sqlx::query("update auth.users set role = $2 where id = $1")

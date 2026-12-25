@@ -92,12 +92,20 @@ async function startReference(): Promise<Stack> {
   };
 }
 
+let taken = 0;
+
+/**
+ * Each test process has a hundred ports of its own, or another may take one before it is used. They lie below those the
+ * system hands out by itself, and above the last that `fetch` refuses.
+ */
 export async function freePort(): Promise<number> {
+  const port = 11_000 + (process.pid % 200) * 100 + (taken++ % 100);
   const server = createServer();
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  const { port } = server.address() as { port: number };
-  await new Promise((done) => server.close(done));
-  return port;
+  const free = await new Promise<boolean>((done) => {
+    server.once("error", () => done(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
+  });
+  return free ? port : freePort();
 }
 
 async function answers(url: string, child: ChildProcess) {
@@ -153,13 +161,17 @@ async function startFerrumbase(
     await rm(storage, { recursive: true, force: true });
   };
   const launch = async (command: string, args: string[], env: object, health: string) => {
-    const quiet = process.env.COMPAT_LOGS ? "inherit" : "ignore";
+    const loud = process.env.COMPAT_LOGS !== undefined;
     const child = spawn(command, args, {
       env: { PATH: process.env.PATH, ...env },
-      stdio: ["ignore", quiet, quiet],
+      stdio: ["ignore", loud ? "inherit" : "ignore", loud ? "inherit" : "pipe"],
     });
     children.push(child);
-    await answers(health, child);
+    let last = "";
+    child.stderr?.on("data", (said) => (last = (last + said).slice(-500)));
+    await answers(health, child).catch((error) => {
+      throw new Error(`${error.message}\n${last}`);
+    });
     return child.pid!;
   };
 

@@ -12,6 +12,7 @@ import pg from "pg";
 import { HOOK_SECRET, type Hooks, startHooks } from "./hooks.ts";
 import { type MailServer, startMail } from "./mail.ts";
 import { CLIENT, type Provider, SECRET, startProvider } from "./provider.ts";
+import { type Gateway, SMS, type SmsServer, startSms } from "./sms.ts";
 import { type Backend, JWT_SECRET, type Stack, freePort, start } from "./stack.ts";
 
 export type Template = { subject: string; body: string };
@@ -24,6 +25,19 @@ export type AuthSettings = {
   totp?: { enroll: boolean; verify: boolean };
   /** Who else vouches for people, by name; `custom:acme` is any OpenID issuer. */
   providers?: string[];
+  /** Phones, and who sends to them; without `by` nobody does. */
+  sms?: {
+    by?: Gateway;
+    autoconfirm?: boolean;
+    /** Seconds between two messages to one user. */
+    frequency?: number;
+    perHour?: number;
+    template?: string;
+    /** Codes that some numbers always get, without a message. */
+    test?: Record<string, string>;
+    /** As a second factor, too. */
+    factor?: boolean;
+  };
   /** Each as a function in `public` by the same name, or over HTTP. */
   hooks?: Partial<Record<Hook, "postgres" | "http">>;
   /** As `supabase gen signing-key` makes them. */
@@ -51,12 +65,14 @@ type Services = {
   pages: string;
   provider: Provider;
   hooks: Hooks;
+  sms?: SmsServer;
   url: string;
 };
 
 export type Hook =
   | "custom_access_token"
   | "send_email"
+  | "send_sms"
   | "before_user_created"
   | "mfa_verification_attempt"
   | "password_verification_attempt";
@@ -68,6 +84,10 @@ const SHARED = {
 /** What PostgREST needs of `keys`. */
 const verifying = (keys: any[]) =>
   JSON.stringify({ keys: [...keys.map(({ d, p, q, dp, dq, qi, ...key }) => key), { ...SHARED, kid: undefined }] }); // prettier-ignore
+const pairs = (all: Record<string, string>, between: string) =>
+  Object.entries(all)
+    .map((pair) => pair.join(between))
+    .join();
 const hookAt = (name: string, kind: "postgres" | "http", at: Services) =>
   kind === "http" ? `${at.hooks.url}/${name}` : `pg-functions://postgres/public/${name}`;
 
@@ -82,6 +102,7 @@ function ferrumbase(
     linking,
     hooks,
     keys,
+    sms,
     ...own
   }: AuthSettings,
   at: Services,
@@ -100,6 +121,23 @@ function ferrumbase(
     env[`${name}_CLIENT_ID`] = CLIENT;
     env[`${name}_CLIENT_SECRET`] = SECRET;
     env[`${name}_URL`] = `${at.provider.url}/${provider.replace("custom:", "")}`;
+  }
+  if (sms) {
+    env.FERRUMBASE_SMS_AUTOCONFIRM = String(sms.autoconfirm ?? false);
+    env.FERRUMBASE_SMS_FREQUENCY = String(sms.frequency ?? 1);
+    env.FERRUMBASE_SMS_RATE_LIMIT = String(sms.perHour ?? 1000);
+    // GoTrue has no such limit.
+    env.FERRUMBASE_SMS_NUMBER_LIMIT = "0";
+    env.FERRUMBASE_SMS_TEST_OTP = pairs(sms.test ?? {}, "=");
+    env.FERRUMBASE_MFA_PHONE_ENROLL = env.FERRUMBASE_MFA_PHONE_VERIFY = String(sms.factor ?? false);
+    if (sms.template) env.FERRUMBASE_SMS_TEMPLATE = sms.template;
+    if (sms.by) {
+      env.FERRUMBASE_SMS_PROVIDER = sms.by;
+      env.FERRUMBASE_SMS_ACCOUNT = SMS.account;
+      env.FERRUMBASE_SMS_SECRET = SMS.secret;
+      env.FERRUMBASE_SMS_FROM = SMS.from;
+      env.FERRUMBASE_SMS_URL = at.sms!.url;
+    }
   }
   for (const [name, kind] of Object.entries(hooks ?? {})) {
     env[`FERRUMBASE_HOOK_${name.toUpperCase()}`] = hookAt(name, kind, at);
@@ -129,6 +167,7 @@ function gotrue(
     linking,
     hooks,
     keys,
+    sms,
     ...own
   }: AuthSettings,
   at: Services,
@@ -150,6 +189,32 @@ function gotrue(
     env[`${name}_SECRET`] = SECRET;
     env[`${name}_REDIRECT_URI`] = `${at.url}/auth/v1/callback`;
     env[`${name}_URL`] = `${at.provider.url}/${provider}`;
+  }
+  if (sms) {
+    env.GOTRUE_EXTERNAL_PHONE_ENABLED = "true";
+    env.GOTRUE_SMS_AUTOCONFIRM = String(sms.autoconfirm ?? false);
+    env.GOTRUE_SMS_MAX_FREQUENCY = `${(sms.frequency ?? 1) * 1000 || 1}ms`;
+    env.GOTRUE_MFA_PHONE_MAX_FREQUENCY = env.GOTRUE_SMS_MAX_FREQUENCY;
+    env.GOTRUE_RATE_LIMIT_SMS_SENT = String(sms.perHour ?? 1000);
+    env.GOTRUE_SMS_TEST_OTP = pairs(sms.test ?? {}, ":");
+    env.GOTRUE_MFA_PHONE_ENROLL_ENABLED = String(sms.factor ?? false);
+    env.GOTRUE_MFA_PHONE_VERIFY_ENABLED = String(sms.factor ?? false);
+    if (sms.template) env.GOTRUE_SMS_TEMPLATE = sms.template;
+    if (sms.by) env.GOTRUE_SMS_PROVIDER = sms.by;
+    for (const name of ["TWILIO", "TWILIO_VERIFY"]) {
+      env[`GOTRUE_SMS_${name}_ACCOUNT_SID`] = SMS.account;
+      env[`GOTRUE_SMS_${name}_AUTH_TOKEN`] = SMS.secret;
+      env[`GOTRUE_SMS_${name}_MESSAGE_SERVICE_SID`] = SMS.from;
+    }
+    env.GOTRUE_SMS_MESSAGEBIRD_ACCESS_KEY = SMS.secret;
+    env.GOTRUE_SMS_MESSAGEBIRD_ORIGINATOR = SMS.from;
+    env.GOTRUE_SMS_VONAGE_API_KEY = SMS.account;
+    env.GOTRUE_SMS_VONAGE_API_SECRET = SMS.secret;
+    env.GOTRUE_SMS_VONAGE_FROM = SMS.from;
+    env.GOTRUE_SMS_TEXTLOCAL_API_KEY = SMS.secret;
+    env.GOTRUE_SMS_TEXTLOCAL_SENDER = SMS.from;
+    env.HTTPS_PROXY = at.sms!.url;
+    env.SSL_CERT_FILE = at.sms!.certificate;
   }
   for (const [name, kind] of Object.entries(hooks ?? {})) {
     const hook = `GOTRUE_HOOK_${name.toUpperCase()}`;
@@ -184,6 +249,7 @@ export class Bench {
   stack!: Stack;
   provider!: Provider;
   hooks!: Hooks;
+  sms!: SmsServer;
   mail!: MailServer;
   onGotrue: boolean;
 
@@ -217,6 +283,8 @@ export class Bench {
     return db.query(statement, values).finally(() => db.end());
   }
 
+  /** In a range that is nobody's. */
+  anyPhone = () => `1555${String(Math.floor(Math.random() * 1e7)).padStart(7, "0")}`;
   anyEmail = (word = "ada") => `${word}-${randomUUID()}@example.test`;
 }
 
@@ -231,6 +299,7 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
         bench.mail = await startMail();
         bench.provider = await startProvider();
         bench.hooks = await startHooks();
+        if (settings.sms) bench.sms = await startSms();
         const at = await freePort();
         const templates = settings.mail?.templates ?? {};
         for (const [name, { subject, body }] of Object.entries(templates)) {
@@ -243,7 +312,13 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
         await new Promise<void>((done) => pages.listen(0, "127.0.0.1", done));
         const { port } = pages.address() as { port: number };
         const services = {
-          ...{ mail: bench.mail, provider: bench.provider, hooks: bench.hooks, directory },
+          ...{
+            mail: bench.mail,
+            provider: bench.provider,
+            hooks: bench.hooks,
+            sms: bench.sms,
+            directory,
+          },
           ...{ pages: `http://127.0.0.1:${port}`, url: `http://127.0.0.1:${at}` },
         };
         bench.stack = await start(backend, {
@@ -261,6 +336,7 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
         await bench.mail.stop();
         bench.provider.stop();
         bench.hooks.stop();
+        bench.sms?.stop();
         rmSync(directory, { recursive: true });
       });
       tests(bench);

@@ -861,7 +861,7 @@ async fn begins_no_link_for_a_session_that_ends_meanwhile() {
         // As a new password does, holding the account until it is written.
         sqlx::raw_sql("begin; select from auth.users for update").execute(&mut owner).await.unwrap();
         let ending = async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            app.database.waited_for(2).await;
             sqlx::raw_sql(change).execute(&mut owner).await.unwrap();
             sqlx::raw_sql("commit").execute(&mut owner).await.unwrap();
         };
@@ -1219,4 +1219,34 @@ async fn keeps_people_out_of_an_account_that_only_claims_their_address() {
     let ada = user(&app, &go(&app, "apple").await).await;
     assert_ne!(ada["id"], thief["user"]["id"]);
     assert_eq!(ada["email"], "ada@x.test");
+}
+
+/// A code by text says nothing about an address, whatever way it is handed in.
+#[tokio::test]
+async fn lets_no_phone_vouch_for_an_address() {
+    let (acme, gateway) = (Acme::open().await, super::sms::Gateway::open().await);
+    let sms = super::sms::read(&[
+        ("PROVIDER", "twilio"),
+        ("ACCOUNT", "AC1"),
+        ("SECRET", "s"),
+        ("FROM", "15550009999"),
+        ("URL", &gateway.url),
+        ("FREQUENCY", "0"),
+    ]);
+    let app = app(&acme, |config| config.sms = sms.unwrap()).await;
+    let thief = sign_up(&app, "ada").await;
+    let token = thief["access_token"].as_str().unwrap();
+    let post = async |path: &str, body: Value| {
+        app.call("POST", &format!("/auth/v1{path}")).key(PUBLISHABLE_KEY).json(body).send().await
+    };
+    let phone = json!({ "phone": "15550100001" });
+    app.call("PUT", "/auth/v1/user").token(token).json(phone.clone()).send().await;
+    let code = json!({ "type": "phone_change", "phone": "15550100001", "token": gateway.code() });
+    assert_eq!(post("/verify", code).await.status, StatusCode::OK);
+    assert_eq!(post("/otp", phone).await.status, StatusCode::OK);
+    let hash = app.database.scalar("select token_hash from auth.one_time_tokens").await;
+    let opened = post("/verify", json!({ "type": "signup", "token_hash": hash })).await;
+    assert_eq!(opened.status, StatusCode::FORBIDDEN);
+    acme.vouch("ada", json!({}));
+    assert_eq!(go(&app, "google").await["error_code"], "email_exists");
 }

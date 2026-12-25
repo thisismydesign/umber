@@ -77,12 +77,24 @@ impl Web {
     ) -> Result<Value, String> {
         let encode =
             |text: &str| url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
+        let basic = basic.map(|(name, password)| {
+            let both = format!("{}:{}", encode(name), encode(password));
+            format!("Basic {}", STANDARD.encode(both))
+        });
+        self.post_as(url, form, basic.as_deref()).await
+    }
+
+    pub async fn post_as(
+        &self,
+        url: &str,
+        form: &[(&str, &str)],
+        authorization: Option<&str>,
+    ) -> Result<Value, String> {
         let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(form).finish();
         let mut request =
             Request::post(url).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
-        if let Some((name, password)) = basic {
-            let both = STANDARD.encode(format!("{}:{}", encode(name), encode(password)));
-            request = request.header(header::AUTHORIZATION, format!("Basic {both}"));
+        if let Some(authorization) = authorization {
+            request = request.header(header::AUTHORIZATION, authorization);
         }
         self.ask(finish(request, body.into())?).await
     }

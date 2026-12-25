@@ -13,7 +13,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use base64::Engine;
@@ -23,17 +23,19 @@ use postrust_auth::{JwtCache, JwtConfig, JwtKeys};
 use postrust_core::api_request::parse_query_params;
 use postrust_core::api_request::query_params::parse_select;
 use postrust_core::{AppConfig, SchemaCache};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::config::Config;
 use crate::db::{self, Caller};
+use crate::jwt::{Jwt, names_a_secret};
 use schema::{Schema, Schemas};
 
 pub struct Rest {
     pool: PgPool,
     schemas: Schemas,
     jwt: JwtConfig,
+    tokens: Jwt,
     /// Verified tokens, so a session's signature is checked once.
     verified: Option<JwtCache>,
     public_url: String,
@@ -80,7 +82,7 @@ const MAX_BODY: usize = 50 * 1024 * 1024;
 
 impl Rest {
     /// Reads the schema in the background, and again whenever it changes. Must run inside a Tokio runtime.
-    pub fn new(config: &Config, pool: PgPool) -> Self {
+    pub fn new(config: &Config, pool: PgPool, tokens: Jwt) -> Self {
         let mut engine = AppConfig::default();
         engine.db_schemas = config.schemas.clone();
         engine.db_extra_search_path = vec!["public".into(), "extensions".into()];
@@ -92,6 +94,7 @@ impl Rest {
         let secrets = std::iter::once(&config.jwt_secret).chain(&config.previous_jwt_secrets);
         let keys: Vec<_> = secrets
             .map(|secret| json!({ "kty": "oct", "alg": "HS256", "k": URL_SAFE_NO_PAD.encode(secret) }))
+            .chain(config.jwt_keys.0.iter().map(|key| key.verifying.clone()))
             .collect();
         let keys = json!({ "keys": keys }).to_string();
         let mut jwt = JwtConfig::default();
@@ -103,12 +106,21 @@ impl Rest {
             schemas: Schemas::watch(pool.clone(), config.database_url.to_string(), engine),
             pool,
             jwt,
+            tokens,
             public_url: config.public_url.clone(),
         }
     }
 
     pub fn router(self) -> Router {
         Router::new().fallback(any(answer)).with_state(Arc::new(self))
+    }
+
+    /// The engine looks for a secret by the `kid` a token has, but a secret may have had any or none: the same token
+    /// without it.
+    fn anonymous(&self, headers: &HeaderMap) -> Option<HeaderValue> {
+        let token = headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
+        let claims = names_a_secret(token).then(|| self.tokens.verify::<Value>(token).ok())??;
+        format!("Bearer {}", self.tokens.sign(&claims)).parse().ok()
     }
 
     /// OpenAPI 2, as PostgREST describes itself. The gateway lets only a secret key ask.
@@ -140,6 +152,9 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
     }
     if let Some(error) = unreadable_select(request.uri()) {
         return postrust_engine::error_response(error, true).map(Body::from);
+    }
+    if let Some(token) = rest.anonymous(request.headers()) {
+        request.headers_mut().insert(header::AUTHORIZATION, token);
     }
     let accept = request.headers().get(header::ACCEPT).map(HeaderValue::as_bytes);
     let as_csv = accept.is_some_and(|accept| accept.starts_with(b"text/csv"));

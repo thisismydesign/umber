@@ -54,15 +54,15 @@ impl Key {
 
 /// Says whatever it was given to say at a path, and keeps what it is asked.
 #[derive(Clone)]
-struct Acme {
-    url: String,
+pub struct Acme {
+    pub url: String,
     said: Arc<Mutex<HashMap<String, Value>>>,
     heard: Arc<Mutex<Vec<String>>>,
     key: Arc<Key>,
 }
 
 impl Acme {
-    async fn open() -> Self {
+    pub async fn open() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let key = Arc::new(Key::new("one"));
@@ -113,7 +113,7 @@ impl Acme {
         claims
     }
 
-    fn token(&self, sub: &str, more: Value) -> String {
+    pub fn token(&self, sub: &str, more: Value) -> String {
         self.key.sign(&self.claims(sub, more))
     }
 
@@ -132,7 +132,7 @@ impl Acme {
     }
 }
 
-fn providers(url: &str, more: &[(&str, &str)]) -> OAuthProviders {
+pub fn providers(url: &str, more: &[(&str, &str)]) -> OAuthProviders {
     let names = ["apple", "azure", "discord", "facebook", "github", "gitlab", "google", "keycloak"];
     let mut vars: HashMap<String, String> = HashMap::new();
     let all = format!("{},custom:acme", names.join(","));
@@ -1018,11 +1018,11 @@ fn reads_providers() {
         ),
         (
             read(&[("PROVIDERS", "myspace")]).unwrap_err(),
-            "myspace: want one of apple, azure, discord, facebook, github, gitlab, google, keycloak or custom:<name>",
+            "entry 1: want one of apple, azure, discord, facebook, github, gitlab, google, keycloak or custom:<name>",
         ),
         (
             read(&[("PROVIDERS", "custom:")]).unwrap_err(),
-            "custom:: want one of apple, azure, discord, facebook, github, gitlab, google, keycloak or custom:<name>",
+            "entry 1: want one of apple, azure, discord, facebook, github, gitlab, google, keycloak or custom:<name>",
         ),
         (
             with(("GITHUB_URL", "github.example")),

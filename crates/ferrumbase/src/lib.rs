@@ -28,6 +28,7 @@ mod plain_urls;
 mod proxy;
 mod realtime;
 mod rest;
+mod signing;
 mod storage;
 
 use std::sync::Arc;
@@ -42,7 +43,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 
-pub use auth::{EncryptionKeys, Mail, OAuthProviders};
+pub use auth::{AuthHooks, EncryptionKeys, Mail, OAuthProviders};
 pub use bootstrap::{MigrateError, bootstrap, migrate};
 pub use client::{Context, ServiceError, Session, User};
 pub use config::{Backend, Config, ConfigError, S3Key};
@@ -50,6 +51,7 @@ pub use db::Caller;
 pub use functions::{Access, EdgeFunctions};
 pub use gateway::ClientAddr;
 pub use keys::{PUBLISHABLE_PREFIX, SECRET_PREFIX, generate as generate_key};
+pub use signing::{SigningKeys, generate as generate_signing_key};
 pub use sqlx;
 
 use auth::Auth;
@@ -81,7 +83,7 @@ impl Ferrumbase {
     /// Connects to nothing yet, so it needs no database to be up. Must run inside a Tokio runtime.
     pub fn new(config: Config) -> Result<Self, sqlx::Error> {
         let pool = db::pool(config.database_url.as_str(), config.max_connections)?;
-        let jwt = Jwt::new(&config.jwt_secret, &config.previous_jwt_secrets);
+        let jwt = Jwt::new(&config.jwt_secret, &config.previous_jwt_secrets, &config.jwt_keys);
         let keys = Arc::new(ApiKeys::new(&config, jwt.clone()));
 
         let mut native_auth = None;
@@ -96,7 +98,7 @@ impl Ferrumbase {
             Backend::Proxy(upstream) => proxied(upstream),
         };
         let rest = match &config.rest {
-            Backend::Native => Rest::new(&config, pool.clone()).router(),
+            Backend::Native => Rest::new(&config, pool.clone(), jwt.clone()).router(),
             Backend::Proxy(upstream) => proxied(upstream),
         }
         .layer(from_fn(gateway::guard_unfiltered));

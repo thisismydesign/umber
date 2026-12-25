@@ -73,13 +73,13 @@ pub async fn otp(
                 user_metadata: body["data"].as_object(),
                 ..NewUser::default()
             };
-            let (user, new) = new.rehearse(&auth.pool).await?;
+            let (user, new) = auth.expected(new, &device).await?;
             (user, Some(new))
         }
     };
     let confirmed = user.email_confirmed_at.is_some() || !auth.confirms();
     let kind = if confirmed { MAGIC_LINK } else { CONFIRMATION };
-    sent(auth.post(&user, new, &kind, challenge.as_ref(), &return_to).await)
+    sent(auth.post(&user, new, &kind, challenge.as_ref(), &return_to, &device).await)
 }
 
 /// A link to sign in with and choose another password.
@@ -95,7 +95,9 @@ pub async fn recover(
     auth.limit(device.address)?;
     let _claim = mailer.claim(&email)?;
     match auth.find(&email).await? {
-        Some(user) => sent(auth.post(&user, None, &RECOVERY, challenge.as_ref(), &return_to).await),
+        Some(user) => {
+            sent(auth.post(&user, None, &RECOVERY, challenge.as_ref(), &return_to, &device).await)
+        }
         None => Ok(nothing()),
     }
 }
@@ -126,7 +128,9 @@ pub async fn resend(
         _ => (EMAIL_CHANGE, user.filter(|user| !user.new_email.is_empty())),
     };
     match user {
-        Some(user) => sent(auth.post(&user, None, &kind, challenge.as_ref(), &return_to).await),
+        Some(user) => {
+            sent(auth.post(&user, None, &kind, challenge.as_ref(), &return_to, &device).await)
+        }
         None => Ok(nothing()),
     }
 }
@@ -134,6 +138,7 @@ pub async fn resend(
 pub async fn invite(
     State(auth): Shared,
     _: Admin,
+    device: Device,
     ReturnTo(return_to): ReturnTo,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
@@ -146,11 +151,11 @@ pub async fn invite(
         None => {
             let user_metadata = body["data"].as_object();
             let new = NewUser { email: &email, user_metadata, ..NewUser::default() };
-            let (user, new) = new.rehearse(&auth.pool).await?;
+            let (user, new) = auth.expected(new, &device).await?;
             (user, Some(new))
         }
     };
-    let user = auth.post(&user, new, &INVITE, None, &return_to).await?;
+    let user = auth.post(&user, new, &INVITE, None, &return_to, &device).await?;
     Ok(Json(user).into_response())
 }
 
@@ -158,6 +163,7 @@ pub async fn invite(
 pub async fn reauthenticate(
     State(auth): Shared,
     signed_in: SignedIn,
+    device: Device,
 ) -> Result<Response, AuthError> {
     let (mailer, user) = (auth.mailer()?, signed_in.user);
     if user.email.is_empty() {
@@ -170,7 +176,7 @@ pub async fn reauthenticate(
     }
     let _claim = mailer.claim(&user.email)?;
     let user = auth.again(&user).await?;
-    sent(auth.post(&user, None, &REAUTHENTICATION, None, "").await)
+    sent(auth.post(&user, None, &REAUTHENTICATION, None, "", &device).await)
 }
 
 impl Auth {

@@ -21,6 +21,9 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | `signInWithOAuth` with Apple, Azure, Discord, Facebook, GitHub, GitLab, Google, Keycloak and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session | with `FERRUMBASE_OAUTH_PROVIDERS` |
 | `signInWithIdToken` for those that make ID tokens: Apple, Azure, Facebook, Google, Keycloak and `custom:<name>` | yes |
 | `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `FERRUMBASE_ENABLE_MANUAL_LINKING` |
+| Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `FERRUMBASE_JWT_KEYS` |
+| Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `before_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
+| Hooks `send_sms` and `after_user_created` | refused at start |
 | Other providers, changing them while the server runs, an invitation accepted with one | refused |
 | SMS and phone, SSO, passkeys, soft deletion | `501` |
 
@@ -134,7 +137,12 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - A lossless WebP of more than about 2.8 MB cannot be transformed, nor one whose transparency alone takes that much; less if it is large in pixels too. Its codes may unpack to 180 times their size.
 - CMYK images without a colour profile come out brighter.
 
-- Sessions are signed with the shared secret (HS256), never with an asymmetric key, so `/.well-known/jwks.json` is empty and `getClaims` asks the server.
+- Without `FERRUMBASE_JWT_KEYS` sessions are signed with the shared secret, so `/.well-known/jwks.json` is empty and `getClaims` asks the server. With it, API roles and storage links are still signed with the secret.
+- Signing keys are for ES256, RS256 or HS256; ES512, RS512, EdDSA and keys in AWS KMS stop the server at start. The secret is accepted beside them without being among them; GoTrue then wants it in the list.
+- What a hook elsewhere refuses leaves nothing behind, and nothing in the database waits for it: what it is asked about has been tried and undone. An account that keeps changing meanwhile is `409`. So is every new one if a trigger gives it something else each time, such as a random id in `raw_app_meta_data`: with a token hook over HTTP, set that in the hook, in an `after insert` trigger, or from the user's own id. GoTrue keeps its transaction open.
+- An HTTP hook MUST have a secret. Its signatures are separated by a space, as Standard Webhooks has it; GoTrue puts a comma too, with which the first of two does not verify. A call that is repeated keeps its `webhook-id`.
+- A hook that refuses with an `http_code` that is no error answers `500`; GoTrue answers with that code. One that decides neither to `continue` nor to `reject` fails, and so does an `error` without a message, which GoTrue lets pass.
+- The user a `before_user_created` hook hears of is as they will be, with identities, dates and role; GoTrue leaves those empty.
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.
 - PostgreSQL's JIT is off for every connection of the server, whatever the database or role sets, since `statement_timeout` does not end it. Sums over millions of rows take 10 to 50% longer.
 - Decimals come with zeros up to four places, `4.5000` for `4.50`, and whole floats as `-2.0`. They are the same JSON numbers.
@@ -194,7 +202,7 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - It may not run programs or load libraries. Supabase words that refusal differently, and stops `Deno.env.set`, which works here.
 - One that fails before it serves answers `503`, `BOOT_ERROR`; Supabase says `500`, `WORKER_ERROR` when it threw. One that crashes while it answers gives `500`, `WORKER_ERROR`; Supabase an empty `503`.
 - `SUPABASE_DB_URL` logs in as `authenticator` and acts as `service_role`; Supabase's is `postgres`.
-- `SUPABASE_JWKS` has no keys, since the shared secret is not for functions to know. One that verifies tokens itself SHOULD ask `auth.getUser`.
+- `SUPABASE_JWKS` has the keys of `FERRUMBASE_JWT_KEYS`, and none without it, since the shared secret is not for functions to know. One that verifies tokens itself SHOULD then ask `auth.getUser`.
 - Computing is limited by time, not by CPU: a process that does nothing else for five seconds ends with `546`, `WORKER_LIMIT`. Supabase allows two seconds of CPU per request.
 - `os.networkInterfaces()` is refused.
 - `request.signal` aborts when the caller leaves while the answer is going out, not also when it is out.

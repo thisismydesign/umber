@@ -10,7 +10,7 @@ use sqlx::{Connection, PgConnection};
 const PASSWORD: &str = "a long password";
 
 /// What an authenticator shows, `off` periods from now.
-fn code(secret: &str, off: i64) -> String {
+pub fn code(secret: &str, off: i64) -> String {
     let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     let bits = secret.chars().map(|c| format!("{:05b}", letters.find(c).unwrap()));
     let bits: String = bits.collect();
@@ -450,7 +450,13 @@ async fn switches_factors_off() {
 
 /// What the server logs on this thread.
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+pub struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Log {
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
 
 impl std::io::Write for Log {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -473,7 +479,7 @@ async fn says_when_no_key_opens_a_password() {
     let sealed = r#"{"key_id":"lost","alg":"aes-gcm-hkdf","data":"AAAA","nonce":"AAAA"}"#;
     app.database.run(&format!("update auth.users set encrypted_password = '{sealed}'")).await;
     assert_eq!(sign_in(&app).await["error_code"], "invalid_credentials");
-    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let logged = log.text();
     assert!(
         logged.contains("no key in FERRUMBASE_ENCRYPTION_KEYS opens this password"),
         "{logged}"

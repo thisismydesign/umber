@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
-use ferrumbase::{Config, Ferrumbase, PUBLISHABLE_PREFIX, SECRET_PREFIX, generate_key};
+use ferrumbase::{
+    Config, Ferrumbase, PUBLISHABLE_PREFIX, SECRET_PREFIX, generate_key, generate_signing_key,
+};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
@@ -14,6 +16,7 @@ use tracing_subscriber::EnvFilter;
 const USAGE: &str = "\
 Usage: ferrumbase <command>
 
+  keys signing           print a new key that signs sessions, for FERRUMBASE_JWT_KEYS
   keys                   print a new JWT secret and API keys, as environment variables
   migrate [directory]    prepare the database, then apply the directory's migrations
   serve                  serve the API on FERRUMBASE_LISTEN (default 127.0.0.1:8000)
@@ -46,6 +49,7 @@ async fn run(arguments: &[String]) -> Result<()> {
             println!("FERRUMBASE_S3_ACCESS_KEY_ID={}", generate_key(""));
             println!("FERRUMBASE_S3_SECRET_ACCESS_KEY={}", generate_key(""));
         }
+        ["keys", "signing"] => println!("{}", generate_signing_key()),
         ["migrate"] => prepare(None).await?,
         ["migrate", directory] => prepare(Some(directory.into())).await?,
         ["serve"] => {
@@ -98,7 +102,7 @@ async fn serve() -> Result<()> {
     let address = std::env::var("FERRUMBASE_LISTEN").unwrap_or_else(|_| "127.0.0.1:8000".into());
     let app = Ferrumbase::new(Config::from_env()?)?;
     let listener =
-        TcpListener::bind(&address).await.with_context(|| format!("cannot listen on {address}"))?;
+        TcpListener::bind(&address).await.context("cannot listen where FERRUMBASE_LISTEN says")?;
     let address = listener.local_addr()?;
     let serving = app.serve(listener);
     println!("Listening on http://{address}");

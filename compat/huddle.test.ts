@@ -1,7 +1,7 @@
 // Two people use Huddle in a browser, against a disposable database.
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,13 +23,21 @@ let ada: Page;
 let bo: Page;
 const problems: string[] = [];
 
+const make = ["keys", "signing"];
+const signing = execFileSync(join(root, "target/release/ferrumbase"), make).toString();
 const huddle = (env: Record<string, string> = {}, options: Options = {}) =>
   start("native", {
     ...options,
     binary: join(root, "target/release/huddle"),
     migrate: join(root, "target/release/ferrumbase"),
     migrations: join(root, "examples/huddle/migrations"),
-    env: { FERRUMBASE_ENABLE_SIGNUP: "true", FERRUMBASE_ENABLE_ANONYMOUS: "true", ...env },
+    env: {
+      FERRUMBASE_ENABLE_SIGNUP: "true",
+      FERRUMBASE_ENABLE_ANONYMOUS: "true",
+      FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN: "pg-functions://postgres/public/name_in_token",
+      FERRUMBASE_JWT_KEYS: signing,
+      ...env,
+    },
   });
 
 before(async () => {
@@ -91,6 +99,7 @@ const MARKUP = "Pack <img src=x onerror=document.title=1>";
 
 test("starts a list and puts tasks on it", async () => {
   await signUp(ada, "Ada");
+  await ada.getByText("Hello, Ada").waitFor();
   await ada.getByLabel("New list").fill("Trip to Rome");
   await ada.getByLabel("New list").press("Enter");
   await ada.getByLabel("New list").press("Enter");

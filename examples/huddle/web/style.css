@@ -115,6 +115,10 @@ nav .list.current {
   border-color: var(--line);
   font-weight: 600;
 }
+nav .greeting {
+  margin: 0 0 0.4rem;
+  color: var(--soft);
+}
 nav form.row {
   flex-wrap: nowrap;
   margin-bottom: auto;

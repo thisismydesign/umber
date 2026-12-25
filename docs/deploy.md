@@ -72,7 +72,7 @@ WantedBy=multi-user.target
 | --- | --- | --- |
 | `DATABASE_URL` | required | Logs in as `authenticator`. `migrate` gives the service roles this password |
 | `ADMIN_DATABASE_URL` | | A superuser on the same database, for `migrate` |
-| `FERRUMBASE_JWT_SECRET` | required | At least 32 characters |
+| `FERRUMBASE_JWT_SECRET` | required | At least 32 characters. `docker run --env-file` keeps quotes; around this, the previous ones and `FERRUMBASE_STORAGE_DIR` they are then part of the value, and around any other they stop the server |
 | `FERRUMBASE_PREVIOUS_JWT_SECRETS` | | Still accepted, never signed with |
 | `FERRUMBASE_PUBLISHABLE_KEYS`, `FERRUMBASE_SECRET_KEYS` | required | Comma-separated; the first is the one handlers get |
 | `FERRUMBASE_LISTEN` | `127.0.0.1:8000` | |
@@ -100,6 +100,8 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MFA_TOTP_VERIFY` | `true` | They may use the ones they have |
 | `FERRUMBASE_MFA_MAX_FACTORS` | `10` | Second factors per person |
 | `FERRUMBASE_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators in the database; see [Keys](#keys) |
+| `FERRUMBASE_JWT_KEYS` | | Keys that sign sessions so that others can verify them: JSON, or the path of a file with it; see [Keys](#keys) |
+| `FERRUMBASE_HOOK_<NAME>` | | What Auth asks before it goes on; see [Hooks](#hooks) |
 | `FERRUMBASE_OAUTH_PROVIDERS` | | Who else people may sign in with, such as `google,github,custom:acme`; see [Providers](#providers) |
 | `FERRUMBASE_ENABLE_MANUAL_LINKING` | `false` | People may add providers to the account they are signed in to, and take them away |
 | `FERRUMBASE_SMTP_URL` | | Sends mail: `smtps://user:password@host`, or `smtp://` for STARTTLS, which is then required; `?tls=none` goes without. Percent-encode the user and password. TLS needs the system's CA certificates, which `postgres:17` does not have |
@@ -150,6 +152,17 @@ With `FERRUMBASE_SMTP_URL` set, signing up waits for the address to be confirmed
 - The application gets the provider's tokens once, with the session. They are not kept.
 - Providers are reached over TLS, which needs the system's CA certificates. `postgres:17` has none, and the server does not start without. What an issuer says about itself is asked anew once it is an hour old, and used for up to a day while it does not answer.
 
+## Hooks
+
+Auth can ask before it goes on, as on Supabase: `FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN`, `…_SEND_EMAIL`, `…_BEFORE_USER_CREATED`, `…_MFA_VERIFICATION_ATTEMPT` and `…_PASSWORD_VERIFICATION_ATTEMPT` each name one of
+
+- `pg-functions://postgres/<schema>/<function>`, which takes and returns `jsonb`, within two seconds. `supabase_auth_admin` needs `usage` on the schema and `execute` on the function; take `execute` from everybody else.
+- an `https://` address, or `http://` on this machine, which answers within five seconds. `FERRUMBASE_HOOK_<NAME>_SECRETS` signs the calls: `v1,whsec_` and 24 bytes or more in base64, two of them separated by `|` while you replace one.
+
+An address needs the system's CA certificates, which `postgres:17` does not have, also when it is on this machine.
+
+What they are told and answer is [Supabase's](https://supabase.com/docs/guides/auth/auth-hooks). One that fails, is late or answers something else stops what it was asked about, so nobody signs in while the hook for tokens is down. `send_email` takes the place of `FERRUMBASE_SMTP_URL`; the limits on mail stay. The hook for passwords is asked only for accounts there are, so the time it takes tells whether there is one.
+
 ## Edge Functions
 
 Set `FERRUMBASE_FUNCTIONS_DIR`; `config.toml` is read from beside it. A function's process starts with the first request for it, which waits for its imports to be fetched when Deno has none of them yet; `deno cache` warms it up. Restart the server after changing a function.
@@ -194,6 +207,13 @@ aws --endpoint-url https://api.example/storage/v1/s3 s3 sync s3://photos backup/
 
 - To rotate an API key, add the new one to the list, move clients over, remove the old one. Of S3 pairs there is one, so its clients change with it.
 - To rotate the JWT secret, move it to `FERRUMBASE_PREVIOUS_JWT_SECRETS` and set a new one. Sessions and storage links signed before stay valid until they expire; then drop it.
+- `FERRUMBASE_JWT_KEYS` lets anybody verify a session without asking the server, as `getClaims()` and Edge Functions then do. `ferrumbase keys signing` prints a list with one key for ES256; it is what `supabase gen signing-key` writes, and those for RS256 work too. Keep it in a file only the server reads. The JWT secret is still needed.
+- To rotate a signing key without anybody being refused:
+  1. Add the new one with `"key_ops": ["verify"]` and restart. Wait ten minutes, until nobody has an older list of public keys.
+  2. Give the new one `["sign", "verify"]` and the old one `["verify"]`, and restart. Wait an hour (`FERRUMBASE_JWT_EXPIRY`), until every client has refreshed.
+  3. Drop the old one and restart.
+- To stop using signing keys, do steps 2 and 3 with the JWT secret as the new key: `{"kty": "oct", "alg": "HS256", "kid": "secret", "k": "…"}`, where `k` is what `printf %s "$FERRUMBASE_JWT_SECRET" | base64 -w0 | tr '+/' '-_' | tr -d =` prints. In step 3, unset `FERRUMBASE_JWT_KEYS`.
+- A key that is dropped at once, because somebody else has it, takes its access tokens with it. supabase-js refreshes by the clock, not because it is refused: whoever is signed in is refused everywhere until then, up to an hour, unless the application calls `refreshSession()`.
 - `FERRUMBASE_ENCRYPTION_KEYS` keeps the secrets of authenticators from whoever gets hold of the database or a backup. A key is 32 random bytes: `openssl rand -base64 32 | tr '+/' '-_' | tr -d =`, under an id of your choice. The first in the list seals, all of them open, and a secret sealed with another is sealed anew when it is next used. Without its key an authenticator is lost, so keep the keys, but not with the backup. They are GoTrue's `GOTRUE_SECURITY_DB_ENCRYPTION_…` keys.
 
 ## Backup, restart, rollback
@@ -210,7 +230,7 @@ aws --endpoint-url https://api.example/storage/v1/s3 s3 sync s3://photos backup/
 2. Stop writes to the old one, and run the script; its head lists the variables.
 3. Give the server Supabase's JWT secret and the same API keys, so that storage links already out keep working and clients change only the URL, or nothing if the address moves too.
 
-What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour. Refresh tokens carry over. Passwords do too, unless they were imported as Argon2 or scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Whoever has only a phone or a security key as a second factor needs an administrator to remove it.
+What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour; to spare them that, put the project's public keys, from its `/auth/v1/.well-known/jwks.json`, beside your own in `FERRUMBASE_JWT_KEYS`. Refresh tokens carry over. Passwords do too, unless they were imported as Argon2 or scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Whoever has only a phone or a security key as a second factor needs an administrator to remove it.
 
 Whoever signed in with a provider there goes on doing so. For somebody who had a password or a mailed link, "Sign in with …" for the first time is refused here until their address is shown to be theirs; see [Providers](#providers). `TRUST_CONFIRMED_ADDRESSES=1` takes the old project's word for those it confirmed after sending a mail; for a database taken over in place, `psql -f scripts/trust-confirmed-addresses.sql` does the same. The rows do not tell these cases from an opened mail, and each lets whoever holds the account share it with the owner of the address:
 
@@ -229,7 +249,7 @@ Neither is needed. Either can answer in this server's place: set its URL. The da
 Both run as native binaries on private addresses; `scripts/fetch-services.sh` downloads the versions the suite tests. Order matters:
 
 1. `ferrumbase migrate`: creates the roles both log in as, and GoTrue's schema with its migrations marked as applied.
-2. GoTrue as `supabase_auth_admin`, PostgREST as `authenticator`, both with the password in `DATABASE_URL` and the same JWT secret.
+2. GoTrue as `supabase_auth_admin`, PostgREST as `authenticator`, both with the password in `DATABASE_URL` and the same JWT secret. With `FERRUMBASE_JWT_KEYS`, GoTrue needs the same list in `GOTRUE_JWT_KEYS` with the secret as one more key, and PostgREST the public halves and the secret as a key set in `PGRST_JWT_SECRET`. GoTrue has settings of its own; this server's for Auth, hooks among them, then count for nothing.
 3. `ferrumbase serve` with `FERRUMBASE_AUTH_URL` and `FERRUMBASE_REST_URL`.
 
 `compat/lib/stack.ts` holds a complete environment for each.

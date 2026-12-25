@@ -20,7 +20,7 @@ use super::links::{ReturnTo, with_query};
 use super::oidc::Refused;
 use super::pkce::Challenge;
 use super::providers::{Kind, Provider};
-use super::sessions::{Device, OAUTH};
+use super::sessions::{Device, Issued, OAUTH};
 use super::web::Web;
 use super::{Auth, Shared, SignedIn};
 
@@ -221,10 +221,11 @@ impl Auth {
             profile.name(told);
         }
 
-        let (mut tx, user) = self.enter(provider, &profile, flow.target, &flow.return_to).await?;
         // Gone if its user changed their password meanwhile, perhaps because it was not them who left.
         let over = || stale("OAuth state not found or expired");
+        let enter = || self.enter(provider, &profile, flow.target, &flow.return_to, device);
         if flow.code {
+            let (mut tx, user) = enter().await?;
             let code: Option<String> = sqlx::query_scalar(
                 "update auth.flow_state set provider_access_token = $2, provider_refresh_token = $3,
                    user_id = $4, auth_code_issued_at = now(), updated_at = now()
@@ -240,12 +241,16 @@ impl Auth {
             tx.commit().await?;
             return Ok(with_query(&flow.return_to, &[("code", code)]));
         }
-        let ended = sqlx::query("delete from auth.flow_state where id = $1").bind(flow.id);
-        if ended.execute(&mut *tx).await?.rows_affected() == 0 {
-            return Err(over());
-        }
-        let issued = self.open_session(&mut tx, &user, OAUTH, device).await?;
-        tx.commit().await?;
+        let open = || async {
+            let (mut tx, user) = enter().await?;
+            let ended = sqlx::query("delete from auth.flow_state where id = $1").bind(flow.id);
+            if ended.execute(&mut *tx).await?.rows_affected() == 0 {
+                return Err(over());
+            }
+            let issued = self.open_session(&mut tx, &user, OAUTH, device).await?;
+            Ok((tx, issued))
+        };
+        let issued: Issued = self.settle(device, open).await?;
         let mut told = vec![
             ("access_token", issued.access_token),
             ("expires_at", issued.expires_at.to_string()),
@@ -319,12 +324,16 @@ impl Auth {
         }
         let profile = super::providers::Profile::of_token(provider.kind, &claims);
         let account = target.as_ref().map(|signed_in| signed_in.user.id);
-        let (mut tx, user) = self.enter(provider, &profile, account, &self.site_url).await?;
-        if let Some(signed_in) = target {
-            self.may_still_link(&mut tx, &signed_in).await?;
-        }
-        let issued = self.open_session(&mut tx, &user, OAUTH, &device).await?;
-        tx.commit().await?;
+        let open = || async {
+            let (mut tx, user) =
+                self.enter(provider, &profile, account, &self.site_url, &device).await?;
+            if let Some(signed_in) = &target {
+                self.may_still_link(&mut tx, signed_in).await?;
+            }
+            let issued = self.open_session(&mut tx, &user, OAUTH, &device).await?;
+            Ok((tx, issued))
+        };
+        let issued = self.settle(&device, open).await?;
         Ok(self.answer(&issued))
     }
 }

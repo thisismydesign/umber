@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection, postgres::PgConnectOptions};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
 use url::Url;
 
 const ROLES: &str = include_str!("../sql/roles.sql");
@@ -88,7 +88,7 @@ pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<String>, M
 }
 
 async fn connect(url: &str) -> Result<PgConnection, sqlx::Error> {
-    url.parse::<PgConnectOptions>()?.disable_statement_logging().connect().await
+    crate::db::options(url)?.connect().await
 }
 
 async fn apply(

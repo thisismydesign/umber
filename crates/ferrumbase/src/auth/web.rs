@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::http::{Request, header};
+use axum::http::{Request, Response, header};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::{BodyExt, Full, Limited};
@@ -30,11 +30,19 @@ impl Web {
         Ok(Self(Client::builder(TokioExecutor::new()).build(connector.enable_http1().build())))
     }
 
+    /// Whatever the answer is, once it begins. Callers MUST bound the time.
+    pub async fn send(
+        &self,
+        request: Request<Full<Bytes>>,
+    ) -> Result<Response<hyper::body::Incoming>, String> {
+        self.0.request(request).await.map_err(|e| format!("{e:?}"))
+    }
+
     /// The answer, if it is one; otherwise what is wrong, for the log.
     async fn ask(&self, request: Request<Full<Bytes>>) -> Result<Value, String> {
         let url = request.uri().clone();
         let answered = async {
-            let response = self.0.request(request).await.map_err(|e| format!("{e:?}"))?;
+            let response = self.send(request).await?;
             let status = response.status();
             let body = Limited::new(response.into_body(), LIMIT).collect().await;
             let body = body.map_err(|e| e.to_string())?.to_bytes();

@@ -3,11 +3,14 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
-use ferrumbase::{Backend, Caller};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ferrumbase::{Access, Backend, Caller};
+use jsonwebtoken::{EncodingKey, Header, encode};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use ferrumbase_testing::{App, PUBLISHABLE_KEY, SECRET_KEY, sign};
+use ferrumbase_testing::{App, JWT_SECRET, PUBLISHABLE_KEY, SECRET_KEY, sign};
 
 async fn listen(router: Router) -> Backend {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -107,6 +110,54 @@ async fn turns_keys_into_roles() {
     }
     let keyless = app.call("GET", "/rest/v1/lists").send().await;
     assert_eq!(keyless.json()["message"], "No API key found in request");
+}
+
+/// GoTrue may give the secret a name, and whoever stops using a key of their own signs with the secret under one.
+#[tokio::test]
+async fn takes_a_token_signed_with_a_secret_under_any_name() {
+    const OLD: &str = "the-secret-before-this-one-was-as-long";
+    let app = App::with(
+        |config| config.previous_jwt_secrets = vec![OLD.into()],
+        |app| {
+            app.function("members", Access::Session, |_| Router::new().route("/", get(|| async {})))
+        },
+    )
+    .await;
+    app.context.create_user("ada@x.test", "a long password").await.unwrap();
+    let session = app.context.mint_session("ada@x.test").await.unwrap().access_token;
+    let claims: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(session.split('.').nth(1).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let message = json!({ "topic": "a", "event": "b", "payload": {} });
+    for (secret, kid, passes) in [
+        (JWT_SECRET, None, true),
+        (JWT_SECRET, Some("any"), true),
+        (OLD, Some("any"), true),
+        (OLD, Some(""), true),
+        ("a-secret-that-nobody-here-has-ever-had", Some("any"), false),
+    ] {
+        let header = Header { kid: kid.map(str::to_owned), ..Header::default() };
+        let token = encode(&header, &claims, &EncodingKey::from_secret(secret.as_bytes())).unwrap();
+        for (method, path, body) in [
+            ("GET", "/rest/v1/lists", json!(null)),
+            ("POST", "/graphql/v1", json!({ "query": "{ __typename }" })),
+            ("GET", "/auth/v1/user", json!(null)),
+            ("POST", "/storage/v1/object/list/images", json!({ "prefix": "" })),
+            ("POST", "/realtime/v1/api/broadcast", json!({ "messages": [message] })),
+            ("GET", "/functions/v1/members", json!(null)),
+        ] {
+            let call = app.call(method, path).key(PUBLISHABLE_KEY).token(&token);
+            let answer = call.json(body).send().await;
+            let said = String::from_utf8_lossy(&answer.bytes);
+            assert_eq!(
+                answer.status.is_success(),
+                passes,
+                "{path} {kid:?}: {} {said}",
+                answer.status
+            );
+        }
+    }
 }
 
 #[tokio::test]

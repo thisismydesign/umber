@@ -23,4 +23,5 @@ CLAUDE.local.md
 
 # Huddle, the example
 examples/huddle/.huddle.env
+examples/huddle/.signing_keys.json
 examples/huddle/storage/

@@ -39,9 +39,17 @@ impl Caller {
     }
 }
 
+/// How to reach the database `url` names. What the driver says of one it cannot read repeats part of it.
+pub fn options(url: &str) -> Result<PgConnectOptions, sqlx::Error> {
+    let options = url.parse::<PgConnectOptions>().map_err(|_| {
+        let want = "want postgres://user:password@host:port/database, and only parameters PostgreSQL knows";
+        sqlx::Error::Configuration(want.into())
+    })?;
+    Ok(options.disable_statement_logging())
+}
+
 /// Connects on first use, so the server starts while the database is still coming up.
 pub fn pool(url: &str, max_connections: u32) -> Result<PgPool, sqlx::Error> {
-    let options = url.parse::<PgConnectOptions>()?.disable_statement_logging();
     Ok(PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(10))
@@ -50,7 +58,7 @@ pub fn pool(url: &str, max_connections: u32) -> Result<PgPool, sqlx::Error> {
         .after_connect(|connection, _| {
             Box::pin(async { connection.execute("set jit = off").await.map(drop) })
         })
-        .connect_lazy_with(options))
+        .connect_lazy_with(options(url)?))
 }
 
 /// Everything set here is local to the transaction, so the connection goes back to the pool as it came.

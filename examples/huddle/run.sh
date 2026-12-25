@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Huddle on this machine: its own PostgreSQL in Docker, or the one ADMIN_DATABASE_URL names. Keys stay in .huddle.env.
+# Huddle on this machine: its own PostgreSQL in Docker, or the one ADMIN_DATABASE_URL names. Keys stay in .huddle.env and .signing_keys.json.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -18,8 +18,12 @@ env=examples/huddle/.huddle.env
 }
 # From before there was one.
 grep -q S3_ACCESS_KEY_ID $env || target/release/ferrumbase keys | grep S3_ >> $env
+keys=examples/huddle/.signing_keys.json
+[ -f $keys ] || (umask 077 && target/release/ferrumbase keys signing > $keys)
 set -a
 . $env
+FERRUMBASE_JWT_KEYS=$keys
+FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN=pg-functions://postgres/public/name_in_token
 DATABASE_URL="postgres://authenticator:$DATABASE_PASSWORD@${ADMIN_DATABASE_URL##*@}"
 FERRUMBASE_ENABLE_SIGNUP=${FERRUMBASE_ENABLE_SIGNUP:-true}
 FERRUMBASE_ENABLE_ANONYMOUS=${FERRUMBASE_ENABLE_ANONYMOUS:-true}

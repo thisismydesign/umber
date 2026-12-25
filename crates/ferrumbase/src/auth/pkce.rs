@@ -1,6 +1,8 @@
 //! PKCE: a link brings a code instead of a session, and the code is worth nothing without the secret that the client
 //! which asked for the link kept to itself.
 
+use std::sync::{Mutex, PoisonError};
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -8,12 +10,12 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::Auth;
 use super::error::AuthError;
-use super::sessions::Device;
+use super::sessions::{Device, Issued};
 use super::users::User;
 
 /// Marks a token whose link brings a code.
@@ -137,6 +139,26 @@ impl Auth {
             let message = "invalid request: both auth code and code verifier should be non-empty";
             return Err(AuthError::invalid(message));
         };
+        let theirs = Mutex::default();
+        let open = || self.trade_code(code, verifier, &device, &theirs);
+        let mut session = self.session(&self.settle(&device, open).await?);
+        let theirs: [String; 2] = theirs.into_inner().unwrap_or_default();
+        for (name, token) in ["provider_token", "provider_refresh_token"].into_iter().zip(theirs) {
+            if !token.is_empty() {
+                session[name] = json!(token);
+            }
+        }
+        Ok(Json(session).into_response())
+    }
+
+    /// Leaves what a provider gave, for the application to call it with, in `theirs`.
+    async fn trade_code(
+        &self,
+        code: &str,
+        verifier: &str,
+        device: &Device,
+        theirs: &Mutex<[String; 2]>,
+    ) -> Result<(Transaction<'static, Postgres>, Issued), AuthError> {
         let missing = || {
             let message = "invalid flow state, no valid flow state found";
             AuthError::new(StatusCode::NOT_FOUND, "flow_state_not_found", message)
@@ -161,7 +183,7 @@ impl Auth {
         .bind(EXPIRY)
         .fetch_optional(&mut *tx)
         .await?;
-        let (flow, user, challenge, hashing, method, fresh, theirs) = flow.ok_or_else(missing)?;
+        let (flow, user, challenge, hashing, method, fresh, given) = flow.ok_or_else(missing)?;
         if !fresh {
             let message = "invalid flow state, flow state has expired";
             return Err(AuthError::unprocessable("flow_state_expired", message));
@@ -179,14 +201,8 @@ impl Auth {
             .execute(&mut *tx)
             .await?;
         let user = User::by_id(&mut tx, user.unwrap_or_default()).await?.ok_or_else(missing)?;
-        let issued = self.open_session(&mut tx, &user, &method, &device).await?;
-        tx.commit().await?;
-        let mut session = self.session(&issued);
-        for (name, token) in ["provider_token", "provider_refresh_token"].into_iter().zip(theirs) {
-            if !token.is_empty() {
-                session[name] = json!(token);
-            }
-        }
-        Ok(Json(session).into_response())
+        let issued = self.open_session(&mut tx, &user, &method, device).await?;
+        *theirs.lock().unwrap_or_else(PoisonError::into_inner) = given;
+        Ok((tx, issued))
     }
 }

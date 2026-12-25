@@ -51,11 +51,13 @@ export type Options = {
   env?: Record<string, string>;
   /** The same for GoTrue, where it answers. */
   gotrue?: Record<string, string>;
+  /** Instead of the secret, a key set for PostgREST to verify tokens with. */
+  jwks?: string;
   /** Serve here rather than on a free port. */
   port?: number;
 };
 
-const JWT_SECRET = "super-secret-jwt-token-with-at-least-32-characters-long";
+export const JWT_SECRET = "super-secret-jwt-token-with-at-least-32-characters-long";
 const PUBLISHABLE_KEY = "sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH";
 const SECRET_KEY = "sb_secret_N7UND0UgjKTVK-Uodkm0Hg_xSvEMPvz";
 /** What the Supabase CLI gives every local stack. */
@@ -190,7 +192,7 @@ async function startFerrumbase(
           PGRST_DB_EXTRA_SEARCH_PATH: "public,extensions",
           PGRST_DB_MAX_ROWS: "1000",
           PGRST_DB_ANON_ROLE: "anon",
-          PGRST_JWT_SECRET: JWT_SECRET,
+          PGRST_JWT_SECRET: options.jwks ?? JWT_SECRET,
           PGRST_SERVER_HOST: "127.0.0.1",
           PGRST_SERVER_PORT: String(at),
           PGRST_ADMIN_SERVER_PORT: String(adminAt),

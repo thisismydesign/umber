@@ -1,10 +1,12 @@
 //! Who else vouches for people, how each is asked, and what it says of them.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use ring::hmac;
 use serde_json::{Map, Value, json};
 use url::Url;
+use uuid::Uuid;
 
 use super::oidc::{Known, Refused};
 use super::users::address;
@@ -55,7 +57,9 @@ impl OAuthProviders {
         let invalid = |problem: String| ConfigError::Invalid(NAMES, problem);
         let var = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
         let mut all: Vec<Arc<Provider>> = vec![];
-        for name in crate::config::list(&var(NAMES).unwrap_or_default()) {
+        for (index, name) in
+            crate::config::list(&var(NAMES).unwrap_or_default()).into_iter().enumerate()
+        {
             let same =
                 |c: char| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' };
             let prefix = format!("FERRUMBASE_OAUTH_{}", name.chars().map(same).collect::<String>());
@@ -79,7 +83,8 @@ impl OAuthProviders {
                 }
                 _ => {
                     return Err(invalid(format!(
-                        "{name}: want one of apple, azure, discord, facebook, github, gitlab, google, keycloak or custom:<name>"
+                        "entry {}: want one of apple, azure, discord, facebook, github, gitlab, google, keycloak or custom:<name>",
+                        index + 1
                     )));
                 }
             };
@@ -155,6 +160,10 @@ pub struct Profile {
     pub subject: String,
     pub emails: Vec<Email>,
     pub claims: Map<String, Value>,
+    /// Who they become here if they are new, however often that is tried.
+    pub newcomer: Uuid,
+    /// Whether the hook that hears of new people let them in.
+    pub welcome: AtomicBool,
 }
 
 /// A string, a number as one, or nothing.
@@ -180,7 +189,13 @@ impl Profile {
             Some(Email { address: address(email).ok()?, verified, primary })
         });
         let subject = claims.get("sub").map(text).unwrap_or_default();
-        let mut profile = Self { subject, emails: emails.collect(), claims };
+        let mut profile = Self {
+            subject,
+            emails: emails.collect(),
+            claims,
+            newcomer: Uuid::new_v4(),
+            welcome: AtomicBool::new(false),
+        };
         let email = profile.email().cloned();
         profile.claims.insert(
             "email_verified".into(),

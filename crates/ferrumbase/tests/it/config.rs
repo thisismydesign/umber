@@ -1,6 +1,9 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use ferrumbase::{Backend, Config, ConfigError};
+
+use crate::factors::Log;
 
 const REQUIRED: [(&str, &str); 4] = [
     ("DATABASE_URL", "postgres://authenticator:pw@db:5432/app"),
@@ -33,6 +36,22 @@ fn needs_only_a_database_a_secret_and_keys() {
     }
     let missing = Config::from_env().map(drop).unwrap_err();
     assert_eq!(missing, ConfigError::Missing("DATABASE_URL"));
+}
+
+#[test]
+fn reads_keys_and_hooks() {
+    let keys = ferrumbase::generate_signing_key();
+    let hook = ("FERRUMBASE_HOOK_SEND_EMAIL", "pg-functions://postgres/public/send");
+    let config =
+        read(&[("FERRUMBASE_JWT_KEYS", &keys), hook, ("FERRUMBASE_MAIL_AUTOCONFIRM", "true")]);
+    let refused = error(&[hook, ("FERRUMBASE_MAIL_TEMPLATES", ".")]);
+    assert!(refused.ends_with("a hook sends the mail, so there is nothing to replace"));
+    // It sends without a server, and otherwise mail is what it always is.
+    assert!(config.ok().unwrap().mail.unwrap().autoconfirm);
+    let error = error(&[("FERRUMBASE_JWT_KEYS", "/no/such/file")]);
+    let expected =
+        "FERRUMBASE_JWT_KEYS: neither JSON nor a file that can be read: entity not found";
+    assert_eq!(error, expected);
 }
 
 #[test]
@@ -192,12 +211,12 @@ fn says_what_is_wrong_with_how_mail_is_sent() {
         ("FERRUMBASE_SMTP_URL", "https://smtp.example", "want smtp:// or smtps://"),
         ("FERRUMBASE_SMTP_URL", "smtp://smtp.example?tls=maybe", "want smtp:// or smtps://"),
         ("FERRUMBASE_SMTP_URL", "smtps://smtp.example?tls=none", "want smtp:// or smtps://"),
-        ("FERRUMBASE_MAIL_FROM", "An App", "FERRUMBASE_MAIL_FROM: An App"),
+        ("FERRUMBASE_MAIL_FROM", "An App", "FERRUMBASE_MAIL_FROM: want Name <address>"),
         ("FERRUMBASE_MAIL_AUTOCONFIRM", "yes", "`true` or `false`"),
         ("FERRUMBASE_MAIL_DOUBLE_CONFIRM", "yes", "`true` or `false`"),
         ("FERRUMBASE_MAIL_FREQUENCY", "1m", "invalid digit"),
         ("FERRUMBASE_MAIL_RATE_LIMIT", "-1", "invalid digit"),
-        ("FERRUMBASE_MAIL_TEMPLATES", "/nowhere", "/nowhere: No such file"),
+        ("FERRUMBASE_MAIL_TEMPLATES", "/nowhere", "FERRUMBASE_MAIL_TEMPLATES: No such file"),
     ] {
         let error = error(&[SMTP, FROM, (name, value)]);
         assert!(error.contains(message), "{name}={value}: {error}");
@@ -217,4 +236,112 @@ fn keeps_keys_out_of_what_it_says() {
         let error = error(&[("FERRUMBASE_ENCRYPTION_KEYS", &keys)]);
         assert!(error.contains(message) && !error.contains(KEY), "{error}");
     }
+}
+
+/// Every variable there is, by what the documentation lists.
+fn names() -> Vec<String> {
+    let mut names = vec!["DATABASE_URL".to_owned()];
+    for (at, _) in DEPLOY.match_indices("FERRUMBASE_") {
+        let name: String =
+            DEPLOY[at..].chars().take_while(|c| c.is_ascii_uppercase() || *c == '_').collect();
+        // `FERRUMBASE_OAUTH_<NAME>_…` is any of those below.
+        if !names.contains(&name) && !name.ends_with('_') {
+            names.push(name);
+        }
+    }
+    for setting in ["CLIENT_ID", "CLIENT_SECRET", "URL", "EMAIL_OPTIONAL"] {
+        names.push(format!("FERRUMBASE_OAUTH_GITHUB_{setting}"));
+    }
+    for hook in ["CUSTOM_ACCESS_TOKEN", "SEND_EMAIL", "SEND_SMS", "AFTER_USER_CREATED"] {
+        names.push(format!("FERRUMBASE_HOOK_{hook}"));
+        names.push(format!("FERRUMBASE_HOOK_{hook}_SECRETS"));
+    }
+    names
+}
+const DEPLOY: &str = include_str!("../../../../docs/deploy.md");
+
+/// So that the others are looked at.
+const WORKING: [(&str, &str); 7] = [
+    SMTP,
+    FROM,
+    ("FERRUMBASE_OAUTH_PROVIDERS", "github"),
+    ("FERRUMBASE_OAUTH_GITHUB_CLIENT_ID", "a"),
+    ("FERRUMBASE_OAUTH_GITHUB_CLIENT_SECRET", "b"),
+    ("FERRUMBASE_HOOK_SEND_EMAIL", "https://x.test"),
+    ("FERRUMBASE_HOOK_SEND_EMAIL_SECRETS", "v1,whsec_aSBhbSBhIHNlY3JldCBmb3IgdGVzdHMgYWxvbmU="),
+];
+
+#[test]
+fn keeps_the_quotes_somebody_may_run_with_and_says_so() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let [now, before] =
+        ["'a-secret-that-runs-somewhere-today'", "\"the-one-that-was-in-use-before-it\""];
+    let config = read(&[
+        ("FERRUMBASE_JWT_SECRET", now),
+        ("FERRUMBASE_PREVIOUS_JWT_SECRETS", before),
+        ("FERRUMBASE_STORAGE_DIR", "'/data'"),
+    ]);
+    let config = config.ok().unwrap();
+    assert_eq!(
+        (config.jwt_secret.as_str(), &config.previous_jwt_secrets[..]),
+        (now, &[before.to_owned()][..])
+    );
+    assert_eq!(config.storage_dir, std::path::Path::new("'/data'"));
+    let logged = log.text();
+    for name in [
+        "around FERRUMBASE_JWT_SECRET are",
+        "around FERRUMBASE_PREVIOUS_JWT_SECRETS are",
+        "around FERRUMBASE_STORAGE_DIR are",
+    ] {
+        assert_eq!(logged.matches(name).count(), 1, "{logged}");
+    }
+    assert!(!logged.contains("today") && !logged.contains("before-it"));
+}
+
+#[test]
+fn never_repeats_what_a_variable_holds() {
+    const SECRET: &str = "s3cr3tvalue";
+    let names = names();
+    assert!(names.len() > 60, "{names:?}");
+    let mut refused = 0;
+    for name in &names {
+        for value in [
+            SECRET.to_owned(),
+            format!("https://{SECRET}@{SECRET}.test:x/{SECRET}"),
+            format!("postgres:///{SECRET}"),
+            format!("/{SECRET}/{SECRET}"),
+            format!("[{{\"kty\":\"EC\",\"d\":\"{SECRET}\"}}"),
+            format!("[{{\"kid\":\"a\",\"kty\":\"EC\",\"alg\":\"{SECRET}\",\"d\":\"{SECRET}\"}}]"),
+            format!("a={SECRET},{SECRET},{SECRET}"),
+            format!("'{SECRET}'"),
+            format!("\"[{SECRET}]\""),
+        ] {
+            let may = name.contains("_JWT_SECRET") || name == "FERRUMBASE_STORAGE_DIR";
+            let quoted = value.starts_with(['\'', '"']) && !may;
+            let vars: HashMap<_, _> = REQUIRED
+                .into_iter()
+                .chain(WORKING)
+                .chain([(name.as_str(), value.as_str())])
+                .collect();
+            let asked = Cell::new(false);
+            let read = Config::from_vars(|wanted| {
+                asked.set(asked.get() || wanted == name);
+                vars.get(wanted).map(|value| value.to_string())
+            });
+            let Err(error) = read.map(drop) else {
+                // Some are only read together with another.
+                assert!(!quoted || !asked.get(), "{name}={value}");
+                continue;
+            };
+            refused += 1;
+            let error = error.to_string();
+            assert!(!error.contains(SECRET), "{name}={value}: {error}");
+            let named = error == format!("{name}: there are quotes around it; leave them out");
+            assert!(!quoted || named, "{name}={value}: {error}");
+        }
+    }
+    assert!(refused > 150, "{refused}");
 }

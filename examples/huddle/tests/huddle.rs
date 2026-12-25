@@ -2,7 +2,9 @@ use std::path::Path;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ferrumbase::{Config, Ferrumbase};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ferrumbase::{AuthHooks, Config, Ferrumbase};
 use ferrumbase_testing::{App, PUBLISHABLE_KEY, answer, config, sign};
 use serde_json::{Value, json};
 
@@ -302,4 +304,29 @@ async fn serves_its_page_beside_the_api() {
     assert!(ask("/config.json").await.contains(PUBLISHABLE_KEY));
     assert!(!ask("/supabase.js").await.is_empty());
     assert!(ask("/auth/v1/health").await.contains("Ferrumbase"));
+}
+
+#[tokio::test]
+async fn puts_a_name_in_the_token() {
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let hook = "pg-functions://postgres/public/name_in_token";
+    let settings = |config: &mut Config| {
+        config.enable_signup = true;
+        let hooks = AuthHooks::from_vars(|name| {
+            (name == "FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN").then(|| hook.into())
+        });
+        config.auth_hooks = hooks.ok().unwrap();
+    };
+    let app = App::on(&migrations, settings, |app| huddle::extend(app, false)).await;
+    let ada =
+        json!({ "email": "ada@x.test", "password": "a long password", "data": { "name": "Ada" } });
+    let call = app.call("POST", "/auth/v1/signup").key(PUBLISHABLE_KEY).json(ada);
+    let session = call.send().await.json();
+    let token = session["access_token"].as_str().unwrap();
+    let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&claims).unwrap()["name"], "Ada");
+    // Nobody else may ask it who somebody is.
+    let event = json!({ "event": { "user_id": session["user"]["id"], "claims": {} } });
+    let asked = app.call("POST", "/rest/v1/rpc/name_in_token").token(token).json(event);
+    assert!(!asked.send().await.status.is_success());
 }

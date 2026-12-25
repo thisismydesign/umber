@@ -93,17 +93,16 @@ impl EdgeFunctions {
         env_file: Option<&Path>,
         variable: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
-        let wrong = |path: &Path, problem: &dyn std::fmt::Display| {
-            ConfigError::Invalid(DIRECTORY, format!("{}: {problem}", path.display()))
-        };
+        let wrong =
+            |problem: &dyn std::fmt::Display| ConfigError::Invalid(DIRECTORY, problem.to_string());
+        let misread = |problem: &dyn std::fmt::Display| wrong(&format!("config.toml: {problem}"));
         // Before the first request asks for it.
         let about = std::process::Command::new(deno).args(["info", "--json"]).output();
         let about = about.ok().and_then(|output| serde_json::from_slice(&output.stdout).ok());
         let Some(About { npm_cache }) = about else {
-            let problem = format!("{} does not run", deno.display());
-            return Err(ConfigError::Invalid("FERRUMBASE_DENO", problem));
+            return Err(ConfigError::Invalid("FERRUMBASE_DENO", "it does not run".into()));
         };
-        let directory = directory.canonicalize().map_err(|e| wrong(directory, &e))?;
+        let directory = directory.canonicalize().map_err(|e| wrong(&e))?;
         let project = directory.parent().unwrap_or(&directory);
         let config = project.join("config.toml");
         let mut settings: Project = match std::fs::read_to_string(&config) {
@@ -111,12 +110,12 @@ impl EdgeFunctions {
                 // Its own words quote the line, which may hold a secret.
                 let before = e.span().map_or("", |span| &text[..span.start]);
                 let line = before.matches('\n').count() + 1;
-                wrong(&config, &format!("line {line}: {}", e.message()))
+                misread(&format!("line {line}: {}", e.message()))
             })?,
             Err(e) if e.kind() == ErrorKind::NotFound => Project::default(),
-            Err(e) => return Err(wrong(&config, &e)),
+            Err(e) => return Err(misread(&e)),
         };
-        for entry in std::fs::read_dir(&directory).map_err(|e| wrong(&directory, &e))?.flatten() {
+        for entry in std::fs::read_dir(&directory).map_err(|e| wrong(&e))?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if is_slug(&name) && entry.path().join("index.ts").exists() {
                 settings.functions.entry(name).or_default();
@@ -130,17 +129,17 @@ impl EdgeFunctions {
             }
             let function = settings
                 .function(&name, project, &directory)
-                .map_err(|problem| wrong(&config, &format!("functions.{name}: {problem}")))?;
+                .map_err(|problem| misread(&format!("functions.{name}: {problem}")))?;
             functions.insert(name, function);
         }
 
         let mut secrets = BTreeMap::new();
         for (name, value) in settings.edge_runtime.secrets {
-            let unnamed = || wrong(&config, &format!("edge_runtime.secrets.{name} is not text"));
+            let unnamed = || misread(&format!("edge_runtime.secrets.{name} is not text"));
             let value = value.as_str().ok_or_else(unnamed)?;
             let value = match value.strip_prefix("env(").and_then(|rest| rest.strip_suffix(')')) {
                 Some(from) => {
-                    variable(from).ok_or_else(|| wrong(&config, &format!("{from} is not set")))?
+                    variable(from).ok_or_else(|| misread(&format!("{from} is not set")))?
                 }
                 None => value.to_owned(),
             };
@@ -238,8 +237,7 @@ fn read_secrets(
         None if default.exists() => default,
         None => return Ok(BTreeMap::new()),
     };
-    let wrong =
-        |problem: String| ConfigError::Invalid(SECRETS, format!("{}: {problem}", path.display()));
+    let wrong = |problem: String| ConfigError::Invalid(SECRETS, problem);
     let text = std::fs::read_to_string(path).map_err(|e| wrong(e.to_string()))?;
     // Not the line itself, which may hold a secret.
     parse_secrets(&text).map_err(|line| wrong(format!("line {line} is not NAME=value")))

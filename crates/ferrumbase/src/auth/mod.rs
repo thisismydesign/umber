@@ -3,6 +3,7 @@
 mod error;
 mod factors;
 mod guesses;
+mod hooks;
 mod identities;
 mod limiter;
 mod links;
@@ -47,6 +48,7 @@ use passwords::Passwords;
 use sessions::Device;
 use users::User;
 
+pub use hooks::AuthHooks;
 pub use mail::Mail;
 pub use providers::OAuthProviders;
 pub use sealed::EncryptionKeys;
@@ -83,6 +85,7 @@ pub struct Auth {
     encryption_keys: EncryptionKeys,
     providers: OAuthProviders,
     manual_linking: bool,
+    hooks: AuthHooks,
 }
 
 type Shared = State<Arc<Auth>>;
@@ -113,6 +116,7 @@ impl Auth {
             encryption_keys: config.encryption_keys.clone(),
             providers: config.oauth_providers.clone(),
             manual_linking: config.enable_manual_linking,
+            hooks: config.auth_hooks.clone(),
         }
     }
 
@@ -134,8 +138,7 @@ impl Auth {
             .route("/user/identities/{id}", delete(identities::unlink))
             .route("/health", get(health))
             .route("/settings", get(settings))
-            // Sessions are signed with a shared secret, which has no public half to publish.
-            .route("/.well-known/jwks.json", get(async || Json(json!({ "keys": [] }))))
+            .route("/.well-known/jwks.json", get(public_keys))
             .route("/logout", post(sessions::logout))
             .route(
                 "/verify",
@@ -190,6 +193,11 @@ async fn health() -> Json<Value> {
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"), "name": "Ferrumbase", "description": "Auth",
     }))
+}
+
+/// None while sessions are signed with the shared secret, which has no public half.
+async fn public_keys(State(auth): Shared) -> Response {
+    ([(header::CACHE_CONTROL, "public, max-age=600")], Json(auth.jwt.public_keys())).into_response()
 }
 
 async fn settings(State(auth): Shared) -> Json<Value> {
@@ -328,6 +336,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Device {
         Ok(Self {
             user_agent: user_agent.and_then(|value| value.to_str().ok()).map(str::to_owned),
             address: parts.extensions.get().copied(),
+            ..Self::default()
         })
     }
 }

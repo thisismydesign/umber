@@ -9,7 +9,9 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::error::AuthError;
-use super::{Admin, Input, Shared, pkce, sessions};
+use super::hooks::Point;
+use super::sessions::Device;
+use super::{Admin, Auth, Input, Shared, pkce, sessions};
 
 /// GoTrue finds users by this column, which only its hosted form ever set to anything else.
 pub const INSTANCE: Uuid = Uuid::nil();
@@ -358,7 +360,7 @@ pub struct NewUser<'a> {
 impl NewUser<'_> {
     /// The user as they would be, triggers and all, and what makes the same one later.
     pub async fn rehearse(self, pool: &PgPool) -> Result<(User, Self), AuthError> {
-        let new = Self { id: Some(Uuid::new_v4()), ..self };
+        let new = Self { id: self.id.or_else(|| Some(Uuid::new_v4())), ..self };
         let mut tx = pool.begin().await?;
         let user = new.create(&mut tx).await?;
         // Those that wait for the end of the transaction would never run.
@@ -426,6 +428,31 @@ impl NewUser<'_> {
             user.confirm_email(db).await?;
         }
         user.reload(db).await
+    }
+}
+
+impl Auth {
+    /// The user somebody would be, and what makes them, if the hook that hears of new people lets them in.
+    pub async fn expected<'a>(
+        &self,
+        new: NewUser<'a>,
+        device: &Device,
+    ) -> Result<(User, NewUser<'a>), AuthError> {
+        let (user, new) = new.rehearse(&self.pool).await?;
+        self.hooks.ask(&self.pool, Point::NewUser, device, json!({ "user": user })).await?;
+        Ok((user, new))
+    }
+
+    /// The same where nobody else needs to know them before.
+    pub async fn admitted<'a>(
+        &self,
+        new: NewUser<'a>,
+        device: &Device,
+    ) -> Result<NewUser<'a>, AuthError> {
+        if self.hooks.has(Point::NewUser) {
+            return Ok(self.expected(new, device).await?.1);
+        }
+        Ok(NewUser { id: new.id.or_else(|| Some(Uuid::new_v4())), ..new })
     }
 }
 

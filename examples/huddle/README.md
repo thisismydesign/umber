@@ -12,6 +12,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | Auth                      | Accounts and sessions; guests, who see no more than their own lists and may keep their account by giving an address                          |
 | Second factor             | "Account" turns an authenticator app on and off; with one, signing in takes its code, and policies on `aal` keep everything shut until then  |
+| Signing keys and a hook   | "Hello, Ada" comes from her token, where the function `name_in_token` puts it; the page verifies the signature itself                        |
 | Providers                 | With `FERRUMBASE_OAUTH_PROVIDERS` set, "Sign in with …" for each, and guests may keep their account with one                                 |
 | Mail                      | With `FERRUMBASE_SMTP_URL` and `FERRUMBASE_MAIL_FROM` set, an address is confirmed by mail, and "Mail me a link" signs in without a password |
 | Row security              | A list and all on it, for its members only; its owner removes them, and their links with them: `migrations/`                                 |

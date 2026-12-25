@@ -8,6 +8,7 @@ mod factors;
 mod functions;
 mod gateway;
 mod graphql;
+mod hooks;
 mod images;
 mod mail;
 mod oauth;

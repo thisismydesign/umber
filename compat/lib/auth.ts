@@ -9,9 +9,10 @@ import { join } from "node:path";
 import { after, before, describe } from "node:test";
 import { type AuthError, createClient } from "@supabase/supabase-js";
 import pg from "pg";
+import { HOOK_SECRET, type Hooks, startHooks } from "./hooks.ts";
 import { type MailServer, startMail } from "./mail.ts";
 import { CLIENT, type Provider, SECRET, startProvider } from "./provider.ts";
-import { type Backend, type Stack, freePort, start } from "./stack.ts";
+import { type Backend, JWT_SECRET, type Stack, freePort, start } from "./stack.ts";
 
 export type Template = { subject: string; body: string };
 export type AuthSettings = {
@@ -23,6 +24,10 @@ export type AuthSettings = {
   totp?: { enroll: boolean; verify: boolean };
   /** Who else vouches for people, by name; `custom:acme` is any OpenID issuer. */
   providers?: string[];
+  /** Each as a function in `public` by the same name, or over HTTP. */
+  hooks?: Partial<Record<Hook, "postgres" | "http">>;
+  /** As `supabase gen signing-key` makes them. */
+  keys?: object[];
   /** People may add providers to an account they are signed in to. */
   linking?: boolean;
   mail?: {
@@ -45,11 +50,40 @@ type Services = {
   directory: string;
   pages: string;
   provider: Provider;
+  hooks: Hooks;
   url: string;
 };
 
+export type Hook =
+  | "custom_access_token"
+  | "send_email"
+  | "before_user_created"
+  | "mfa_verification_attempt"
+  | "password_verification_attempt";
+/** The secret as a key, without which the others do not take what it signed, such as the gateway's own tokens. */
+const SHARED = {
+  ...{ kty: "oct", alg: "HS256", kid: "shared", key_ops: ["verify"] },
+  k: Buffer.from(JWT_SECRET).toString("base64url"),
+};
+/** What PostgREST needs of `keys`. */
+const verifying = (keys: any[]) =>
+  JSON.stringify({ keys: [...keys.map(({ d, p, q, dp, dq, qi, ...key }) => key), { ...SHARED, kid: undefined }] }); // prettier-ignore
+const hookAt = (name: string, kind: "postgres" | "http", at: Services) =>
+  kind === "http" ? `${at.hooks.url}/${name}` : `pg-functions://postgres/public/${name}`;
+
 function ferrumbase(
-  { signup, mail, anonymous, securePasswordChange, totp, providers, linking, ...own }: AuthSettings,
+  {
+    signup,
+    mail,
+    anonymous,
+    securePasswordChange,
+    totp,
+    providers,
+    linking,
+    hooks,
+    keys,
+    ...own
+  }: AuthSettings,
   at: Services,
 ) {
   const env: Record<string, string> = {
@@ -67,6 +101,11 @@ function ferrumbase(
     env[`${name}_CLIENT_SECRET`] = SECRET;
     env[`${name}_URL`] = `${at.provider.url}/${provider.replace("custom:", "")}`;
   }
+  for (const [name, kind] of Object.entries(hooks ?? {})) {
+    env[`FERRUMBASE_HOOK_${name.toUpperCase()}`] = hookAt(name, kind, at);
+    if (kind === "http") env[`FERRUMBASE_HOOK_${name.toUpperCase()}_SECRETS`] = HOOK_SECRET;
+  }
+  if (keys) env.FERRUMBASE_JWT_KEYS = JSON.stringify(keys);
   if (mail) {
     env.FERRUMBASE_SMTP_URL = `smtp://127.0.0.1:${at.mail.port}?tls=none`;
     env.FERRUMBASE_MAIL_FROM = "Compat Ünit <noreply@example.test>";
@@ -80,7 +119,18 @@ function ferrumbase(
 }
 
 function gotrue(
-  { signup, mail, anonymous, securePasswordChange, totp, providers, linking, ...own }: AuthSettings,
+  {
+    signup,
+    mail,
+    anonymous,
+    securePasswordChange,
+    totp,
+    providers,
+    linking,
+    hooks,
+    keys,
+    ...own
+  }: AuthSettings,
   at: Services,
 ) {
   const env: Record<string, string> = {
@@ -101,6 +151,13 @@ function gotrue(
     env[`${name}_REDIRECT_URI`] = `${at.url}/auth/v1/callback`;
     env[`${name}_URL`] = `${at.provider.url}/${provider}`;
   }
+  for (const [name, kind] of Object.entries(hooks ?? {})) {
+    const hook = `GOTRUE_HOOK_${name.toUpperCase()}`;
+    env[`${hook}_ENABLED`] = "true";
+    env[`${hook}_URI`] = hookAt(name, kind, at);
+    if (kind === "http") env[`${hook}_SECRETS`] = HOOK_SECRET;
+  }
+  if (keys) env.GOTRUE_JWT_KEYS = JSON.stringify([...keys, SHARED]);
   if (mail) {
     env.GOTRUE_SMTP_HOST = "127.0.0.1";
     env.GOTRUE_SMTP_PORT = String(at.mail.port);
@@ -126,6 +183,7 @@ const options = { auth: { persistSession: false, autoRefreshToken: false } };
 export class Bench {
   stack!: Stack;
   provider!: Provider;
+  hooks!: Hooks;
   mail!: MailServer;
   onGotrue: boolean;
 
@@ -172,6 +230,7 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
       before(async () => {
         bench.mail = await startMail();
         bench.provider = await startProvider();
+        bench.hooks = await startHooks();
         const at = await freePort();
         const templates = settings.mail?.templates ?? {};
         for (const [name, { subject, body }] of Object.entries(templates)) {
@@ -184,12 +243,13 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
         await new Promise<void>((done) => pages.listen(0, "127.0.0.1", done));
         const { port } = pages.address() as { port: number };
         const services = {
-          ...{ mail: bench.mail, provider: bench.provider, directory },
+          ...{ mail: bench.mail, provider: bench.provider, hooks: bench.hooks, directory },
           ...{ pages: `http://127.0.0.1:${port}`, url: `http://127.0.0.1:${at}` },
         };
         bench.stack = await start(backend, {
           env: ferrumbase(settings, services),
           gotrue: gotrue(settings, services),
+          jwks: settings.keys && verifying(settings.keys),
           port: at,
         });
         if (settings.providers?.includes("custom:acme") && bench.onGotrue) await introduce(bench);
@@ -200,6 +260,7 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
         pages.close();
         await bench.mail.stop();
         bench.provider.stop();
+        bench.hooks.stop();
         rmSync(directory, { recursive: true });
       });
       tests(bench);

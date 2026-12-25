@@ -8,11 +8,12 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::error::AuthError;
 use super::guesses::Guesser;
+use super::hooks::{Point, decision};
 use super::sessions::{self, Device, TOTP};
 use super::users::{self, User};
 use super::{Admin, Auth, Input, Shared, SignedIn, pkce, too_often, totp};
@@ -235,8 +236,17 @@ pub async fn verify(
     let who = Guesser { user: user.id, by_password };
     let wait = auth.guesses.admit(who, session, Instant::now()).ok_or_else(too_often)?;
     tokio::time::sleep(wait).await;
-    let checked = auth.check(user, session, &factor, &device, &body).await;
-    if !matches!(&checked, Err(error) if error.code == WRONG) {
+    let mut wrong = false;
+    let checked = async {
+        if let Some(valid) = auth.tried(&user, session, &factor, &device, &body).await? {
+            wrong = !valid;
+            auth.heard(&user, &factor, &device, valid).await?;
+        }
+        auth.settle(&device, || auth.check(&user, session, &factor, &device, &body)).await
+    };
+    let checked = checked.await;
+    // A wrong code counts, whatever a hook has to say about it.
+    if !wrong && !matches!(&checked, Err(error) if error.code == WRONG) {
         auth.guesses.refund(who, session);
     }
     Ok(auth.answer(&checked?))
@@ -245,14 +255,52 @@ pub async fn verify(
 const WRONG: &str = "mfa_verification_failed";
 
 impl Auth {
-    async fn check(
+    /// Whether a code is right, where a hook wants to know before anything comes of it.
+    async fn tried(
         &self,
-        user: User,
+        user: &User,
         session: Uuid,
         factor: &str,
         device: &Device,
         body: &Value,
-    ) -> Result<sessions::Issued, AuthError> {
+    ) -> Result<Option<bool>, AuthError> {
+        if !self.hooks.has(Point::Factor) {
+            return Ok(None);
+        }
+        match self.check(user, session, factor, device, body).await {
+            Ok((tx, _)) => Ok(Some(tx.rollback().await.map(|()| true)?)),
+            Err(error) if error.code == WRONG => Ok(Some(false)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Hears what the hook makes of a code that was given.
+    async fn heard(
+        &self,
+        user: &User,
+        factor: &str,
+        device: &Device,
+        valid: bool,
+    ) -> Result<(), AuthError> {
+        let asked = json!({
+            "user_id": user.id, "factor_id": factor, "factor_type": "totp", "valid": valid,
+        });
+        let answer = self.hooks.ask(&self.pool, Point::Factor, device, asked).await?;
+        let Some(rejection) = decision(answer)? else { return Ok(()) };
+        sessions::end(&mut *self.pool.acquire().await?, user.id, None).await?;
+        let message = "Further MFA verification attempts will be rejected.";
+        let message = rejection.message.unwrap_or_else(|| message.into());
+        Err(AuthError::new(StatusCode::FORBIDDEN, "mfa_verification_rejected", message))
+    }
+
+    async fn check(
+        &self,
+        user: &User,
+        session: Uuid,
+        factor: &str,
+        device: &Device,
+        body: &Value,
+    ) -> Result<(Transaction<'static, Postgres>, sessions::Issued), AuthError> {
         let code = body["code"].as_str().unwrap_or_default();
         let mut tx = self.pool.begin().await?;
         user.hold(&mut tx).await?;
@@ -342,9 +390,8 @@ impl Auth {
     .execute(&mut *tx)
     .await?;
         let user = user.reload(&mut tx).await?;
-        let issued = self.raise(&mut tx, user, session, factor.id).await?;
-        tx.commit().await?;
-        Ok(issued)
+        let issued = self.raise(&mut tx, user, session, factor.id, device).await?;
+        Ok((tx, issued))
     }
 }
 
@@ -402,6 +449,7 @@ impl Auth {
         user: User,
         session: Uuid,
         factor: Uuid,
+        device: &Device,
     ) -> Result<sessions::Issued, AuthError> {
         // It may have ended since the request was let in.
         sessions::alive(db, session, user.id).await?;
@@ -435,6 +483,6 @@ impl Auth {
             .execute(&mut *db)
             .await?;
         let token = sessions::new_token(db, user.id, session, "").await?;
-        self.issue(db, user, session, token).await
+        self.issue(db, user, session, token, TOTP, device).await
     }
 }

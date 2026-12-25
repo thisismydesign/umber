@@ -6,10 +6,11 @@ use chrono::{DateTime, Utc};
 use rand::RngExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::error::AuthError;
+use super::hooks::{Point, decision};
 use super::links::ReturnTo;
 use super::mail::{CONFIRMATION, EMAIL_CHANGE};
 use super::pkce::{self, Challenge};
@@ -27,14 +28,36 @@ pub const TOTP: &str = "totp";
 const SECOND: [&str; 4] = [TOTP, "mfa/phone", "mfa/webauthn", "mfa/recovery_code"];
 
 /// Who opened it, for the record.
-#[derive(Default)]
 pub struct Device {
     pub user_agent: Option<String>,
     pub address: Option<ClientAddr>,
+    /// The session they get, if they get one.
+    pub session: Uuid,
+}
+
+impl Default for Device {
+    fn default() -> Self {
+        Self { user_agent: None, address: None, session: Uuid::new_v4() }
+    }
+}
+
+/// What a transaction may end in that has a token to sign.
+pub trait Ending {
+    fn issued(&mut self) -> Option<&mut Issued>;
+}
+
+impl Ending for Issued {
+    fn issued(&mut self) -> Option<&mut Issued> {
+        Some(self)
+    }
 }
 
 pub struct Issued {
+    /// Not there before [`Auth::settle`].
     pub access_token: String,
+    claims: Value,
+    /// How it came about, for the hook.
+    method: String,
     pub refresh_token: String,
     pub expires_at: i64,
     pub user: User,
@@ -52,7 +75,7 @@ impl Auth {
         if user.is_banned() {
             return Err(banned());
         }
-        let session = Uuid::new_v4();
+        let session = device.session;
         sqlx::query(
             "insert into auth.sessions (id, user_id, created_at, updated_at, aal, user_agent, ip)
              values ($1, $2, now(), now(), 'aal1', $3, $4::inet)",
@@ -77,7 +100,7 @@ impl Auth {
             .await?;
         let token = new_token(db, user.id, session, "").await?;
         let user = user.reload(db).await?;
-        self.issue(db, user, session, token).await
+        self.issue(db, user, session, token, method, device).await
     }
 
     pub async fn issue(
@@ -86,13 +109,15 @@ impl Auth {
         user: User,
         session: Uuid,
         refresh_token: String,
+        method: &str,
+        device: &Device,
     ) -> Result<Issued, AuthError> {
         let methods: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
             "select authentication_method, updated_at from auth.mfa_amr_claims
              where session_id = $1 order by updated_at desc",
         )
         .bind(session)
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
         let second = methods.iter().any(|(method, _)| SECOND.contains(&method.as_str()));
         let amr = methods
@@ -100,7 +125,7 @@ impl Auth {
             .map(|(method, at)| json!({ "method": method, "timestamp": at.timestamp() }));
         let now = Utc::now().timestamp();
         let expires_at = now + i64::from(self.jwt_expiry);
-        let access_token = self.jwt.sign(&json!({
+        let claims = json!({
             "iss": self.issuer,
             "sub": user.id,
             "aud": user.aud,
@@ -115,8 +140,48 @@ impl Auth {
             "amr": amr.collect::<Vec<_>>(),
             "session_id": session,
             "is_anonymous": user.is_anonymous,
-        }));
-        Ok(Issued { access_token, refresh_token, expires_at, user })
+        });
+        let claims = self.hooks.claims_within(db, device, &claims, method).await?;
+        let (access_token, method) = (String::new(), method.to_owned());
+        Ok(Issued { access_token, claims, method, refresh_token, expires_at, user })
+    }
+
+    /// Commits what `open` did, and signs the token if it ended in a session.
+    ///
+    /// Where a hook elsewhere decides on tokens, it is asked once a first run has shown for what, of which nothing
+    /// stays: nobody waits for the hook with a hold on the database, and what it refuses never was.
+    pub async fn settle<F, T: Ending>(
+        &self,
+        device: &Device,
+        open: impl Fn() -> F,
+    ) -> Result<T, AuthError>
+    where
+        F: Future<Output = Result<(Transaction<'static, Postgres>, T), AuthError>>,
+    {
+        let mut decided: Option<(Value, Value)> = None;
+        for _ in 0..3 {
+            let (tx, mut ending) = open().await?;
+            let Some(issued) = ending.issued() else {
+                tx.commit().await?;
+                return Ok(ending);
+            };
+            let claims = match decided {
+                _ if !self.hooks.tokens_wait() => issued.claims.clone(),
+                Some((asked, claims)) if asked == timeless(&issued.claims) => claims,
+                _ => {
+                    tx.rollback().await?;
+                    let Issued { claims, method, .. } = issued;
+                    let answer = self.hooks.claims(&self.pool, device, claims, method).await?;
+                    decided = Some((timeless(claims), answer));
+                    continue;
+                }
+            };
+            tx.commit().await?;
+            issued.access_token = self.jwt.sign_session(&claims);
+            return Ok(ending);
+        }
+        let message = "The user kept changing while a hook was asked";
+        Err(AuthError::new(StatusCode::CONFLICT, "conflict", message))
     }
 
     pub fn answer(&self, issued: &Issued) -> Response {
@@ -162,15 +227,43 @@ impl Auth {
         };
         let hash = user.as_ref().and_then(|user| self.hash_of(user));
         let matches = self.passwords.matches(password, hash.as_deref()).await;
+        if let Some(user) = user.as_ref().filter(|user| hash.is_some() && !user.is_banned()) {
+            self.attempted(user, matches, &device).await?;
+        }
         let user = user.filter(|_| matches).ok_or_else(AuthError::credentials)?;
+        let checked = user.encrypted_password.clone();
         if user.email_confirmed_at.is_none() && !user.is_banned() {
             let status = StatusCode::BAD_REQUEST;
             return Err(AuthError::new(status, "email_not_confirmed", "Email not confirmed"));
         }
-        let mut tx = self.pool.begin().await?;
-        let issued = self.open_session(&mut tx, &user, PASSWORD, &device).await?;
-        tx.commit().await?;
-        Ok(self.answer(&issued))
+        let open = || async {
+            let mut tx = self.pool.begin().await?;
+            // Hooks take their time, in which the owner may have changed the password, or be banned.
+            user.hold(&mut tx).await.map_err(|error| {
+                let gone = error.code == AuthError::no_user().code;
+                if gone { AuthError::credentials() } else { error }
+            })?;
+            let user = user.reload(&mut tx).await?;
+            if user.encrypted_password != checked {
+                return Err(AuthError::credentials());
+            }
+            let issued = self.open_session(&mut tx, &user, PASSWORD, &device).await?;
+            Ok((tx, issued))
+        };
+        Ok(self.answer(&self.settle(&device, open).await?))
+    }
+
+    /// Hears what the hook makes of a password that was given.
+    async fn attempted(&self, user: &User, valid: bool, device: &Device) -> Result<(), AuthError> {
+        let body = json!({ "user_id": user.id, "valid": valid });
+        let answer = self.hooks.ask(&self.pool, Point::Password, device, body).await?;
+        let Some(rejection) = decision(answer)? else { return Ok(()) };
+        if rejection.sign_out {
+            end(&mut *self.pool.acquire().await?, user.id, None).await?;
+        }
+        let message = "Further password verification attempts will be rejected.";
+        let message = rejection.message.unwrap_or_else(|| message.into());
+        Err(AuthError { message, ..AuthError::credentials() })
     }
 
     /// Trades a refresh token for the next one.
@@ -183,6 +276,15 @@ impl Auth {
         if token.len() != TOKEN_LENGTH {
             return Err(AuthError::invalid("Refresh token is not valid"));
         }
+        let trade = || self.trade(token, &device);
+        Ok(self.answer(&self.settle(&device, trade).await?))
+    }
+
+    async fn trade(
+        &self,
+        token: &str,
+        device: &Device,
+    ) -> Result<(Transaction<'static, Postgres>, Issued), AuthError> {
         let missing = || AuthError::refresh("refresh_token_not_found", "Refresh Token Not Found");
         let mut tx = self.pool.begin().await?;
         // The session's row makes requests for the same session take turns.
@@ -263,10 +365,20 @@ impl Auth {
         .bind(device.address.map(|address| address.0.to_string()))
         .execute(&mut *tx)
         .await?;
-        let issued = self.issue(&mut tx, user, session, next).await?;
-        tx.commit().await?;
-        Ok(self.answer(&issued))
+        let issued = self.issue(&mut tx, user, session, next, "token_refresh", device).await?;
+        Ok((tx, issued))
     }
+}
+
+/// Claims without what no two runs have in common.
+fn timeless(claims: &Value) -> Value {
+    let mut claims = claims.clone();
+    claims["exp"].take();
+    claims["iat"].take();
+    for method in claims["amr"].as_array_mut().into_iter().flatten() {
+        method["timestamp"].take();
+    }
+    claims
 }
 
 pub fn banned() -> AuthError {
@@ -412,18 +524,13 @@ pub async fn sign_up(
         // Left as it is: nothing shows that the same person asks again.
         Some(user) => (user, None),
         None if confirms => {
-            let (user, new) = new.rehearse(&auth.pool).await?;
+            let (user, new) = auth.expected(new, &device).await?;
             (user, Some(new))
         }
-        None => {
-            let mut tx = auth.pool.begin().await?;
-            let user = new.create(&mut tx).await?;
-            let issued = auth.open_session(&mut tx, &user, PASSWORD, &device).await?;
-            tx.commit().await?;
-            return Ok(auth.answer(&issued));
-        }
+        None => return auth.welcome(new, PASSWORD, &device).await,
     };
-    let mut user = auth.post(&user, new, &CONFIRMATION, challenge.as_ref(), &return_to).await?;
+    let mut user =
+        auth.post(&user, new, &CONFIRMATION, challenge.as_ref(), &return_to, &device).await?;
     if user.invited_at.is_some() {
         // What an administrator knows of them is not for whoever knows their address.
         (user.user_metadata, user.identities) = (json!({}), Some(json!([])));
@@ -440,12 +547,25 @@ impl Auth {
         }
         within(&self.guests, device.address)?;
         self.open_to_signup()?;
-        let mut tx = self.pool.begin().await?;
         let new = NewUser { user_metadata: body["data"].as_object(), ..NewUser::default() };
-        let user = new.create(&mut tx).await?;
-        let issued = self.open_session(&mut tx, &user, ANONYMOUS, device).await?;
-        tx.commit().await?;
-        Ok(self.answer(&issued))
+        self.welcome(new, ANONYMOUS, device).await
+    }
+
+    /// An account, and a session in it.
+    async fn welcome(
+        &self,
+        new: NewUser<'_>,
+        method: &str,
+        device: &Device,
+    ) -> Result<Response, AuthError> {
+        let new = self.admitted(new, device).await?;
+        let open = || async {
+            let mut tx = self.pool.begin().await?;
+            let user = new.create(&mut tx).await?;
+            let issued = self.open_session(&mut tx, &user, method, device).await?;
+            Ok((tx, issued))
+        };
+        Ok(self.answer(&self.settle(device, open).await?))
     }
 }
 
@@ -554,7 +674,8 @@ pub async fn update_self(
         user.not_taken(&mut tx, email).await?;
         user = user.reload(&mut tx).await?.wanting(email.clone());
         tx.rollback().await?;
-        sent = Some(auth.send(&user, &EMAIL_CHANGE, challenge.as_ref(), &return_to).await?);
+        sent =
+            Some(auth.send(&user, &EMAIL_CHANGE, challenge.as_ref(), &return_to, &device).await?);
     }
     let mut tx = auth.pool.begin().await?;
     // The session may have ended while the mail was on its way, because somebody else had it.

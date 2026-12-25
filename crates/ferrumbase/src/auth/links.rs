@@ -11,13 +11,13 @@ use rand::RngExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha224};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::error::AuthError;
 use super::oauth::in_fragment;
 use super::pkce::{self, PREFIX};
-use super::sessions::{Device, Issued, OTP, banned};
+use super::sessions::{Device, Ending, Issued, OTP, banned};
 use super::users::{NewUser, User, address};
 use super::{Admin, Auth, Input, Shared};
 use crate::client::Session;
@@ -136,6 +136,7 @@ impl Token {
 pub async fn generate(
     State(auth): Shared,
     _: Admin,
+    device: Device,
     Query(query): Query<Wanted>,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
@@ -167,6 +168,18 @@ pub async fn generate(
         _ => None,
     };
 
+    let new = NewUser {
+        email: &email,
+        password_hash: hash_of_password.as_deref(),
+        user_metadata: body["data"].as_object(),
+        ..NewUser::default()
+    };
+    let makes = ["magiclink", "signup", "invite"].contains(&kind);
+    let new = if makes && auth.find(&email).await?.is_none() {
+        auth.admitted(new, &device).await?
+    } else {
+        new
+    };
     let mut tx = auth.pool.begin().await?;
     let known = User::by_email(&mut tx, &email).await?;
     let (user, kind) = match (known, kind) {
@@ -179,12 +192,6 @@ pub async fn generate(
         }
         (Some(user), _) => (user, kind),
         (None, _) => {
-            let new = NewUser {
-                email: &email,
-                password_hash: hash_of_password.as_deref(),
-                user_metadata: body["data"].as_object(),
-                ..NewUser::default()
-            };
             // Someone new cannot have a link to sign in with, so it becomes one to sign up with.
             let kind = if kind == "magiclink" { "signup" } else { kind };
             (new.create(&mut tx).await?, kind)
@@ -242,6 +249,16 @@ impl Auth {
         device: &Device,
         pkce: bool,
     ) -> Result<Opened, AuthError> {
+        self.settle(device, || self.spend(kind, hashes, device, pkce)).await
+    }
+
+    async fn spend(
+        &self,
+        kind: &str,
+        hashes: &[&str],
+        device: &Device,
+        pkce: bool,
+    ) -> Result<(Transaction<'static, Postgres>, Opened), AuthError> {
         let mut tx = self.pool.begin().await?;
         // Before any token, here and wherever tokens change, so that two at once take turns. Rows that refer to the
         // user do not wait for this, nor this for them.
@@ -272,8 +289,7 @@ impl Auth {
         if kind == "email_change" {
             if self.double_confirms() && !user.email.is_empty() && !user.half_changed() {
                 user.agree_to_change(&mut tx, &stored).await?;
-                tx.commit().await?;
-                return Ok(Opened::Half);
+                return Ok((tx, Opened::Half));
             }
             user.change_address(&mut tx, &user.new_email, true).await?;
         } else {
@@ -287,8 +303,7 @@ impl Auth {
         } else {
             Opened::Session(Box::new(self.open_session(&mut tx, &user, OTP, device).await?))
         };
-        tx.commit().await?;
-        Ok(opened)
+        Ok((tx, opened))
     }
 
     /// Whether `code` is the one the user was sent to show it is still them; it works once.
@@ -313,13 +328,16 @@ impl Auth {
 
     /// A session for a user this process vouches for. Spends no token, so it disturbs none that is out.
     pub async fn mint(&self, email: &str) -> Result<Session, AuthError> {
-        let mut tx = self.pool.begin().await?;
-        let user = User::by_email(&mut tx, &email.trim().to_lowercase()).await?;
-        let user = user.ok_or_else(AuthError::no_user)?;
-        user.confirm_email(&mut tx).await?;
         let device = Device::default();
-        let issued = self.open_session(&mut tx, &user, OTP, &device).await?;
-        tx.commit().await?;
+        let open = || async {
+            let mut tx = self.pool.begin().await?;
+            let user = User::by_email(&mut tx, &email.trim().to_lowercase()).await?;
+            let user = user.ok_or_else(AuthError::no_user)?;
+            user.confirm_email(&mut tx).await?;
+            let issued = self.open_session(&mut tx, &user, OTP, &device).await?;
+            Ok((tx, issued))
+        };
+        let issued: Issued = self.settle(&device, open).await?;
         let Issued { access_token, refresh_token, expires_at, .. } = issued;
         Ok(Session { access_token, refresh_token, expires_at })
     }
@@ -356,6 +374,15 @@ enum Opened {
     Code(String),
     /// Nothing until the other address agrees too.
     Half,
+}
+
+impl Ending for Opened {
+    fn issued(&mut self) -> Option<&mut Issued> {
+        match self {
+            Self::Session(issued) => Some(issued),
+            Self::Code(_) | Self::Half => None,
+        }
+    }
 }
 
 const HALF: &str =

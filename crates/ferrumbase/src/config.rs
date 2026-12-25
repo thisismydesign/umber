@@ -1,5 +1,6 @@
 //! What a deployment can set, and how it reads from the environment.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,8 +8,9 @@ use std::time::Duration;
 use axum::http::Uri;
 use url::Url;
 
-use crate::auth::{EncryptionKeys, Mail, OAuthProviders};
+use crate::auth::{AuthHooks, EncryptionKeys, Mail, OAuthProviders};
 use crate::functions::EdgeFunctions;
+use crate::signing::SigningKeys;
 
 /// Who answers a service's requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,10 +40,12 @@ pub struct Config {
     pub site_url: String,
     /// Other addresses auth links may return to; a trailing `*` matches any suffix.
     pub redirect_urls: Vec<String>,
-    /// Signs sessions and storage links.
+    /// Signs API roles and storage links, and sessions unless `jwt_keys` do.
     pub jwt_secret: String,
     /// Still accepted, never signed with; for rotating `jwt_secret`.
     pub previous_jwt_secrets: Vec<String>,
+    /// Sign sessions so that others can verify them.
+    pub jwt_keys: SigningKeys,
     pub publishable_keys: Vec<String>,
     pub secret_keys: Vec<String>,
     /// Schemas the REST API exposes; the first is the default.
@@ -82,6 +86,8 @@ pub struct Config {
     pub oauth_providers: OAuthProviders,
     /// People may add providers to an account they are signed in to, and take them away.
     pub enable_manual_linking: bool,
+    /// Whom Auth asks before it goes on.
+    pub auth_hooks: AuthHooks,
     /// Nothing is sent without it.
     pub mail: Option<Mail>,
     /// Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per client address in five minutes; 0 is no limit.
@@ -117,9 +123,12 @@ pub enum ConfigError {
     Missing(&'static str),
     #[error("{0}: {1}")]
     Invalid(&'static str, String),
+    /// Docker keeps them where a shell takes them off.
+    #[error("{0}: there are quotes around it; leave them out")]
+    Quoted(String),
 }
 
-const MIN_SECRET_LENGTH: usize = 32;
+pub(crate) const MIN_SECRET_LENGTH: usize = 32;
 
 impl Config {
     /// Defaults for everything a deployment may leave out.
@@ -136,6 +145,7 @@ impl Config {
             redirect_urls: vec![],
             jwt_secret: jwt_secret.into(),
             previous_jwt_secrets: vec![],
+            jwt_keys: SigningKeys::default(),
             publishable_keys: list(publishable_key),
             secret_keys: list(secret_key),
             schemas: vec!["public".into()],
@@ -159,6 +169,7 @@ impl Config {
             encryption_keys: EncryptionKeys::default(),
             oauth_providers: OAuthProviders::default(),
             enable_manual_linking: false,
+            auth_hooks: AuthHooks::default(),
             mail: None,
             auth_rate_limit: 30,
             trust_forwarded_for: false,
@@ -184,6 +195,30 @@ impl Config {
 
     /// As [`Config::from_env`], over any lookup.
     pub fn from_vars(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let quoted = RefCell::new(None);
+        let read = Self::read(|name| {
+            let value = lookup(name)?;
+            // Others are the application's own, for `config.toml`.
+            let ours = name.starts_with("FERRUMBASE_") || name == "DATABASE_URL";
+            let text = value.trim();
+            let within = |quote| text.len() > 1 && text.starts_with(quote) && text.ends_with(quote);
+            let is_quoted = ours && (within('"') || within('\''));
+            // Tokens are signed with a secret as it is, and files are where they are, so whoever runs so goes on.
+            if is_quoted && (name.contains("_JWT_SECRET") || name == "FERRUMBASE_STORAGE_DIR") {
+                tracing::warn!("the quotes around {name} are part of it");
+            } else if is_quoted {
+                quoted.replace(Some(name.to_owned()));
+            }
+            Some(value)
+        });
+        match quoted.take() {
+            Some(name) => Err(ConfigError::Quoted(name)),
+            None => read,
+        }
+    }
+
+    /// What is wrong with a value MUST NOT repeat it: it may be a secret that was put in the wrong place.
+    fn read(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let var = |name: &'static str| lookup(name).filter(|value| !value.trim().is_empty());
         let required = |name| var(name).ok_or(ConfigError::Missing(name));
 
@@ -206,6 +241,9 @@ impl Config {
         if let Some(value) = var("FERRUMBASE_PREVIOUS_JWT_SECRETS") {
             config.previous_jwt_secrets = list(&value);
         }
+        if let Some(value) = var("FERRUMBASE_JWT_KEYS") {
+            config.jwt_keys = SigningKeys::parse(&value)?;
+        }
         if let Some(value) = var("FERRUMBASE_SCHEMAS") {
             config.schemas = list(&value);
         }
@@ -223,9 +261,10 @@ impl Config {
             config.storage_dir = value.into();
         }
         if let Some(value) = var("FERRUMBASE_FUNCTIONS") {
-            for entry in list(&value) {
+            for (index, entry) in list(&value).iter().enumerate() {
                 let (name, url) = entry.split_once('=').ok_or_else(|| {
-                    ConfigError::Invalid("FERRUMBASE_FUNCTIONS", format!("{entry}: want name=url"))
+                    let problem = format!("entry {}: want name=url", index + 1);
+                    ConfigError::Invalid("FERRUMBASE_FUNCTIONS", problem)
                 })?;
                 config
                     .function_upstreams
@@ -302,6 +341,7 @@ impl Config {
             config.encryption_keys = EncryptionKeys::parse(&value)?;
         }
         config.oauth_providers = OAuthProviders::from_vars(&lookup)?;
+        config.auth_hooks = AuthHooks::from_vars(&lookup)?;
         config.mail = mail(&var)?;
         config.check()?;
         Ok(config)
@@ -333,7 +373,7 @@ impl Config {
         if !(6..=10).contains(&self.otp_length) {
             return Err(ConfigError::Invalid("FERRUMBASE_OTP_LENGTH", "want 6 to 10".into()));
         }
-        for allowed in &self.redirect_urls {
+        for (index, allowed) in self.redirect_urls.iter().enumerate() {
             // `https://app.example*` would also match `https://app.example.evil`.
             let host_ends = allowed.split_once("://").is_some_and(|(_, rest)| {
                 rest.find('*').is_none_or(|star| rest[..star].contains('/'))
@@ -341,7 +381,10 @@ impl Config {
             if !host_ends {
                 return Err(ConfigError::Invalid(
                     "FERRUMBASE_REDIRECT_URLS",
-                    format!("{allowed}: want a URL, with `*` only after the host's slash"),
+                    format!(
+                        "entry {}: want a URL, with `*` only after the host's slash",
+                        index + 1
+                    ),
                 ));
             }
         }
@@ -365,7 +408,9 @@ impl Config {
 }
 
 fn mail(var: &impl Fn(&'static str) -> Option<String>) -> Result<Option<Mail>, ConfigError> {
-    let Some(url) = var("FERRUMBASE_SMTP_URL") else {
+    let hooked = var("FERRUMBASE_HOOK_SEND_EMAIL").is_some();
+    let url = var("FERRUMBASE_SMTP_URL");
+    if url.is_none() && !hooked {
         let settings = [
             "FERRUMBASE_MAIL_FROM",
             "FERRUMBASE_MAIL_AUTOCONFIRM",
@@ -378,9 +423,12 @@ fn mail(var: &impl Fn(&'static str) -> Option<String>) -> Result<Option<Mail>, C
             Some(name) => Err(ConfigError::Invalid(name, "needs FERRUMBASE_SMTP_URL".into())),
             None => Ok(None),
         };
+    }
+    let from = var("FERRUMBASE_MAIL_FROM");
+    let mut mail = match url {
+        Some(url) => Mail::new(&url, &from.ok_or(ConfigError::Missing("FERRUMBASE_MAIL_FROM"))?)?,
+        None => Mail::by_hook(),
     };
-    let from = var("FERRUMBASE_MAIL_FROM").ok_or(ConfigError::Missing("FERRUMBASE_MAIL_FROM"))?;
-    let mut mail = Mail::new(&url, &from)?;
     if let Some(value) = var("FERRUMBASE_MAIL_AUTOCONFIRM") {
         mail.autoconfirm = parse("FERRUMBASE_MAIL_AUTOCONFIRM", &value)?;
     }
@@ -394,6 +442,10 @@ fn mail(var: &impl Fn(&'static str) -> Option<String>) -> Result<Option<Mail>, C
         mail.rate_limit = parse("FERRUMBASE_MAIL_RATE_LIMIT", &value)?;
     }
     if let Some(directory) = var("FERRUMBASE_MAIL_TEMPLATES") {
+        if hooked {
+            let message = "a hook sends the mail, so there is nothing to replace".into();
+            return Err(ConfigError::Invalid("FERRUMBASE_MAIL_TEMPLATES", message));
+        }
         mail.templates(directory.as_ref())?;
     }
     Ok(Some(mail))
@@ -422,7 +474,7 @@ fn parse_upstream(name: &'static str, value: &str) -> Result<Uri, ConfigError> {
         .parse::<Uri>()
         .ok()
         .filter(|uri| uri.scheme_str() == Some("http") && uri.authority().is_some())
-        .ok_or_else(|| ConfigError::Invalid(name, format!("{value}: want http://host:port")))
+        .ok_or_else(|| ConfigError::Invalid(name, "want http://host:port".into()))
 }
 
 fn parse<T: std::str::FromStr>(name: &'static str, value: &str) -> Result<T, ConfigError>

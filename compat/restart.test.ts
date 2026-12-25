@@ -1,11 +1,11 @@
 // What survives a restart, and a change of backend: `node --test compat/restart.test.ts`.
 
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { type SupabaseClient, createClient } from "@supabase/supabase-js";
 import { Upload } from "tus-js-client";
-import { type Backend, type Stack, start } from "./lib/stack.ts";
+import { type Backend, JWT_SECRET, type Stack, start } from "./lib/stack.ts";
 
 const BACKEND: Backend = "native";
 const options = { auth: { persistSession: false, autoRefreshToken: false } };
@@ -109,6 +109,42 @@ test("a code made here opens in GoTrue, and only once", async () => {
   const kept = await code();
   await stack.restart("gotrue_postgrest");
   assert.equal((await client().auth.verifyOtp(kept)).error, null);
+});
+
+test("signing keys come, change and go without anybody being refused", async () => {
+  const key = (kid: string) => {
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    return { ...privateKey.export({ format: "jwk" }), kid, alg: "ES256" };
+  };
+  const [first, second] = [key("first"), key("second")];
+  const k = Buffer.from(JWT_SECRET).toString("base64url");
+  const secret = { kty: "oct", alg: "HS256", kid: "secret", k };
+  const [signs, stays] = [["sign", "verify"], ["verify"]];
+  const lists = [
+    [{ ...first, key_ops: signs }],
+    [{ ...first, key_ops: signs }, { ...second, key_ops: stays }], // prettier-ignore
+    [{ ...first, key_ops: stays }, { ...second, key_ops: signs }], // prettier-ignore
+    [{ ...second, key_ops: signs }],
+    [{ ...second, key_ops: signs }, { ...secret, key_ops: stays }], // prettier-ignore
+    [{ ...second, key_ops: stays }, { ...secret, key_ops: signs }], // prettier-ignore
+    undefined,
+  ];
+  const { email } = await settle();
+  const db = client();
+  assert.equal((await db.auth.signInWithPassword({ email, password })).error, null);
+  for (const [step, keys] of lists.entries()) {
+    await stack.restart(BACKEND, keys && { FERRUMBASE_JWT_KEYS: JSON.stringify(keys) });
+    // With the token from before, as clients have it until its hour is over, and with the next.
+    for (const refreshed of [false, true]) {
+      if (refreshed) assert.equal((await db.auth.refreshSession()).error, null);
+      const answers = [
+        (await db.auth.getUser()).error,
+        (await db.from("lists").select()).error,
+        (await db.storage.from("images").list()).error,
+      ];
+      assert.deepEqual(answers, [null, null, null], `step ${step}, refreshed: ${refreshed}`);
+    }
+  }
 });
 
 test("a new signing secret leaves sessions and links alone until they expire", async () => {

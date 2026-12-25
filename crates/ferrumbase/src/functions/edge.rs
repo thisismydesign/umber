@@ -100,7 +100,7 @@ impl Shared {
 impl Edge {
     pub fn new(settings: EdgeFunctions, config: &Config, jwt: Jwt, keys: Arc<ApiKeys>) -> Self {
         let shared = Arc::new(Shared {
-            environment: environment(&settings, config, &keys),
+            environment: environment(&settings, config, &keys, &jwt),
             places: Arc::new(Semaphore::new(settings.max_processes)),
             settings,
             deadline: OnceLock::new(),
@@ -166,7 +166,12 @@ impl Edge {
 }
 
 /// What every function finds in its environment, as Supabase has it.
-fn environment(edge: &EdgeFunctions, config: &Config, keys: &ApiKeys) -> BTreeMap<String, String> {
+fn environment(
+    edge: &EdgeFunctions,
+    config: &Config,
+    keys: &ApiKeys,
+    jwt: &Jwt,
+) -> BTreeMap<String, String> {
     let mut environment = edge.secrets.clone();
     // Where Deno keeps what it fetched; the rest of the server's own environment is no business of a function's.
     for name in ["HOME", "PATH", "DENO_DIR"] {
@@ -186,7 +191,7 @@ fn environment(edge: &EdgeFunctions, config: &Config, keys: &ApiKeys) -> BTreeMa
             ("SUPABASE_SERVICE_ROLE_KEY", keys.token(KeyRole::Service).into()),
             ("SUPABASE_PUBLISHABLE_KEYS", named(&config.publishable_keys[0])),
             ("SUPABASE_SECRET_KEYS", named(&config.secret_keys[0])),
-            ("SUPABASE_JWKS", json!({ "keys": [] }).to_string()),
+            ("SUPABASE_JWKS", jwt.public_keys().to_string()),
             ("SUPABASE_DB_URL", database.into()),
         ]
         .map(|(name, value)| (name.to_owned(), value)),

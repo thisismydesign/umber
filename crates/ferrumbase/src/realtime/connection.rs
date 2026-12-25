@@ -450,7 +450,7 @@ mod tests {
             let (heard, hears) = unbounded_channel();
             let stopping = CancellationToken::new();
             let (outbox, inbox) = Outbox::new(Protocol::V2, max_bytes, stopping.child_token());
-            let jwt = Jwt::new(SECRET, &[]);
+            let jwt = Jwt::new(SECRET, &[], &Default::default());
             let hub = Arc::new(Hub::new(1000));
             let connection = Connection {
                 hub: hub.clone(),

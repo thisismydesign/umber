@@ -9,7 +9,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::routing::get;
-use ferrumbase::{Access, Config, EdgeFunctions, Ferrumbase};
+use ferrumbase::{Access, Config, EdgeFunctions, Ferrumbase, SigningKeys, generate_signing_key};
 use ferrumbase_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY, sign};
 use serde_json::json;
 use tempfile::TempDir;
@@ -87,12 +87,23 @@ async fn gives_functions_what_they_need_and_nothing_else() {
     assert!(environment["headers"]["x-ferrumbase-worker"].is_null());
     // The same after every start, so that they can be compared with what a caller sends.
     let edge = Some(read(&project));
-    let restarted = App::with(|config| config.edge_functions = edge, |app| app).await;
+    let settings = |config: &mut Config| {
+        config.edge_functions = edge;
+        config.jwt_keys = SigningKeys::parse(&generate_signing_key()).ok().unwrap();
+    };
+    let restarted = App::with(settings, |app| app).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     let again = call(&restarted, "environment").await.json();
     for key in ["SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"] {
         assert_eq!(again[key], environment[key]);
     }
+    let keys = |environment: &serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(environment["SUPABASE_JWKS"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(keys(&environment), json!({ "keys": [] }));
+    let path = "/auth/v1/.well-known/jwks.json";
+    assert_eq!(keys(&again), restarted.call("GET", path).send().await.json());
+    assert!(keys(&again)["keys"][0]["d"].is_null());
     let database = environment["SUPABASE_DB_URL"].as_str().unwrap();
     assert!(database.starts_with("postgres://authenticator:"));
     assert!(database.ends_with("?options=-c%20role%3Dservice_role"));
@@ -613,10 +624,10 @@ fn reads_the_configuration() {
     let error = read(&[function, ("config.toml/x", "")], &deno, None).unwrap_err();
     assert!(error.contains("config.toml: "), "{error}");
     let error = read(&[function], "false", None).unwrap_err();
-    assert_eq!(error, "FERRUMBASE_DENO: false does not run");
+    assert_eq!(error, "FERRUMBASE_DENO: it does not run");
     let given = [function, ("secrets", "A=1\nB=\"a secret\n")];
     let error = read(&given, &deno, Some("secrets")).unwrap_err();
-    assert!(error.ends_with("secrets: line 2 is not NAME=value"), "{error}");
+    assert!(error.ends_with("FERRUMBASE_FUNCTIONS_ENV_FILE: line 2 is not NAME=value"), "{error}");
     let error = read(&[function], &deno, Some("none")).unwrap_err();
     assert!(error.starts_with("FERRUMBASE_FUNCTIONS_ENV_FILE: "), "{error}");
 
@@ -642,5 +653,5 @@ fn reads_the_configuration() {
     assert_eq!((edge.request_timeout.as_secs(), edge.idle_timeout.as_secs()), (5, 6));
     assert_eq!(edge.max_processes, 7);
     let error = vars("/nowhere").map(drop).unwrap_err().to_string();
-    assert!(error.starts_with("FERRUMBASE_FUNCTIONS_DIR: /nowhere: "), "{error}");
+    assert!(error.starts_with("FERRUMBASE_FUNCTIONS_DIR: No such file"), "{error}");
 }

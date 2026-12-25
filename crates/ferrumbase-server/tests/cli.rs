@@ -50,6 +50,8 @@ fn makes_keys_that_differ_each_time() {
     assert!(one.contains("\nFERRUMBASE_PUBLISHABLE_KEYS=sb_publishable_"));
     assert!(one.contains("\nFERRUMBASE_SECRET_KEYS=sb_secret_"));
     assert!(one.contains("\nFERRUMBASE_S3_SECRET_ACCESS_KEY="));
+    let signing = stdout(&ferrumbase(&["keys", "signing"]).output().unwrap());
+    assert!(signing.contains(r#""alg": "ES256""#));
 }
 
 #[test]
@@ -61,9 +63,16 @@ fn says_what_it_is_missing() {
     let unreachable = [url, ("DATABASE_URL", url.1)];
     assert!(failure(&["migrate"], &unreachable).contains("database: "));
     assert!(failure(&["serve"], &[]).contains("DATABASE_URL is required"));
+    let odd = ("ADMIN_DATABASE_URL", "postgres://127.0.0.1/none?sslmode=pigeon");
+    let refused = failure(&["migrate"], &[odd, ("DATABASE_URL", url.1)]);
+    assert!(refused.contains("want postgres://") && !refused.contains("pigeon"), "{refused}");
+    let mut serving = SECRETS.to_vec();
+    serving.push(("DATABASE_URL", odd.1));
+    let refused = failure(&["serve"], &serving);
+    assert!(refused.contains("want postgres://") && !refused.contains("pigeon"), "{refused}");
     let mut taken = SECRETS.to_vec();
     taken.extend([("DATABASE_URL", url.1), ("FERRUMBASE_LISTEN", "nowhere")]);
-    assert!(failure(&["serve"], &taken).contains("cannot listen on nowhere"));
+    assert!(failure(&["serve"], &taken).contains("cannot listen where FERRUMBASE_LISTEN says"));
 }
 
 #[test]

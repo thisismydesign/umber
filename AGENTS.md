@@ -39,7 +39,7 @@ pnpm run compat gotrue_postgrest               # with GoTrue and PostgREST behin
 pnpm run compat postgrest                      # with PostgREST behind it
 pnpm run compat:differential                   # the same requests to PostgREST and this server, answers compared whole
 pnpm run compat:graphql                        # the same for GraphQL, next to pg_graphql (needs Docker)
-pnpm run compat:auth                           # Auth with mail, guests, second factors, providers and other settings, on GoTrue and this server
+pnpm run compat:auth                           # Auth with mail, guests, second factors, providers, signing keys, hooks and other settings, on GoTrue and this server
 pnpm run compat:restart                        # what survives a restart and a change of backend
 pnpm run compat:huddle                         # two people use examples/huddle in a browser; screenshots in .bin/huddle
 pnpm run compat:import                         # moving an application over from Supabase

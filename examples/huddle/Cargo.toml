@@ -18,6 +18,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 ferrumbase-testing.workspace = true
 
 [lints]

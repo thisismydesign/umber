@@ -1,5 +1,7 @@
 //! Which account somebody another provider vouches for belongs to.
 
+use std::sync::atomic::Ordering::Relaxed;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -9,9 +11,10 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::error::AuthError;
+use super::hooks::Point;
 use super::mail::CONFIRMATION;
 use super::providers::{Profile, Provider};
-use super::sessions::{self, banned};
+use super::sessions::{self, Device, banned};
 use super::users::{NewUser, User};
 use super::{Auth, Shared, SignedIn, pkce};
 
@@ -20,6 +23,8 @@ enum Admitted {
     User(User),
     /// They must open a mail first, which nobody has sent yet. None is for somebody new.
     Unconfirmed(Option<User>),
+    /// Somebody new, of whom a hook has yet to hear.
+    Unheard,
 }
 
 fn unverified(provider: &Provider, then: &str) -> AuthError {
@@ -140,17 +145,30 @@ impl Auth {
         profile: &Profile,
         target: Option<Uuid>,
         return_to: &str,
+        device: &Device,
     ) -> Result<(Transaction<'static, Postgres>, User), AuthError> {
-        let mut tx = self.pool.begin().await?;
-        let admitted = match target {
-            Some(target) => Admitted::User(self.link(&mut tx, target, provider, profile).await?),
-            None => self.admit(&mut tx, provider, profile).await?,
+        let known = loop {
+            let mut tx = self.pool.begin().await?;
+            let admitted = match target {
+                Some(target) => {
+                    Admitted::User(self.link(&mut tx, target, provider, profile).await?)
+                }
+                None => self.admit(&mut tx, provider, profile).await?,
+            };
+            if let Admitted::User(user) = admitted {
+                return Ok((tx, user));
+            }
+            tx.rollback().await?;
+            match admitted {
+                Admitted::Unconfirmed(known) => break known,
+                _ => {
+                    let email = profile.email().map(|email| email.address.as_str());
+                    let new = newcomer(provider, profile, email.unwrap_or_default());
+                    self.expected(new, device).await?;
+                    profile.welcome.store(true, Relaxed);
+                }
+            }
         };
-        let known = match admitted {
-            Admitted::User(user) => return Ok((tx, user)),
-            Admitted::Unconfirmed(known) => known,
-        };
-        tx.rollback().await?;
         let email = known.as_ref().map(|user| user.email.clone());
         let email =
             email.or(profile.email().map(|email| email.address.clone())).unwrap_or_default();
@@ -162,7 +180,7 @@ impl Auth {
                 (user, Some(new))
             }
         };
-        self.post(&user, new, &CONFIRMATION, None, return_to).await?;
+        self.post(&user, new, &CONFIRMATION, None, return_to, device).await?;
         let then = format!("A confirmation email has been sent to your {} email", provider.name);
         Err(unverified(provider, &then))
     }
@@ -238,6 +256,9 @@ impl Auth {
                         return Err(unverified(provider, &then));
                     }
                     if self.confirms() {
+                        if self.hooks.has(Point::NewUser) && !profile.welcome.load(Relaxed) {
+                            return Ok(Admitted::Unheard);
+                        }
                         return Ok(Admitted::Unconfirmed(None));
                     }
                 }
@@ -246,6 +267,9 @@ impl Auth {
             None if provider.email_optional => newcomer(provider, profile, ""),
             None => return Err(no_email()),
         };
+        if self.hooks.has(Point::NewUser) && !profile.welcome.load(Relaxed) {
+            return Ok(Admitted::Unheard);
+        }
         Ok(Admitted::User(new.create(db).await?))
     }
 
@@ -349,6 +373,7 @@ impl Auth {
 /// Theirs is all that is known of them.
 fn newcomer<'a>(provider: &'a Provider, profile: &'a Profile, email: &'a str) -> NewUser<'a> {
     NewUser {
+        id: Some(profile.newcomer),
         email,
         by: Some((&provider.name, &profile.subject)),
         user_metadata: Some(&profile.claims),

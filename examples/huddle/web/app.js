@@ -72,6 +72,7 @@ async function ok(request) {
 
 const state = {
   me: null,
+  greeting: null,
   lists: [],
   list: null,
   overview: null,
@@ -517,6 +518,7 @@ function sidebar() {
     "nav",
     {},
     h("h1", {}, "Huddle"),
+    state.greeting && h("p", { className: "greeting" }, `Hello, ${state.greeting}`),
     state.lists.length > 0 &&
       h(
         "button",
@@ -971,6 +973,8 @@ async function start(session) {
     return render();
   }
   if (currentLevel !== nextLevel) return askForCode(state.me);
+  // Put there by a hook, and read without asking the server who this is where it signs with a key of its own.
+  state.greeting = (await ok(db.auth.getClaims()))?.claims.name;
   const code =
     new URLSearchParams(location.hash.slice(1)).get("join") ?? localStorage.getItem("join");
   let joined = null;

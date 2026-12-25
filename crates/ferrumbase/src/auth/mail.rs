@@ -1,6 +1,7 @@
 //! What Auth sends, and through which server.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -20,9 +21,11 @@ use url::Url;
 use uuid::Uuid;
 
 use super::error::AuthError;
+use super::hooks::Point;
 use super::limiter::Limiter;
 use super::links::Token;
 use super::pkce::Challenge;
+use super::sessions::Device;
 use super::templates::Template;
 use super::users::{NewUser, User};
 use super::{Auth, HOUR};
@@ -44,8 +47,8 @@ pub struct Mail {
     pub frequency: u32,
     /// Mails an hour, to anyone; 0 is no limit.
     pub rate_limit: u32,
-    server: AsyncSmtpTransport<Tokio1Executor>,
-    from: Mailbox,
+    /// None where a hook sends it.
+    server: Option<(AsyncSmtpTransport<Tokio1Executor>, Mailbox)>,
     templates: Arc<HashMap<&'static str, (Template, Template)>>,
 }
 
@@ -123,9 +126,9 @@ impl Mail {
             ("smtp", Some("tls=none")) => (Tls::None, 587),
             _ => return Err(invalid(&"want smtp:// or smtps://, with ?tls=none at most")),
         };
-        let from: Mailbox = from
-            .parse()
-            .map_err(|e| ConfigError::Invalid("FERRUMBASE_MAIL_FROM", format!("{from}: {e}")))?;
+        let from: Mailbox = from.parse().map_err(|_| {
+            ConfigError::Invalid("FERRUMBASE_MAIL_FROM", "want Name <address>".into())
+        })?;
         let mut server = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
             .port(url.port().unwrap_or(port))
             .tls(tls)
@@ -145,17 +148,29 @@ impl Mail {
             double_confirm: true,
             frequency: 60,
             rate_limit: 30,
-            server: server.build(),
-            from,
+            server: Some((server.build(), from)),
             templates: Arc::new(defaults.into()),
         })
+    }
+
+    /// For the hook that sends mail, which needs no server.
+    pub fn by_hook() -> Self {
+        let templates = Arc::default();
+        Self {
+            autoconfirm: false,
+            double_confirm: true,
+            frequency: 60,
+            rate_limit: 30,
+            server: None,
+            templates,
+        }
     }
 
     /// Reads `<name>.html` and `<name>.subject.txt` where `directory` has them, in place of GoTrue's own.
     pub fn templates(&mut self, directory: &Path) -> Result<(), ConfigError> {
         let mut templates = (*self.templates).clone();
-        for entry in std::fs::read_dir(directory).map_err(|e| unreadable(directory, &e))? {
-            let path = entry.map_err(|e| unreadable(directory, &e))?.path();
+        for entry in std::fs::read_dir(directory).map_err(|e| unreadable(None, &e))? {
+            let path = entry.map_err(|e| unreadable(None, &e))?.path();
             let file = path.file_name().unwrap_or_default().to_string_lossy();
             let (name, part) = file.split_once('.').unwrap_or((&file, ""));
             let template = templates.get_mut(name).ok_or("there is no such mail");
@@ -168,15 +183,16 @@ impl Mail {
                 }
                 Ok(())
             });
-            replaced.map_err(|problem| unreadable(&path, &problem))?;
+            replaced.map_err(|problem| unreadable(path.file_name(), &problem))?;
         }
         self.templates = Arc::new(templates);
         Ok(())
     }
 }
 
-fn unreadable(path: &Path, problem: &dyn std::fmt::Display) -> ConfigError {
-    ConfigError::Invalid("FERRUMBASE_MAIL_TEMPLATES", format!("{}: {problem}", path.display()))
+fn unreadable(file: Option<&OsStr>, problem: &dyn std::fmt::Display) -> ConfigError {
+    let file = file.map(|name| format!("{}: ", name.to_string_lossy())).unwrap_or_default();
+    ConfigError::Invalid("FERRUMBASE_MAIL_TEMPLATES", format!("{file}{problem}"))
 }
 
 pub struct Mailer {
@@ -270,10 +286,11 @@ impl Mailer {
             let message = format!("Email address {to:?} is invalid");
             AuthError::new(StatusCode::BAD_REQUEST, "email_address_invalid", message)
         })?;
+        let (server, from) = self.mail.server.as_ref().expect("a hook sends the rest");
         let (subject, body) = &self.mail.templates[kind.template];
-        let domain = self.mail.from.email.domain();
+        let domain = from.email.domain();
         let message = lettre::Message::builder()
-            .from(self.mail.from.clone())
+            .from(from.clone())
             .to(Mailbox::new(None, address))
             .message_id(Some(format!("<{}@{domain}>", Uuid::new_v4())))
             .subject(subject.render(values).replace(char::is_control, " "))
@@ -286,7 +303,7 @@ impl Mailer {
         let _line = line
             .map_err(|_| unsent(kind.name, &"never left: too many others were on their way"))?
             .expect("the semaphore is never closed");
-        let sending = tokio::time::timeout(PATIENCE, self.mail.server.send(message)).await;
+        let sending = tokio::time::timeout(PATIENCE, server.send(message)).await;
         let sent = sending
             .map_err(|_| "the mail server did not finish in time".to_owned())
             .and_then(|sent| sent.map_err(|e| format!("{e:?}")));
@@ -312,7 +329,8 @@ fn too_many(message: impl Into<String>) -> AuthError {
 
 impl Auth {
     pub fn mailer(&self) -> Result<&Mailer, AuthError> {
-        let missing = || AuthError::unsupported("Sending mail without FERRUMBASE_SMTP_URL");
+        let missing =
+            || AuthError::unsupported("Sending mail without FERRUMBASE_SMTP_URL or a hook");
         self.mailer.as_ref().ok_or_else(missing)
     }
 
@@ -336,6 +354,7 @@ impl Auth {
         kind: &Kind,
         challenge: Option<&Challenge<'_>>,
         return_to: &str,
+        device: &Device,
     ) -> Result<Sent, AuthError> {
         let mailer = self.mailer()?;
         mailer.pace(user, kind)?;
@@ -350,9 +369,17 @@ impl Auth {
             true => vec![(&user.new_email, "email_change_new")],
             false => vec![(&user.email, kind.token)],
         };
-        let mut tokens = vec![];
-        for (to, token) in recipients {
-            let token = self.new_token(to, token, challenge.is_some(), return_to);
+        let tokens = recipients
+            .into_iter()
+            .map(|(to, token)| (to, self.new_token(to, token, challenge.is_some(), return_to)));
+        let tokens: Vec<_> = tokens.collect();
+        if self.hooks.has(Point::Mail) {
+            let tokens: Vec<_> = tokens.into_iter().map(|(_, token)| token).collect();
+            self.send_by_hook(user, kind, &tokens, return_to, device).await?;
+            return Ok(Sent(tokens));
+        }
+        let mut sent = vec![];
+        for (to, token) in tokens {
             let values = json!({
                 "ConfirmationURL": token.link,
                 "Data": user.user_metadata,
@@ -365,9 +392,33 @@ impl Auth {
                 "TokenHash": token.hash,
             });
             mailer.send(kind, to, &values).await?;
-            tokens.push(token);
+            sent.push(token);
         }
-        Ok(Sent(tokens))
+        Ok(Sent(sent))
+    }
+
+    /// One call, whoever it is for. With two addresses GoTrue gives each code beside the other's hash, which is what
+    /// functions written for it expect.
+    async fn send_by_hook(
+        &self,
+        user: &User,
+        kind: &Kind,
+        tokens: &[Token],
+        return_to: &str,
+        device: &Device,
+    ) -> Result<(), AuthError> {
+        let mut data = json!({
+            "email_action_type": kind.token, "redirect_to": return_to, "site_url": self.issuer,
+            "token": tokens[0].code, "token_hash": tokens[0].hash, "token_new": "",
+            "token_hash_new": "", "old_email": "", "old_phone": "", "provider": "", "factor_type": "",
+        });
+        if let [new, current] = tokens {
+            data["token"] = json!(current.code);
+            data["token_new"] = json!(new.code);
+            data["token_hash_new"] = json!(current.hash);
+        }
+        let body = json!({ "user": user, "email_data": data });
+        self.hooks.ask(&self.pool, Point::Mail, device, body).await.map(drop)
     }
 
     /// Sends a mail and records it, with the account it is for if that is `new`. Gives the user as they are then.
@@ -378,8 +429,9 @@ impl Auth {
         kind: &Kind,
         challenge: Option<&Challenge<'_>>,
         return_to: &str,
+        device: &Device,
     ) -> Result<User, AuthError> {
-        let sent = self.send(user, kind, challenge, return_to).await?;
+        let sent = self.send(user, kind, challenge, return_to, device).await?;
         let mut tx = self.pool.begin().await?;
         if let Some(new) = new {
             new.create(&mut tx).await?;

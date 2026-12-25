@@ -75,7 +75,8 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Sessions are signed with the shared secret (HS256), never with an asymmetric key, so `/.well-known/jwks.json` is empty and `getClaims` asks the server.
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.
 - Decimals come with zeros up to four places, `4.5000` for `4.50`, and whole floats as `-2.0`. They are the same JSON numbers.
-- CSV writes timestamps, lists and objects as JSON does, not as PostgreSQL does.
+- CSV writes timestamps, lists and objects as JSON does, not as PostgreSQL does. Without rows it is empty, not a line break.
+- A function that returns one value runs, then answers `406` when asked for CSV; PostgREST answers the value.
 - An upsert takes the right to read the primary key, also when `on_conflict` names other columns.
 - A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).
 - Of a function's rows, a filter on a column whose name begins with `_` is taken for an argument and does not filter.

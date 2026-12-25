@@ -75,6 +75,17 @@ create function public.put_items(list uuid, entries jsonb) returns void
 language sql
 as $$ insert into public.items (list_id, data) select list, e from jsonb_array_elements(entries) e $$;
 
+-- Anyone may leave something here; nobody without a secret key reads it.
+create table public.suggestions (
+  id bigint generated always as identity primary key,
+  body text not null,
+  at timestamptz not null default now()
+);
+alter table public.suggestions enable row level security;
+grant insert (body) on public.suggestions to anon, authenticated;
+grant all on public.suggestions to service_role;
+create policy "anyone suggests" on public.suggestions for insert to anon, authenticated with check (body <> '');
+
 -- What an application's trigger sees of somebody new.
 create table public.arrivals (id uuid primary key, app_metadata jsonb, user_metadata jsonb);
 alter table public.arrivals enable row level security;

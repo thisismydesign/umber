@@ -43,6 +43,7 @@ pub struct Rest {
 struct Snapshot {
     rest: Arc<Rest>,
     schema: Arc<Schema>,
+    only_inserts: bool,
 }
 
 impl postrust_engine::State for Snapshot {
@@ -57,7 +58,7 @@ impl postrust_engine::State for Snapshot {
     }
 
     async fn schema_cache(&self) -> &SchemaCache {
-        &self.schema.cache
+        if self.only_inserts { &self.schema.keyless } else { &self.schema.cache }
     }
 
     fn config(&self) -> &AppConfig {
@@ -146,7 +147,7 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
         let json = HeaderValue::from_static("application/json");
         request.headers_mut().insert(header::ACCEPT, json);
     }
-    let snapshot = Snapshot { rest, schema };
+    let snapshot = Snapshot { rest, schema, only_inserts: only_inserts(&request) };
     let mut response = postrust_engine::handle(&snapshot, request).await;
     if as_csv && response.status().is_success() {
         let Some(rows) = csv::from_json(response.body()) else {
@@ -170,6 +171,20 @@ fn unreadable_select(uri: &Uri) -> Option<postrust_core::Error> {
     let mut pairs = url::form_urlencoded::parse(query.as_bytes());
     let (_, select) = pairs.find(|(name, _)| name == "select")?;
     parse_select(&select).err()
+}
+
+/// Whether a request puts rows into a table and wants nothing back, nor to know which were there before.
+fn only_inserts(request: &Request) -> bool {
+    let wishes = request.headers().get_all("prefer").iter().filter_map(|wish| wish.to_str().ok());
+    let mut wishes = wishes.flat_map(|wishes| wishes.split(',')).map(str::trim);
+    let plain = |wish: &str| match wish.split_once('=') {
+        Some(("return", what)) => what == "minimal",
+        Some(("resolution", _)) => false,
+        _ => true,
+    };
+    request.method() == Method::POST
+        && !request.uri().path().starts_with("/rpc/")
+        && wishes.all(plain)
 }
 
 /// Whether a request's filters narrow the rows it is about, rather than what is embedded in them.

@@ -194,3 +194,20 @@ async fn says_when_there_is_no_database() {
     assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(answer.json()["code"], "PGRST002");
 }
+
+#[tokio::test]
+async fn takes_what_people_may_write_but_not_read() {
+    let app = App::start().await;
+    let leave = async |wish: &str| {
+        let call = app.call("POST", "/rest/v1/suggestions").key(PUBLISHABLE_KEY);
+        call.header("prefer", wish).json(json!({ "body": "More tea" })).send().await.status
+    };
+    for (wish, expected) in [
+        ("count=exact, return=minimal", StatusCode::CREATED),
+        ("return=headers-only", StatusCode::UNAUTHORIZED),
+        ("resolution=ignore-duplicates", StatusCode::UNAUTHORIZED),
+    ] {
+        assert_eq!(leave(wish).await, expected, "{wish}");
+    }
+    assert_eq!(app.database.scalar("select count(*) from public.suggestions").await, 1);
+}

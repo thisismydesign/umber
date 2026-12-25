@@ -13,6 +13,9 @@ use tokio::task::JoinHandle;
 
 pub struct Schema {
     pub cache: SchemaCache,
+    /// The tables as if none had a key. The engine has the database return the key of whatever it inserts, asked or
+    /// not, which takes the right to read; PostgREST lets people write what they may not read.
+    pub keyless: SchemaCache,
     /// The engine's settings, with what each database role brings of its own.
     pub config: AppConfig,
 }
@@ -88,7 +91,9 @@ async fn read(
     });
     let mut config = config.clone();
     config.role_settings = timeouts(pool).await?;
-    Ok(Schema { cache, config })
+    let mut keyless = SchemaCache { routines: HashMap::new(), ..cache.clone() };
+    keyless.tables.values_mut().for_each(|table| table.pk_cols.clear());
+    Ok(Schema { cache, keyless, config })
 }
 
 /// `set role` does not bring a role's own settings with it, so its time limit is applied by hand.

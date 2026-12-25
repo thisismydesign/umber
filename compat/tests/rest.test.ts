@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { before, describe, test } from "node:test";
 import { promisify } from "node:util";
 import { PUBLISHABLE_KEY, SECRET_KEY, URL_, admin, client, http, newUser } from "../lib/client.ts";
@@ -188,6 +189,26 @@ describe("writing", () => {
       headers: { Prefer: "return=representation" },
     });
     assert.deepEqual([gone.status, gone.body], [200, [{ amount: null }, { amount: 2 }]]);
+  });
+
+  test("takes what people may write but not read", async () => {
+    const body = randomUUID();
+    const anyone = client().from("suggestions");
+    for (const rows of [{ body }, [{ body }, { body }]]) {
+      const left = await anyone.insert(rows, { count: "exact" });
+      assert.deepEqual([left.error, left.status, left.count], [null, 201, [rows].flat().length]);
+    }
+    const asked = await anyone.insert({ body }).select();
+    assert.deepEqual([asked.status, asked.error?.code], [401, "42501"]);
+    const keyed = await http("/rest/v1/suggestions", {
+      json: { body },
+      headers: { Prefer: "return=headers-only" },
+    });
+    assert.deepEqual([keyed.status, keyed.body.code], [401, "42501"]);
+    const refused = await anyone.insert({ body: "" });
+    assert.deepEqual([refused.status, refused.error?.code], [401, "42501"]);
+    const kept = await admin.from("suggestions").select("id").eq("body", body);
+    assert.equal(kept.data?.length, 3);
   });
 
   test("upserts on the columns named, and on the primary key by default", async () => {

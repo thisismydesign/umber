@@ -43,11 +43,13 @@ async fn owner(
     provider: &Provider,
     profile: &Profile,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1 || ' ' || $2, 0))")
-        .bind(&provider.name)
-        .bind(&profile.subject)
-        .execute(&mut *db)
-        .await?;
+    sqlx::query(
+        "select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1 || ' ' || $2, 0))",
+    )
+    .bind(&provider.name)
+    .bind(&profile.subject)
+    .execute(&mut *db)
+    .await?;
     sqlx::query_scalar(
         "select user_id from auth.identities where provider = $1 and provider_id = $2",
     )

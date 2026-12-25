@@ -15,6 +15,7 @@
 //! ```
 
 mod auth;
+mod background;
 mod bootstrap;
 mod client;
 mod config;
@@ -25,6 +26,7 @@ mod graphql;
 mod jwt;
 mod keys;
 mod meta;
+mod notices;
 mod plain_urls;
 mod proxy;
 mod realtime;
@@ -40,7 +42,7 @@ use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -58,12 +60,14 @@ pub use signing::{SigningKeys, generate as generate_signing_key};
 pub use sqlx;
 
 use auth::Auth;
+use background::Background;
 use functions::{Edge, Functions};
 use gateway::Addressing;
 use graphql::Graphql;
 use jwt::Jwt;
 use keys::ApiKeys;
 use meta::Meta;
+use notices::Notices;
 use plain_urls::{Peer, PlainUrls, measure};
 use proxy::Proxy;
 use realtime::{Connections, Realtime};
@@ -80,6 +84,7 @@ pub struct Ferrumbase {
     connections: Connections,
     keys: Arc<ApiKeys>,
     studio: Option<Studio>,
+    background: Background,
     site: Router,
     shutdown_grace: u32,
     /// Bytes of a file, and of all that is unfinished.
@@ -93,6 +98,9 @@ impl Ferrumbase {
         let jwt = Jwt::new(&config.jwt_secret, &config.previous_jwt_secrets, &config.jwt_keys);
         let keys = Arc::new(ApiKeys::new(&config, jwt.clone()));
 
+        let notices = Notices::listen(config.database_url.to_string());
+        let background = Background::start(&config, &pool, notices.clone());
+
         let mut native_auth = None;
         let auth = match &config.auth {
             Backend::Native => {
@@ -105,7 +113,9 @@ impl Ferrumbase {
             Backend::Proxy(upstream) => proxied(upstream),
         };
         let rest = match &config.rest {
-            Backend::Native => Rest::new(&config, pool.clone(), jwt.clone()).router(),
+            Backend::Native => {
+                Rest::new(&config, pool.clone(), jwt.clone(), notices.schema.clone()).router()
+            }
             Backend::Proxy(upstream) => proxied(upstream),
         }
         .layer(from_fn(gateway::guard_unfiltered));
@@ -155,6 +165,7 @@ impl Ferrumbase {
                 ..Functions::default()
             },
             connections,
+            background,
         })
     }
 
@@ -197,6 +208,8 @@ impl Ferrumbase {
             .layer(from_fn(gateway::functions_cors));
         services
             .route("/healthz", get(move || health(pool)))
+            // It goes on for as long as the router is there.
+            .layer(Extension(self.background))
             .fallback_service(self.site)
             .layer(gateway::cors())
             .layer(from_fn_with_state(self.upload_limits, gateway::describe_uploads))
@@ -214,6 +227,7 @@ impl Ferrumbase {
         async move {
             let connections = self.connections.clone();
             let edge = self.functions.edge.clone();
+            let background = self.background.clone();
             let sockets = connections.clone();
             let (asked, stopping) = tokio::sync::oneshot::channel();
             let grace = Duration::from_secs(self.shutdown_grace.into());
@@ -221,9 +235,13 @@ impl Ferrumbase {
                 stopped.await;
                 let deadline = Instant::now() + grace;
                 // Functions first, since what they are doing may need the rest of this server. The rest needs some time after.
-                if let Some(edge) = edge {
-                    edge.stop(deadline - grace / 10).await;
-                }
+                let soon = deadline - grace / 10;
+                let edge = async {
+                    if let Some(edge) = edge {
+                        edge.stop(soon).await;
+                    }
+                };
+                tokio::join!(edge, background.stop(soon));
                 sockets.stop();
                 let _ = asked.send(deadline);
             };

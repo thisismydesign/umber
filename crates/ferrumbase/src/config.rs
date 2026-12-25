@@ -105,6 +105,8 @@ pub struct Config {
     pub storage_dir: PathBuf,
     /// Bytes; a bucket's own limit applies when it is lower.
     pub file_size_limit: u64,
+    /// Whether SQL may ask addresses of private networks and of this machine.
+    pub net_private_addresses: bool,
     /// Without one there is no S3.
     pub s3_key: Option<S3Key>,
     /// What S3 tools are told; any they name is taken.
@@ -189,6 +191,7 @@ impl Config {
             trust_forwarded_for: false,
             storage_dir: "storage".into(),
             file_size_limit: 50 * 1024 * 1024,
+            net_private_addresses: true,
             s3_key: None,
             s3_region: "local".into(),
             resumable_expiry: 24 * 3600,
@@ -347,6 +350,7 @@ impl Config {
             "FERRUMBASE_ENABLE_MANUAL_LINKING" => enable_manual_linking,
             "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
             "FERRUMBASE_TRUST_FORWARDED_FOR" => trust_forwarded_for,
+            "FERRUMBASE_NET_PRIVATE_ADDRESSES" => net_private_addresses,
             "FERRUMBASE_FILE_SIZE_LIMIT" => file_size_limit,
             "FERRUMBASE_STUDIO" => studio,
             "FERRUMBASE_RESUMABLE_EXPIRY" => resumable_expiry,

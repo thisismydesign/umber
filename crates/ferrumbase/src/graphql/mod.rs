@@ -408,7 +408,7 @@ async fn restrain(
     let Some(limit) = limit else { return Ok(()) };
     // None would be no limit at all.
     let left = limit.saturating_sub(started.elapsed()).as_millis().max(1);
-    let set = sqlx::query("select set_config('statement_timeout', $1, true)");
+    let set = sqlx::query("select pg_catalog.set_config('statement_timeout', $1, true)");
     set.bind(left.to_string()).execute(db).await?;
     Ok(())
 }
@@ -440,9 +440,9 @@ impl Seen {
                from pg_catalog.pg_roles, unnest(rolconfig) setting
                where rolname = current_user and setting like 'statement_timeout=%'
              ), settled as materialized (
-               select set_config('search_path', $1, true), set_config('request.method', $2, true),
-                 set_config('request.path', $3, true), set_config('request.headers', $4, true),
-                 set_config('statement_timeout', coalesce((select timeout from role), current_setting('statement_timeout')), true)
+               select pg_catalog.set_config('search_path', $1, true), pg_catalog.set_config('request.method', $2, true),
+                 pg_catalog.set_config('request.path', $3, true), pg_catalog.set_config('request.headers', $4, true),
+                 pg_catalog.set_config('statement_timeout', coalesce((select timeout from role), current_setting('statement_timeout')), true)
              )
              select (extract(epoch from current_setting('statement_timeout')::interval) * 1000)::bigint
              from settled",

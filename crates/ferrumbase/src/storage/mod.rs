@@ -137,7 +137,7 @@ impl Storage {
         let mut tx = db::begin_as(&self.pool, caller).await?;
         // The second lets rows go on a database that came from Supabase, which refuses deletes in SQL.
         sqlx::query(
-            "select set_config('storage.operation', $1, true), set_config('storage.allow_delete_query', 'true', true)",
+            "select pg_catalog.set_config('storage.operation', $1, true), pg_catalog.set_config('storage.allow_delete_query', 'true', true)",
         )
         .bind(operation)
         .execute(&mut *tx)

@@ -38,6 +38,7 @@ quick-xml.workspace = true
 rand.workspace = true
 ring.workspace = true
 rustls.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
@@ -45,6 +46,7 @@ sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
@@ -59,6 +61,7 @@ webp.workspace = true
 ferrumbase-testing.workspace = true
 futures-util.workspace = true
 image = { workspace = true, features = ["webp"] }
+rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

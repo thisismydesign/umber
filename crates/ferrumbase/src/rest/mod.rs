@@ -25,6 +25,7 @@ use postrust_core::api_request::query_params::parse_select;
 use postrust_core::{AppConfig, SchemaCache};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::db::{self, Caller};
@@ -81,7 +82,7 @@ const MAX_BODY: usize = 50 * 1024 * 1024;
 
 impl Rest {
     /// Reads the schema in the background, and again whenever it changes. Must run inside a Tokio runtime.
-    pub fn new(config: &Config, pool: PgPool, tokens: Jwt) -> Self {
+    pub fn new(config: &Config, pool: PgPool, tokens: Jwt, changed: Arc<Notify>) -> Self {
         let mut engine = AppConfig::default();
         engine.db_schemas = config.schemas.clone();
         engine.db_extra_search_path = vec!["public".into(), "extensions".into()];
@@ -102,7 +103,7 @@ impl Rest {
 
         Self {
             verified: JwtCache::new(true, u64::from(config.jwt_expiry)),
-            schemas: Schemas::watch(pool.clone(), config.database_url.to_string(), engine),
+            schemas: Schemas::watch(pool.clone(), changed, engine),
             pool,
             jwt,
             tokens,

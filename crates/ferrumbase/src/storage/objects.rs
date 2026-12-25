@@ -341,7 +341,7 @@ async fn lock(
     // In one order everywhere, so two writers cannot wait for each other.
     places.sort();
     for (bucket, name) in places {
-        sqlx::query("select pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))")
+        sqlx::query("select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1 || '/' || $2, 0))")
             .bind(bucket)
             .bind(name)
             .execute(&mut **tx)

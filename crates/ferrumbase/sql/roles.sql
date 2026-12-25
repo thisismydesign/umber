@@ -11,9 +11,12 @@ begin
       ('service_role', 'nologin noinherit bypassrls'),
       ('authenticator', 'login noinherit'),
       ('supabase_auth_admin', 'login noinherit'),
+      -- Runs jobs, and may do nothing else.
+      ('ferrumbase_cron', 'login noinherit'),
       ('supabase_storage_admin', 'nologin noinherit'),
       ('supabase_realtime_admin', 'nologin noinherit'),
       ('supabase_admin', 'nologin noinherit'),
+      ('supabase_functions_admin', 'nologin noinherit'),
       ('dashboard_user', 'nologin noinherit')
     ) as wanted (name, attributes)
     where not exists (select from pg_catalog.pg_roles where rolname = wanted.name)
@@ -24,6 +27,14 @@ end;
 $$;
 
 grant anon, authenticated, service_role to authenticator;
+
+-- What a job leaves behind runs as this one, which may change itself like any other.
+alter role ferrumbase_cron login noinherit connection limit -1 valid until 'infinity';
+alter role ferrumbase_cron reset all;
+do $$
+begin
+  execute format('alter role ferrumbase_cron in database %I reset all', current_database());
+end $$;
 
 -- A stray query from a client must not hold a connection for long.
 alter role anon set statement_timeout = '3s';

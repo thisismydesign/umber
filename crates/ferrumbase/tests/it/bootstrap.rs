@@ -231,6 +231,55 @@ async fn starts_each_migration_afresh() {
 }
 
 #[tokio::test]
+async fn says_where_each_of_its_functions_looks() {
+    let database = Database::ready().await;
+    // Otherwise a caller's own types come first, and run their checks with the function's rights.
+    let careless = "select coalesce(jsonb_agg(p.oid::regprocedure::text), '[]') from pg_proc p
+      where pronamespace::regnamespace::text not in ('pg_catalog', 'information_schema')
+        and not exists (select from pg_depend where objid = p.oid and deptype = 'e')
+        and not coalesce(proconfig, '{}') && '{\"search_path=pg_catalog, pg_temp\"}'
+        -- Or it names each function, type and operator in full, as what policies call and ask does.
+        and not (
+          not prosecdef and proconfig is null
+          and prosrc !~ '::(?!pg_catalog\\.)' and prosrc !~ '(?<![\\w.])(?!coalesce|operator)\\w+\\('
+          and regexp_replace(prosrc, $$'[^']*'|operator\\(pg_catalog\\.[^)]*\\)|::$$, '', 'g') !~ '[-+*/<>=~!@#%^&|]'
+        )";
+    assert_eq!(database.scalar(careless).await, json!([]));
+    // They are what policies call for each row, and none has become slow.
+    let inlined = "(select count(*) from pg_proc where pronamespace in ('auth'::regnamespace, 'storage'::regnamespace)
+      and proconfig is null)";
+    assert_eq!(database.scalar(inlined).await, json!(8));
+    let mut admin = PgConnection::connect(&database.admin_url).await.unwrap();
+    let policy = "explain (verbose, costs off) select from storage.objects where owner = auth.uid()
+      and (storage.foldername(name))[1] = auth.role() and storage.extension(name) = storage.operation()";
+    let plan: Vec<String> =
+        ferrumbase::sqlx::query_scalar(policy).fetch_all(&mut admin).await.unwrap();
+    let plan = plan.concat();
+    assert!(!plan.contains("auth.") && !plan.contains("storage.f"), "{plan}");
+}
+
+#[tokio::test]
+async fn leaves_out_what_it_made_itself() {
+    let database = Database::ready().await;
+    let directory = TempDir::new().unwrap();
+    let write = |name: &str, sql: &str| fs::write(directory.path().join(name), sql).unwrap();
+    write(
+        "1_on.sql",
+        r#"create extension if not exists "pg_cron" with schema "pg_catalog";
+           create extension pg_net with schema extensions;
+           select cron.schedule('@daily', 'select 1');"#,
+    );
+    let applied = migrate(&database.admin_url, directory.path()).await.unwrap();
+    assert_eq!(applied[0].without, ["pg_cron", "pg_net"]);
+    // Somebody's own schema of the name does not do an extension's work.
+    let database = Database::empty().await;
+    database.run("create schema cron").await;
+    bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    let refused = migrate(&database.admin_url, directory.path()).await.unwrap_err().to_string();
+    assert!(refused.contains("\"pg_cron\" is not available"), "{refused}");
+}
+
+#[tokio::test]
 async fn leaves_out_extensions_the_server_answers_for_itself() {
     let database = Database::ready().await;
     let directory = TempDir::new().unwrap();

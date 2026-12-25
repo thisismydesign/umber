@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 name=ferrumbase-clean-machine
 port=${PORT:-26600}
-export COMPAT_URL=http://127.0.0.1:$port
+export COMPAT_URL=http://127.0.0.1:$port COMPAT_INSIDE_URL=http://127.0.0.1:8000
 export COMPAT_PUBLISHABLE_KEY=sb_publishable_clean COMPAT_SECRET_KEY=sb_secret_clean
 trap 'docker rm -f "$name" >/dev/null' EXIT
 

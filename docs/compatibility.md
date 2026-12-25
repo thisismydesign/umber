@@ -120,6 +120,19 @@ A `supabase/functions` directory runs as it is, on a Deno beside this server; Ed
 | Streaming, WebSockets, `EdgeRuntime.waitUntil`, `beforeunload` | yes |
 | `Supabase.ai` | refused |
 
+## Extensions
+
+Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their functions and tables, made by `migrate`, and this server does the work. A database that has the extension, or could have it, is left to that.
+
+| | |
+| --- | --- |
+| `pg_net`: `net.http_get`, `http_post`, `http_delete`, `net._http_response` for six hours | yes |
+| Database webhooks: `supabase_functions.http_request`, `supabase_functions.hooks` | yes |
+| `pg_cron`: `cron.schedule`, `unschedule`, `alter_job`, `schedule_in_database`; `cron.job`, `cron.job_run_details`; seconds, `@daily` and the like | yes |
+| `create extension` for these in a migration, where PostgreSQL does not have them | left out, and `migrate` says so; inside a `do` block it fails, and so does `comment on extension` |
+| `@reboot`, jobs in another database | refused |
+| `net.worker_restart`, `net.wait_until_running`, `net.check_worker_is_up`: there is no worker in the database | not there |
+
 ## Applications
 
 Their own browser and agent tests ran unchanged (`node compat/app.ts stash native`), though not in CI:
@@ -256,6 +269,12 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Background work may go on for 400 seconds after the last request, or until its place is needed; then come `beforeunload` and five seconds. When the server stops, a function has the time `FERRUMBASE_SHUTDOWN_GRACE` says, in which it still reaches this server, but no other function.
 - `Authorization` counts only as `Bearer <token>`, and a user's token does not count as `apikey`. Unsupported algorithms, future tokens and an empty header are refused with another code of `401`.
 - In the env file, `$NAME` stays as written.
+- A job runs inside a function of its owner's, so it cannot do what a function cannot: `VACUUM`, `CREATE INDEX CONCURRENTLY`, `BEGIN` and `COMMIT`, in a procedure too, `SET ROLE`. It fails and says so in `cron.job_run_details`; a table is vacuumed by PostgreSQL itself. Inside a job `current_user` is the owner, `session_user` is not.
+- A migration's job has the rights of who runs `migrate`, a superuser, where Supabase's `postgres` is none.
+- A job that comes due several times while it runs follows once, not as often. At most eight run at a time, 32 with pg_cron.
+- Reading `net._http_response` takes `postgres` or `service_role`; pg_net lets everyone. The names of an answer's headers are in lower case.
+- A request of `net.http_*` never reaches the addresses where clouds hand a machine its credentials, the link-local ones among them. An answer over 10 MiB is an error, and so are more than 64 KiB of headers. Answers over 128 KiB are read four at a time: one whose turn does not come within the request's own time limit is noted as timed out, though the request was made, and one that takes more than a minute of its turn is an error. Without a time limit, or with a longer one, it ends after an hour.
+- `net.http_delete` sends its body as `application/json`, not as a form.
 
 ## Out of scope
 

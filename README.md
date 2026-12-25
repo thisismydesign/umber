@@ -29,6 +29,7 @@ app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 - **Dashboard** — `/studio/`, if switched on: rows, users, files, functions and SQL in a browser, for secret keys.
 - **Realtime** — `/realtime/v1`: broadcast and presence over WebSocket, in public channels and in private ones by policy; broadcasts from the database.
 - **Functions** — `/functions/v1` for Rust handlers, processes of your own, or a `supabase/functions` directory on Deno.
+- **Jobs and webhooks** — `pg_cron`, `pg_net` and database webhooks, on a PostgreSQL that has no such extensions.
 - **Database** — turns a plain PostgreSQL into one Supabase migrations run on.
 
 Idle, it takes 10 MiB beside PostgreSQL's 61, where a trimmed local Supabase takes 371 beside 80; [Benchmarks](docs/benchmarks.md) has the rest, and what it costs. [Compatibility](docs/compatibility.md) lists what is covered, what is not, and what differs.

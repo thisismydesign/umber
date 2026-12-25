@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import { crc32, deflateSync } from "node:zlib";
 import { createClient } from "@supabase/supabase-js";
+import pg from "pg";
 import sharp from "sharp";
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 import { format, resolveConfig } from "prettier";
@@ -393,6 +394,30 @@ test("sums a list up for a chat, for its members only", async () => {
   assert.equal((await ask("/functions/v1/digest", ada, { method: "POST", body })).status, 200);
   const refused = await ask("/functions/v1/digest", bo, { method: "POST", body });
   assert.deepEqual([refused.status, await refused.json()], [404, { message: "No such list" }]);
+});
+
+test("clears away at night what was done long ago", async () => {
+  await ada.getByRole("button", { name: "All" }).click();
+  await ada.getByLabel("New task").fill("Old news");
+  await ada.getByRole("button", { name: "Add", exact: true }).click();
+  await task(ada, "Old news").getByRole("checkbox").check();
+  await ada.locator(".tasks li.done", { hasText: "Old news" }).waitFor();
+  const database = new pg.Client(stack.databaseUrl);
+  await database.connect();
+  await database.query(`
+    set session_replication_role = replica;
+    update public.tasks set done_at = now() - interval '91 days' where title = 'Old news';
+    set session_replication_role = default;
+    select cron.alter_job(jobid, schedule := '1 seconds') from cron.job where jobname = 'tidy'`);
+  const last = "select * from cron.job_run_details order by runid desc limit 1";
+  for (let run; run?.return_message !== "DELETE 0"; [run] = (await database.query(last)).rows)
+    await new Promise((done) => setTimeout(done, 100));
+  await database.end();
+  await ada.reload();
+  await ada.getByRole("button", { name: "All" }).click();
+  await task(ada, "Find a flat").waitFor();
+  assert.equal(await task(ada, "Old news").count(), 0);
+  await ada.getByRole("button", { name: "Open" }).click();
 });
 
 test("signs out, and in again", async () => {

@@ -139,6 +139,7 @@ export type Database = {
           created_at: string;
           created_by: string | null;
           done: boolean;
+          done_at: string | null;
           due: string | null;
           id: string;
           list_id: string;
@@ -153,6 +154,7 @@ export type Database = {
           created_at?: string;
           created_by?: string | null;
           done?: boolean;
+          done_at?: string | null;
           due?: string | null;
           id?: string;
           list_id: string;
@@ -166,6 +168,7 @@ export type Database = {
           created_at?: string;
           created_by?: string | null;
           done?: boolean;
+          done_at?: string | null;
           due?: string | null;
           id?: string;
           list_id?: string;

@@ -84,6 +84,7 @@ fn reads_every_variable() {
         ("FERRUMBASE_FILE_SIZE_LIMIT", "1024"),
         ("FERRUMBASE_RESUMABLE_EXPIRY", "60"),
         ("FERRUMBASE_RESUMABLE_LIMIT", "4096"),
+        ("FERRUMBASE_NET_PRIVATE_ADDRESSES", "false"),
         ("FERRUMBASE_S3_ACCESS_KEY_ID", "id"),
         ("FERRUMBASE_S3_SECRET_ACCESS_KEY", "secret"),
         ("FERRUMBASE_S3_REGION", "eu-west-1"),
@@ -120,6 +121,7 @@ fn reads_every_variable() {
     assert!(config.enable_signup && config.enable_manual_linking && config.trust_forwarded_for);
     assert_eq!(config.file_size_limit, 1024);
     assert_eq!((config.resumable_expiry, config.resumable_limit), (60, 4096));
+    assert!(!config.net_private_addresses);
     let key = config.s3_key.unwrap();
     assert_eq!((&*key.id, &*key.secret, &*config.s3_region), ("id", "secret", "eu-west-1"));
     for [one, other] in

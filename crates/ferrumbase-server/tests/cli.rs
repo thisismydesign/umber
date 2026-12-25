@@ -88,6 +88,11 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     };
     query(&format!("create database {database}"));
     let own = format!("{server}/{database}");
+    let query_own = |sql: &str| {
+        let arguments = [&own, "-qXv", "ON_ERROR_STOP=1", "-o", "/dev/null", "-c", sql];
+        let psql = Command::new("psql").args(arguments).status();
+        assert!(psql.unwrap().success());
+    };
     let (_, host) = own.split_once('@').unwrap();
     let service = format!("postgres://authenticator:disposable@{host}");
     let urls = [("ADMIN_DATABASE_URL", &own), ("DATABASE_URL", &service)];
@@ -141,6 +146,19 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     dawdler.write_all(b"GET /healthz HTTP/1.1\r\nHost: ").unwrap();
     std::thread::sleep(Duration::from_millis(100));
 
+    // A job under way ends as it should, and says so.
+    let job = "select cron.schedule('slow', '1 seconds', 'select pg_sleep(0.6)')";
+    query_own(job);
+    let running = "do $$ begin
+      for i in 1..100 loop
+        perform pg_sleep(0.05);
+        if exists (select from cron.job_run_details where status = 'running') then return; end if;
+        commit;
+      end loop;
+      raise 'no job runs';
+    end $$";
+    query_own(running);
+
     let stop = Command::new("kill").arg(serving.id().to_string()).status();
     assert!(stop.unwrap().success());
     let since = Instant::now();
@@ -151,6 +169,10 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     socket.read_to_end(&mut rest).unwrap();
     let closing = [&[0x88, 24, 0x03, 0xe9][..], b"Realtime is restarting"].concat();
     assert!(rest.ends_with(&closing), "{rest:?}");
+    let ended = "do $$ begin
+      assert (select bool_and(status = 'succeeded') from cron.job_run_details);
+    end $$";
+    query_own(ended);
     query(&format!("drop database {database} with (force)"));
 }
 

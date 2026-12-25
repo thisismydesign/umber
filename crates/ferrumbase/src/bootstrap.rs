@@ -10,8 +10,18 @@ const AUTH: &str = include_str!("../sql/auth.sql");
 const SCHEMAS: &str = include_str!("../sql/schemas.sql");
 const REALTIME: &str = include_str!("../sql/realtime.sql");
 
-/// Extensions whose work this server does itself, so that migrations need not have them.
+/// What takes the place of an extension, by the schema it fills. The server does the work behind them.
+const EXTENSIONS: [(&str, Option<&str>, &str); 3] = [
+    ("net", Some("pg_net"), include_str!("../sql/net.sql")),
+    ("supabase_functions", None, include_str!("../sql/webhooks.sql")),
+    ("cron", Some("pg_cron"), include_str!("../sql/cron.sql")),
+];
+
+/// Other extensions whose work this server does itself.
 const ANSWERED: &[&str] = &["pg_graphql"];
+
+/// What the server runs jobs as.
+pub const CRON_ROLE: &str = "ferrumbase_cron";
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrateError {
@@ -36,7 +46,7 @@ pub async fn bootstrap(admin_url: &str, service_url: &Url) -> Result<(), Migrate
     sqlx::raw_sql(ROLES).execute(&mut *tx).await?;
     if let Some(password) = service_url.password() {
         let password = percent_encoding::percent_decode_str(password).decode_utf8_lossy();
-        for role in [service_url.username(), "supabase_auth_admin"] {
+        for role in [service_url.username(), "supabase_auth_admin", CRON_ROLE] {
             let statement: String =
                 sqlx::query_scalar("select format('alter role %I login password %L', $1, $2)")
                     .bind(role)
@@ -60,8 +70,59 @@ pub async fn bootstrap(admin_url: &str, service_url: &Url) -> Result<(), Migrate
     }
     sqlx::raw_sql(SCHEMAS).execute(&mut *tx).await?;
     sqlx::raw_sql(REALTIME).execute(&mut *tx).await?;
+    for (schema, extension, sql) in EXTENSIONS {
+        // A database that can have the extension itself is better off with that, and somebody else's schema of the name
+        // stays theirs.
+        let place = Place::of(&mut tx, schema, extension).await?;
+        if place.exists && !place.made {
+            tracing::warn!(schema, "is there already, and left as it is");
+        }
+        let ours = place.made || !place.exists && !place.available;
+        sqlx::raw_sql(if ours { sql } else { "" }).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(())
+}
+
+struct Place {
+    exists: bool,
+    /// By this server.
+    made: bool,
+    /// The extension that would fill it could be had, or is there.
+    available: bool,
+}
+
+impl Place {
+    async fn of(
+        connection: &mut PgConnection,
+        schema: &str,
+        extension: Option<&str>,
+    ) -> Result<Self, sqlx::Error> {
+        let (exists, made, available) = sqlx::query_as(
+            "select to_regnamespace($1) is not null,
+               coalesce(obj_description(to_regnamespace($1), 'pg_namespace') like 'Made by Ferrumbase%', false),
+               exists (select from pg_catalog.pg_available_extensions where name = $2)",
+        )
+        .bind(schema)
+        .bind(extension)
+        .fetch_one(connection)
+        .await?;
+        Ok(Self { exists, made, available })
+    }
+}
+
+/// Extensions that migrations are not to create, since PostgreSQL does not have them and this server answers for them.
+async fn missing(connection: &mut PgConnection) -> Result<Vec<&'static str>, sqlx::Error> {
+    let there: Vec<String> = sqlx::query_scalar("select name from pg_available_extensions")
+        .fetch_all(&mut *connection)
+        .await?;
+    let answered = ANSWERED.iter().copied();
+    let mut missing: Vec<_> = answered.filter(|name| there.iter().all(|it| it != name)).collect();
+    for (schema, extension, _) in EXTENSIONS {
+        let place = Place::of(connection, schema, extension).await?;
+        missing.extend(extension.filter(|_| place.made && !place.available));
+    }
+    Ok(missing)
 }
 
 /// A migration that ran.
@@ -82,11 +143,7 @@ pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<Applied>, 
         sqlx::query_scalar("select version from supabase_migrations.schema_migrations")
             .fetch_all(&mut connection)
             .await?;
-    let there: Vec<String> = sqlx::query_scalar("select name from pg_available_extensions")
-        .fetch_all(&mut connection)
-        .await?;
-    let missing: Vec<_> =
-        ANSWERED.iter().copied().filter(|name| there.iter().all(|there| there != name)).collect();
+    let missing = missing(&mut connection).await?;
     let mut applied = vec![];
     for (version, name, path) in files {
         if done.contains(&version) {

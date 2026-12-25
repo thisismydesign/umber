@@ -65,7 +65,7 @@ pub async fn describe(
 ) -> Result<Value, sqlx::Error> {
     let name = schema.config.default_schema();
     // Names from outside it are spelled out, so a default reads the same whoever asks.
-    sqlx::query("select set_config('search_path', '', true)").execute(&mut *db).await?;
+    sqlx::query("select pg_catalog.set_config('search_path', '', true)").execute(&mut *db).await?;
     let comment: Option<String> = sqlx::query_scalar(
         "select obj_description(oid, 'pg_namespace') from pg_catalog.pg_namespace where nspname = $1",
     )
@@ -74,7 +74,10 @@ pub async fn describe(
     .await?;
     let relations: Vec<sqlx::types::Json<Relation>> =
         sqlx::query_scalar(RELATIONS).bind(name).fetch_all(&mut *db).await?;
-    sqlx::query("select set_config('search_path', $1, true)").bind(name).execute(&mut *db).await?;
+    sqlx::query("select pg_catalog.set_config('search_path', $1, true)")
+        .bind(name)
+        .execute(&mut *db)
+        .await?;
     let functions: Vec<sqlx::types::Json<Function>> =
         sqlx::query_scalar(FUNCTIONS).bind(name).fetch_all(db).await?;
 

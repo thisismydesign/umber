@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{ConnectOptions, Executor, PgConnection, Postgres, Transaction};
+use sqlx::{ConnectOptions, Connection, PgConnection, Postgres, Transaction};
 
 /// The database role a request runs as, and the claims its policies read.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,15 +48,34 @@ pub fn options(url: &str) -> Result<PgConnectOptions, sqlx::Error> {
     Ok(options.disable_statement_logging())
 }
 
+/// People's functions run on a connection, and may leave a role, a path, types, locks or cursors that whoever comes
+/// next would use.
+///
+/// Compiling a large statement takes longer than running it, and `statement_timeout` does not end it.
+const FRESH: &str = "reset role; reset all; close all; unlisten *; discard temp; set jit = off;
+    select pg_catalog.pg_advisory_unlock_all()";
+
 /// Connects on first use, so the server starts while the database is still coming up.
 pub fn pool(url: &str, max_connections: u32) -> Result<PgPool, sqlx::Error> {
     Ok(PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(10))
         .idle_timeout(Duration::from_secs(60))
-        // Compiling a large statement takes longer than running it, and `statement_timeout` does not end it.
+        // It was seen to work as it was given back, a moment ago when many come and go.
+        .test_before_acquire(false)
+        .before_acquire(|connection, metadata| {
+            Box::pin(async move {
+                if metadata.idle_for > Duration::from_secs(1) {
+                    connection.ping().await?;
+                }
+                Ok(true)
+            })
+        })
         .after_connect(|connection, _| {
-            Box::pin(async { connection.execute("set jit = off").await.map(drop) })
+            Box::pin(async { sqlx::raw_sql(FRESH).execute(connection).await.map(drop) })
+        })
+        .after_release(|connection, _| {
+            Box::pin(async { sqlx::raw_sql(FRESH).execute(connection).await.map(|_| true) })
         })
         .connect_lazy_with(options(url)?))
 }
@@ -72,10 +91,13 @@ pub async fn begin_as(
 }
 
 pub async fn become_caller(tx: &mut PgConnection, caller: &Caller) -> Result<(), sqlx::Error> {
-    sqlx::query("select set_config('role', $1, true), set_config('request.jwt.claims', $2, true)")
-        .bind(&caller.role)
-        .bind(caller.claims.to_string())
-        .execute(tx)
-        .await?;
+    sqlx::query(
+        "select pg_catalog.set_config('role', $1, true),
+           pg_catalog.set_config('request.jwt.claims', $2, true)",
+    )
+    .bind(&caller.role)
+    .bind(caller.claims.to_string())
+    .execute(tx)
+    .await?;
     Ok(())
 }

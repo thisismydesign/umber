@@ -23,6 +23,9 @@ export const PASSWORD = "a long password";
 /** Where Ferrumbase differs from the local stack on purpose; docs/compatibility.md says why. */
 export const onSupabase = BACKEND === "supabase";
 
+/** The same address for the database, or for whoever makes requests for it. */
+export const INSIDE_URL = process.env.COMPAT_INSIDE_URL ?? (onSupabase ? "http://kong:8000" : URL_);
+
 const options = { auth: { persistSession: false, autoRefreshToken: false } };
 export const client = () => createClient(URL_, PUBLISHABLE_KEY, options);
 export const admin = createClient(URL_, SECRET_KEY, options);

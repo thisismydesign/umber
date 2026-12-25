@@ -7,9 +7,8 @@ use std::time::Duration;
 use postrust_core::config::RoleSettings;
 use postrust_core::{AppConfig, SchemaCache};
 use sqlx::PgPool;
-use sqlx::postgres::PgListener;
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::sync::{Notify, watch};
+use tokio_util::task::AbortOnDropHandle;
 
 pub struct Schema {
     pub cache: SchemaCache,
@@ -19,33 +18,32 @@ pub struct Schema {
 
 pub struct Schemas {
     current: watch::Receiver<Option<Arc<Schema>>>,
-    watching: JoinHandle<()>,
+    _watching: AbortOnDropHandle<()>,
 }
 
-impl Drop for Schemas {
-    fn drop(&mut self) {
-        self.watching.abort();
-    }
-}
-
-/// Where the database says its schema changed; PostgREST listens to the same.
-const CHANNEL: &str = "pgrst";
 const RETRY: Duration = Duration::from_secs(1);
 /// A migration sends a notice per statement; one reading answers them all.
 const SETTLE: Duration = Duration::from_millis(50);
 
 impl Schemas {
-    pub fn watch(pool: PgPool, url: String, config: AppConfig) -> Self {
+    /// Reads the schema whenever `changed` says so, and until it could.
+    pub fn watch(pool: PgPool, changed: Arc<Notify>, config: AppConfig) -> Self {
         let (newest, current) = watch::channel(None);
         let watching = tokio::spawn(async move {
             loop {
-                if let Err(error) = follow(&pool, &url, &config, &newest).await {
-                    tracing::warn!(%error, "cannot follow the schema; trying again");
+                changed.notified().await;
+                tokio::time::sleep(SETTLE).await;
+                match read(&pool, &config).await {
+                    Ok(schema) => drop(newest.send_replace(Some(Arc::new(schema)))),
+                    Err(error) => {
+                        tracing::warn!(%error, "cannot read the schema; trying again");
+                        tokio::time::sleep(RETRY).await;
+                        changed.notify_one();
+                    }
                 }
-                tokio::time::sleep(RETRY).await;
             }
         });
-        Self { current, watching }
+        Self { current, _watching: AbortOnDropHandle::new(watching) }
     }
 
     /// The newest schema, waiting for the first one no longer than `patience`.
@@ -53,25 +51,6 @@ impl Schemas {
         let mut current = self.current.clone();
         let first = current.wait_for(Option::is_some);
         tokio::time::timeout(patience, first).await.ok()?.ok()?.clone()
-    }
-}
-
-/// Listens before it reads, so no change falls in between. Returns when the connection is lost.
-async fn follow(
-    pool: &PgPool,
-    url: &str,
-    config: &AppConfig,
-    newest: &watch::Sender<Option<Arc<Schema>>>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut listener = PgListener::connect(url).await?;
-    listener.listen(CHANNEL).await?;
-    loop {
-        newest.send_replace(Some(Arc::new(read(pool, config).await?)));
-        if listener.try_recv().await?.is_none() {
-            return Ok(());
-        }
-        tokio::time::sleep(SETTLE).await;
-        while listener.next_buffered().is_some() {}
     }
 }
 
@@ -125,6 +104,15 @@ fn milliseconds(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_a_schema_no_longer_than_asked() {
+        let pool = crate::db::pool("postgres://nobody@127.0.0.1:1/none", 1).unwrap();
+        let changed = Arc::<Notify>::default();
+        changed.notify_one();
+        let schemas = Schemas::watch(pool, changed, AppConfig::default());
+        assert!(schemas.current(Duration::from_secs(30)).await.is_none());
+    }
 
     #[test]
     fn reads_times_as_postgresql_writes_them() {

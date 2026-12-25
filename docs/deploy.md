@@ -120,6 +120,7 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
 | `FERRUMBASE_MAX_CONNECTIONS` | `10` | Per database role |
 | `FERRUMBASE_SHUTDOWN_GRACE` | `30` | Seconds the requests under way, and functions' work in the background, have to finish once the server is asked to stop. It takes no new calls to functions then, and closes once they are done. What stops it SHOULD wait longer; `docker stop` waits 10 |
+| `FERRUMBASE_NET_PRIVATE_ADDRESSES` | `true` | Whether `net.http_*` and webhooks may reach this machine and private networks; see [Requests and jobs of the database](#requests-and-jobs-of-the-database) |
 | `FERRUMBASE_STORAGE_DIR` | `storage` | Object contents |
 | `FERRUMBASE_FILE_SIZE_LIMIT` | 50 MiB | Bytes |
 | `FERRUMBASE_RESUMABLE_EXPIRY` | `86400` | Seconds a resumable upload may take before what has arrived is removed |
@@ -267,6 +268,28 @@ It reads the database `ADMIN_DATABASE_URL` names, and the schemas in `FERRUMBASE
 - It keeps one more database connection while anybody has a channel open. A pooler in transaction mode will not do for `DATABASE_URL`.
 - A second server on the same database looks for itself all the time, since only one can be woken.
 
+## Requests and jobs of the database
+
+`net.http_get` and its like, database webhooks and `cron.schedule` work as on Supabase, and this server does what they ask. One of several servers on a database takes each request and each run of a job. Until there is a job or a request, nothing is polled.
+
+- **Requests come from this server's place in the network**, and reach what it reaches: services on its loopback, the private network. `anon` and `authenticated` may call `net.http_*`, as Supabase has it, though only through a function an application gives them, since the schema is not exposed. Two ways to narrow that, both of which last:
+  - `FERRUMBASE_NET_PRIVATE_ADDRESSES=false` refuses this machine and private networks. The address is checked as it is connected to, so neither a name nor a redirect gets around it. Webhooks then need public addresses.
+  - `revoke execute on function net.http_get(text, jsonb, jsonb, integer) from anon, authenticated;` and so on.
+- A request that was taken when the server is killed is not sent again. At a time it takes a hundred, and no more than 16 MiB to send unless one alone is larger.
+- A job runs with its owner's rights. The server runs it over a login that has none, `ferrumbase_cron`, whose password `migrate` sets with the others'. Each run takes a connection, eight at a time; one that gets none for half a minute is noted as failed.
+- Whoever may use the schema `cron` cannot run or change others' jobs, but can keep them waiting: by taking all eight places, or by locking `cron.job`.
+- A copy of a database runs the jobs of the original, once a server is there for it. Unschedule them, or set `active` to false with `cron.alter_job`.
+- `cron.job_run_details` only grows. A job of its own can clear it: `delete from cron.job_run_details where end_time < now() - interval '7 days'`.
+- Times are in UTC, by the database's clock.
+
+## Connections
+
+The server logs in as `authenticator`, `supabase_auth_admin` and, for jobs, `ferrumbase_cron`, all at the address in `DATABASE_URL`. It keeps one connection to be told of changes, and takes others as they are needed: up to `FERRUMBASE_MAX_CONNECTIONS` for each of the first two, and one for each job that runs.
+
+A connection pooler in between MUST keep a connection with its client for the whole session: PgBouncer's `session` mode, or Supavisor on port 5432. In `transaction` mode notices do not arrive, so neither schema changes, requests nor jobs are noticed. PgBouncer also has to know all three logins.
+
+A function in a migration that is `security definer` runs as whoever ran `migrate`, a superuser. It SHOULD say `set search_path = pg_catalog, pg_temp`: with an empty path a caller's own temporary types come first, and may do as they like with its rights.
+
 ## Keys
 
 - To rotate an API key, add the new one to the list, move clients over, remove the old one. Of S3 pairs there is one, so its clients change with it.
@@ -293,6 +316,8 @@ It reads the database `ADMIN_DATABASE_URL` names, and the schemas in `FERRUMBASE
 1. Prepare the new database: `ferrumbase migrate` with the application's migrations.
 2. Stop writes to the old one, and run the script; its head lists the variables.
 3. Give the server Supabase's JWT secret and the same API keys, so that storage links already out keep working and clients change only the URL, or nothing if the address moves too.
+
+Jobs that were scheduled by hand rather than in a migration are to be scheduled again; they are not copied.
 
 What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour; to spare them that, put the project's public keys, from its `/auth/v1/.well-known/jwks.json`, beside your own in `FERRUMBASE_JWT_KEYS`. Refresh tokens carry over. Passwords do too, unless they were imported as Argon2 or scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Whoever has only a phone or a security key as a second factor needs an administrator to remove it.
 

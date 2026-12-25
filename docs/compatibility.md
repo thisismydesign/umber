@@ -1,6 +1,6 @@
 # Compatibility
 
-Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19, Realtime 2.147.1, pg_graphql 1.6.2. `compat/` holds the tests.
+Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19, Realtime 2.147.1, pg_graphql 1.6.2, postgres-meta 0.100.0. `compat/` holds the tests.
 
 ## Auth
 
@@ -57,6 +57,20 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 | Variables, fragments, `@skip`, `@include`, `operationName` | yes |
 | Introspection, for GraphiQL and code generators | off unless the schema's comment turns it on, as in pg_graphql |
 | Subscriptions | refused |
+
+## Schema and types
+
+`/pg` is [postgres-meta](https://github.com/supabase/postgres-meta), for a secret key only, as self-hosted Supabase has it. Changes and SQL are off unless `FERRUMBASE_META_DATABASE_URL` says as whom.
+
+| | |
+| --- | --- |
+| `gen types typescript`, with `--schema`: what the CLI writes, to the byte | yes |
+| Schemas, tables, columns, views, materialized views, foreign tables, functions, indexes, types, triggers, policies, publications, extensions, roles, table and column privileges, settings, version | yes |
+| Creating, changing and dropping them where postgres-meta does, granting and revoking | yes |
+| SQL with parameters and time limits, at `/pg/query` | yes |
+| `/pg/generators/typescript` | yes |
+| `/pg/query/format`, `parse` and `deparse`; types for Go, Swift, Python and Dart | `501` |
+| `X-Connection-Encrypted`, which names another database | `501` |
 
 ## Storage
 
@@ -168,7 +182,17 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - GraphQL also answers for a table without columns and for `or: [{}]`, where pg_graphql fails. A column that holds a row of another table is left out.
 - Of an `orderBy` object with several keys the order is not defined; give a list, one key each.
 - Some GraphQL refusals are worded differently, such as those about a bad token or a wrong comment directive.
-- `create extension pg_graphql` fails where PostgreSQL does not have it; leave it out of migrations.
+- `migrate` leaves `create extension pg_graphql` out where PostgreSQL does not have it, and says so. Other statements about it, such as `comment on extension`, and one within a `do` block fail.
+- Types are those the CLI writes, also at `/pg/generators/typescript`: not formatted, and with columns of views that cannot be null as such, which postgres-meta 0.100.0 does not do. Names beyond ASCII may come in another order.
+- Without a login of its own `/pg` leaves out schemas, tables and columns that `service_role` may not use. It still tells of functions with their source, views, policies and indexes, since PostgreSQL's catalog is open to every role.
+- `/pg/indexes` has every index with its own definition; postgres-meta leaves most out and mixes up those of one name. Triggers on `TRUNCATE` are there too. A foreign table that does not exist is `404`.
+- A change through `/pg` and the answer to it are one transaction. Names with quotes and spaces work everywhere, where postgres-meta fails on some, and an identity column stays as it was unless told otherwise.
+- An answer of `/pg/query` ends at 32 MB, though a single row is read whole before that is known; postgres-meta's ends at 2 GB. Times are said in UTC.
+- With `parameters`, an error about one does not say which, and SQL is a single `select`, `insert`, `update`, `delete`, `merge` or `values`; `explain` and `call` go without. `copy` to or from the client is refused, when what came before it has already run and stays.
+- `/pg` takes a type with its length, such as `varchar(10)`, which postgres-meta refuses. Values that do not fit are PostgreSQL's to refuse.
+- `/pg` refuses a null and an empty list where they would mean nothing or something else than was sent, naming the field, such as `"roles": []` or `"can_login": null`. postgres-meta refuses some and takes others for `false`.
+- Replacing a function's definition through `/pg` keeps the rest of it, such as `strict` and `cost`, and replacing a publication's tables keeps the rows and columns of those that stay. postgres-meta drops both.
+- A person's session is not taken as an API key, whatever its role.
 - Mail goes over TLS or not at all, unless `?tls=none` says otherwise; GoTrue goes on without it when the server offers none.
 - Mail templates come from files, not URLs, and know `if`, `else`, `eq`, `ne`, `and`, `or` and `not`. Anything else, an unknown name, a condition in a comment, or a value inside a script, a style or an unquoted attribute stops the server at start. GoTrue sends its default, leaves the name empty, or escapes for the script.
 - Values in a mail's subject are written as they are; GoTrue escapes them as HTML. A list or an object in a mail is written as JSON.

@@ -71,7 +71,7 @@ WantedBy=multi-user.target
 | Variable | Default | |
 | --- | --- | --- |
 | `DATABASE_URL` | required | Logs in as `authenticator`. `migrate` gives the service roles this password |
-| `ADMIN_DATABASE_URL` | | A superuser on the same database, for `migrate` |
+| `ADMIN_DATABASE_URL` | | A superuser on the same database, for `migrate` and `gen types` |
 | `FERRUMBASE_JWT_SECRET` | required | At least 32 characters. `docker run --env-file` keeps quotes; around this, the previous ones and `FERRUMBASE_STORAGE_DIR` they are then part of the value, and around any other they stop the server |
 | `FERRUMBASE_PREVIOUS_JWT_SECRETS` | | Still accepted, never signed with |
 | `FERRUMBASE_PUBLISHABLE_KEYS`, `FERRUMBASE_SECRET_KEYS` | required | Comma-separated; the first is the one handlers get |
@@ -113,6 +113,7 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MAIL_TEMPLATES` | | A directory; see [Mail](#mail) |
 | `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per address in five minutes; `0` is no limit. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
 | `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default |
+| `FERRUMBASE_META_DATABASE_URL` | | A login on the same database, as which `/pg` runs SQL and changes the schema; see [Schema over HTTP](#schema-over-http) |
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
 | `FERRUMBASE_MAX_CONNECTIONS` | `10` | Per database role |
 | `FERRUMBASE_SHUTDOWN_GRACE` | `30` | Seconds the requests under way, and functions' work in the background, have to finish once the server is asked to stop. It takes no new calls to functions then, and closes once they are done. What stops it SHOULD wait longer; `docker stop` waits 10 |
@@ -202,6 +203,20 @@ aws --endpoint-url https://api.example/storage/v1/s3 s3 sync s3://photos backup/
 - A signature covers the address. A proxy MUST leave the path as it is and pass on `Host`, or have the name in `FERRUMBASE_PUBLIC_URL`.
 - Clocks may differ by 15 minutes.
 - Completing an upload in parts copies them before it answers, some 5 seconds per GiB on an ordinary disk. With a `FERRUMBASE_FILE_SIZE_LIMIT` of many GiB, clients and a proxy need a timeout to match; asked again, it answers with what became of it.
+
+## Schema over HTTP
+
+`/pg` describes the database to whoever has a secret key, as postgres-meta does for Supabase: tables, functions with their source, policies, roles and settings. It runs no SQL and changes nothing. A secret has no place in a function's body: any role can read those in PostgreSQL.
+
+With `FERRUMBASE_META_DATABASE_URL` it does both, as that login. A secret key is then worth as much as the login's password. The login SHOULD own the application's tables and have no other rights. It MUST NOT be a superuser where others can reach the server, since a superuser can also run programs on the database's machine. SQL that comes this way is not logged here; what PostgreSQL logs is its own setting. It may take 55 seconds unless its caller sets another limit, is ended when they leave, and five run at once. Ending one takes the login another connection, so a limit on those SHOULD be above five; without a time limit (`statementTimeoutSecs=0`) one MAY outlive a server that stops.
+
+## Types
+
+```bash
+ferrumbase gen types typescript --schema public | npx prettier --parser typescript > database.types.ts
+```
+
+It reads the database `ADMIN_DATABASE_URL` names, and the schemas in `FERRUMBASE_SCHEMAS` unless told others.
 
 ## Keys
 

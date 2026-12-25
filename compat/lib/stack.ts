@@ -53,6 +53,8 @@ export type Options = {
   gotrue?: Record<string, string>;
   /** Instead of the secret, a key set for PostgREST to verify tokens with. */
   jwks?: string;
+  /** Lets `/pg` run SQL and change the schema, as the superuser. */
+  sql?: boolean;
   /** Serve here rather than on a free port. */
   port?: number;
 };
@@ -223,6 +225,7 @@ async function startFerrumbase(
           FERRUMBASE_DENO: deno(),
           HOME: process.env.HOME,
         }),
+        ...(options.sql && { FERRUMBASE_META_DATABASE_URL: databaseUrl }),
         ...upstream,
         ...options.env,
         ...extra,

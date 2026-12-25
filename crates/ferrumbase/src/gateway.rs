@@ -211,6 +211,15 @@ pub async fn guard_description(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+/// What describes the database, and may change it, answers a secret key alone.
+pub async fn guard_meta(request: Request, next: Next) -> Response {
+    if request.extensions().get() != Some(&KeyRole::Service) {
+        let body = json!({ "message": "You cannot consume this service" });
+        return (StatusCode::FORBIDDEN, Json(body)).into_response();
+    }
+    next.run(request).await
+}
+
 /// Supabase loads `safeupdate` so that a forgotten filter cannot rewrite a table; here it needs no extension.
 pub async fn guard_unfiltered(request: Request, next: Next) -> Response {
     let verb = match *request.method() {

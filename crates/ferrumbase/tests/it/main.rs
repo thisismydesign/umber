@@ -11,6 +11,7 @@ mod graphql;
 mod hooks;
 mod images;
 mod mail;
+mod meta;
 mod oauth;
 mod realtime;
 mod rest;

@@ -19,9 +19,11 @@ Usage: ferrumbase <command>
   keys signing           print a new key that signs sessions, for FERRUMBASE_JWT_KEYS
   keys                   print a new JWT secret and API keys, as environment variables
   migrate [directory]    prepare the database, then apply the directory's migrations
+  gen types typescript [--schema a,b]
+                         print the TypeScript types of the database, as the Supabase CLI does
   serve                  serve the API on FERRUMBASE_LISTEN (default 127.0.0.1:8000)
 
-`migrate` logs in with ADMIN_DATABASE_URL, a superuser; `serve` with DATABASE_URL, the authenticator.
+`migrate` and `gen` log in with ADMIN_DATABASE_URL, a superuser; `serve` with DATABASE_URL, the authenticator.
 See docs/deploy.md for every variable.";
 
 #[tokio::main]
@@ -52,6 +54,10 @@ async fn run(arguments: &[String]) -> Result<()> {
         ["keys", "signing"] => println!("{}", generate_signing_key()),
         ["migrate"] => prepare(None).await?,
         ["migrate", directory] => prepare(Some(directory.into())).await?,
+        ["gen", "types", "typescript"] => describe(None).await?,
+        ["gen", "types", "typescript", "--schema" | "-s", schemas] => {
+            describe(Some(schemas.into())).await?;
+        }
         ["serve"] => {
             give_memory_back(&arguments);
             serve().await?;
@@ -69,10 +75,22 @@ async fn prepare(directory: Option<PathBuf>) -> Result<()> {
     ferrumbase::bootstrap(&admin, &service).await?;
     println!("The database is ready");
     if let Some(directory) = directory {
-        for name in ferrumbase::migrate(&admin, &directory).await? {
-            println!("Applied {name}");
+        for migration in ferrumbase::migrate(&admin, &directory).await? {
+            println!("Applied {}", migration.name);
+            for extension in migration.without {
+                println!("  without extension {extension}, whose work this server does");
+            }
         }
     }
+    Ok(())
+}
+
+async fn describe(schemas: Option<String>) -> Result<()> {
+    let admin = std::env::var("ADMIN_DATABASE_URL").context("ADMIN_DATABASE_URL is required")?;
+    let schemas = schemas.or_else(|| std::env::var("FERRUMBASE_SCHEMAS").ok());
+    let schemas = schemas.unwrap_or_else(|| "public".into());
+    let schemas: Vec<_> = schemas.split(',').map(|each| each.trim().to_owned()).collect();
+    print!("{}", ferrumbase::typescript(&admin, &schemas).await?);
     Ok(())
 }
 

@@ -10,11 +10,13 @@ import { promisify } from "node:util";
 import { crc32, deflateSync } from "node:zlib";
 import sharp from "sharp";
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
+import { format, resolveConfig } from "prettier";
 import { Authenticator } from "./lib/authenticator.ts";
 import { startMail } from "./lib/mail.ts";
 import { CLIENT, SECRET, startProvider } from "./lib/provider.ts";
 import { type Options, S3_KEY, type Stack, freePort, start } from "./lib/stack.ts";
 
+const run = promisify(execFile);
 const root = resolve(import.meta.dirname, "..");
 const shots = join(root, ".bin/huddle");
 let stack: Stack;
@@ -561,6 +563,16 @@ test("lets somebody in whom another provider knows", async () => {
     await other.stop();
     provider.stop();
   }
+});
+
+test("has the types of its database", async () => {
+  const env = { ...process.env, ADMIN_DATABASE_URL: stack.databaseUrl };
+  const types = ["gen", "types", "typescript"];
+  const { stdout } = await run(join(root, "target/release/ferrumbase"), types, { env });
+  const file = join(root, "examples/huddle/supabase/database.types.ts");
+  const current = await format(stdout, { ...(await resolveConfig(file)), parser: "typescript" });
+  if (process.env.RECORD) await writeFile(file, current);
+  assert.equal(await readFile(file, "utf8"), current, "RECORD=1 pnpm run compat:huddle writes it");
 });
 
 test("asks for nothing that fails", () => assert.deepEqual(problems, []));

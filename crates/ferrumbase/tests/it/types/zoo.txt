@@ -1,0 +1,571 @@
+
+export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[]
+
+export type Database = {
+  
+  "public": {
+          Tables: {
+            "animals": {
+                  Row: {
+                    "big": number | null,"blank": string | null,"born": string | null,"data": Json | null,"deputy_id": number | null,"docs": (Json)[] | null,"doubled": number | null,"feeds": string | null,"flags": unknown,"grid": (number)[] | null,"height": number | null,"home": unknown,"id": number,"keeper_id": number,"label": string | null,"legs": number | null,"mood": Database["public"]['Enums']["mood"] | null,"moods": (Database["public"]['Enums']["mood"])[] | null,"name": string,"nap": string | null,"nick": string | null,"odd Name": string | null,"photo": string | null,"place": Database["public"]['CompositeTypes']["point"] | null,"quoted": string | null,"rank": number | null,"raw": Json | null,"scores": (number)[] | null,"search": unknown,"seen": string | null,"slashed": string | null,"speed": number | null,"stay": unknown,"tags": (string)[] | null,"tame": boolean,"token": string | null,"weight": number | null,"woke": string | null,"deputy_of": {
+              "code": string | null,
+"id": number,
+"name": string
+            } | null,"full_name": string | null
+                  }
+                  ComputedFields: "deputy_of" | "full_name"
+                  Insert: {
+                    "big"?: number | null,"blank"?: string | null,"born"?: string | null,"data"?: Json | null,"deputy_id"?: number | null,"docs"?: (Json)[] | null,"doubled"?: never,"feeds"?: string | null,"flags"?: unknown,"grid"?: (number)[] | null,"height"?: number | null,"home"?: unknown,"id"?: number,"keeper_id": number,"label"?: string | null,"legs"?: number | null,"mood"?: Database["public"]['Enums']["mood"] | null,"moods"?: (Database["public"]['Enums']["mood"])[] | null,"name"?: string,"nap"?: string | null,"nick"?: string | null,"odd Name"?: string | null,"photo"?: string | null,"place"?: Database["public"]['CompositeTypes']["point"] | null,"quoted"?: string | null,"rank"?: number | null,"raw"?: Json | null,"scores"?: (number)[] | null,"search"?: unknown,"seen"?: string | null,"slashed"?: string | null,"speed"?: number | null,"stay"?: unknown,"tags"?: (string)[] | null,"tame"?: boolean,"token"?: string | null,"weight"?: number | null,"woke"?: string | null
+                  }
+                  Update: {
+                    "big"?: number | null,"blank"?: string | null,"born"?: string | null,"data"?: Json | null,"deputy_id"?: number | null,"docs"?: (Json)[] | null,"doubled"?: never,"feeds"?: string | null,"flags"?: unknown,"grid"?: (number)[] | null,"height"?: number | null,"home"?: unknown,"id"?: number,"keeper_id"?: number,"label"?: string | null,"legs"?: number | null,"mood"?: Database["public"]['Enums']["mood"] | null,"moods"?: (Database["public"]['Enums']["mood"])[] | null,"name"?: string,"nap"?: string | null,"nick"?: string | null,"odd Name"?: string | null,"photo"?: string | null,"place"?: Database["public"]['CompositeTypes']["point"] | null,"quoted"?: string | null,"rank"?: number | null,"raw"?: Json | null,"scores"?: (number)[] | null,"search"?: unknown,"seen"?: string | null,"slashed"?: string | null,"speed"?: number | null,"stay"?: unknown,"tags"?: (string)[] | null,"tame"?: boolean,"token"?: string | null,"weight"?: number | null,"woke"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "animals_deputy_fkey"
+      columns: ["deputy_id"]
+isOneToOne: false
+      referencedRelation: "keepers"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "animals_keeper_id_fkey"
+      columns: ["keeper_id"]
+isOneToOne: false
+      referencedRelation: "keepers"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"bare": {
+                  Row: {
+                    
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    
+                  }
+                  Update: {
+                    
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"checkups": {
+                  Row: {
+                    "id": number,"keeper": number | null,"ward": number | null,"keepers": {
+              "code": string | null,
+"id": number,
+"name": string
+            } | null
+                  }
+                  ComputedFields: "keepers"
+                  Insert: {
+                    "id": number,"keeper"?: number | null,"ward"?: number | null
+                  }
+                  Update: {
+                    "id"?: number,"keeper"?: number | null,"ward"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "checkups_keeper_fkey"
+      columns: ["keeper"]
+isOneToOne: false
+      referencedRelation: "keepers"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "checkups_ward_fkey"
+      columns: ["ward"]
+isOneToOne: false
+      referencedRelation: "wards_a"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "checkups_ward_fkey"
+      columns: ["ward"]
+isOneToOne: false
+      referencedRelation: "wards_b"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"hidden": {
+                  Row: {
+                    "id": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id": number
+                  }
+                  Update: {
+                    "id"?: number
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"keepers": {
+                  Row: {
+                    "code": string | null,"id": number,"name": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "code"?: string | null,"id": number,"name"?: string
+                  }
+                  Update: {
+                    "code"?: string | null,"id"?: number,"name"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"notes": {
+                  Row: {
+                    "animal_id": number,"body": string | null,"day": string,"line": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "animal_id": number,"body"?: string | null,"day": string,"line": number
+                  }
+                  Update: {
+                    "animal_id"?: number,"body"?: string | null,"day"?: string,"line"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "notes_animal_id_day_fkey"
+      columns: ["animal_id","day"]
+isOneToOne: false
+      referencedRelation: "visits"
+      referencedColumns: ["animal_id","day"]
+    }
+                  ]
+                },"nothing_unique": {
+                  Row: {
+                    "a": number | null,"b": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "a"?: number | null,"b"?: string | null
+                  }
+                  Update: {
+                    "a"?: number | null,"b"?: string | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"parcels": {
+                  Row: {
+                    "id": number,"keeper_id": number | null,"open": string | null,"shut": string | null,"spans": unknown,"weight": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id": number,"keeper_id"?: number | null,"open"?: string | null,"shut"?: string | null,"spans"?: unknown,"weight"?: number | null
+                  }
+                  Update: {
+                    "id"?: number,"keeper_id"?: number | null,"open"?: string | null,"shut"?: string | null,"spans"?: unknown,"weight"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "parcels_keeper_id_fkey"
+      columns: ["keeper_id"]
+isOneToOne: false
+      referencedRelation: "keepers"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"read_only": {
+                  Row: {
+                    "id": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id": number
+                  }
+                  Update: {
+                    "id"?: number
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"typed": {
+                  Row: {
+                    "at": string | null,"big": number | null,"bits": unknown,"code": string | null,"counts": (number)[] | null,"day": string | null,"doc": Json | null,"home": unknown,"hour": string | null,"id": number,"key": string | null,"label": string | null,"mood": Database["public"]['Enums']["mood"] | null,"moods": (Database["public"]['Enums']["mood"])[] | null,"more_bits": unknown,"name": string | null,"order": number | null,"price": number | null,"ratio": number | null,"raw": string | null,"small": number | null,"span": string | null,"stamp": string | null,"stay": unknown,"tags": (string)[] | null,"tame": boolean | null,"zoned": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "at"?: string | null,"big"?: number | null,"bits"?: unknown,"code"?: string | null,"counts"?: (number)[] | null,"day"?: string | null,"doc"?: Json | null,"home"?: unknown,"hour"?: string | null,"id": number,"key"?: string | null,"label"?: string | null,"mood"?: Database["public"]['Enums']["mood"] | null,"moods"?: (Database["public"]['Enums']["mood"])[] | null,"more_bits"?: unknown,"name"?: string | null,"order"?: number | null,"price"?: number | null,"ratio"?: number | null,"raw"?: string | null,"small"?: number | null,"span"?: string | null,"stamp"?: string | null,"stay"?: unknown,"tags"?: (string)[] | null,"tame"?: boolean | null,"zoned"?: string | null
+                  }
+                  Update: {
+                    "at"?: string | null,"big"?: number | null,"bits"?: unknown,"code"?: string | null,"counts"?: (number)[] | null,"day"?: string | null,"doc"?: Json | null,"home"?: unknown,"hour"?: string | null,"id"?: number,"key"?: string | null,"label"?: string | null,"mood"?: Database["public"]['Enums']["mood"] | null,"moods"?: (Database["public"]['Enums']["mood"])[] | null,"more_bits"?: unknown,"name"?: string | null,"order"?: number | null,"price"?: number | null,"ratio"?: number | null,"raw"?: string | null,"small"?: number | null,"span"?: string | null,"stamp"?: string | null,"stay"?: unknown,"tags"?: (string)[] | null,"tame"?: boolean | null,"zoned"?: string | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"underscored": {
+                  Row: {
+                    "_data": Json | null,"_id": number,"plain": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "_data"?: Json | null,"_id": number,"plain"?: string | null
+                  }
+                  Update: {
+                    "_data"?: Json | null,"_id"?: number,"plain"?: string | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"visits": {
+                  Row: {
+                    "animal_id": number,"day": string,"visitors": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "animal_id": number,"day": string,"visitors"?: number
+                  }
+                  Update: {
+                    "animal_id"?: number,"day"?: string,"visitors"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "visits_animal_id_fkey"
+      columns: ["animal_id"]
+isOneToOne: false
+      referencedRelation: "animals"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "visits_animal_id_fkey"
+      columns: ["animal_id"]
+isOneToOne: false
+      referencedRelation: "tame_animals"
+      referencedColumns: ["id"]
+    }
+                  ]
+                }
+          }
+          Views: {
+            "census": {
+                  Row: {
+                    "total": number | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"guestbook": {
+                  Row: {
+                    "body": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "body"?: string | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"legs_by_keeper": {
+                  Row: {
+                    "animals": number | null,"keeper_id": number,"legs": number | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    {
+      foreignKeyName: "animals_keeper_id_fkey"
+      columns: ["keeper_id"]
+isOneToOne: false
+      referencedRelation: "keepers"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"tame_animals": {
+                  Row: {
+                    "id": number,"keeper_id": number,"legs": number | null,"name": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "id"?: number | null,"keeper_id"?: number | null,"legs"?: number | null,"name"?: string | null
+                         }
+                        Update: {
+                           "id"?: number | null,"keeper_id"?: number | null,"legs"?: number | null,"name"?: string | null
+                         }
+                        Relationships: [
+                    {
+      foreignKeyName: "animals_keeper_id_fkey"
+      columns: ["keeper_id"]
+isOneToOne: false
+      referencedRelation: "keepers"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"ward_visits": {
+                  Row: {
+                    "id": number,"ward": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "id"?: number | null,"ward"?: number | null
+                         }
+                        Update: {
+                           "id"?: number | null,"ward"?: number | null
+                         }
+                        Relationships: [
+                    {
+      foreignKeyName: "checkups_ward_fkey"
+      columns: ["ward"]
+isOneToOne: false
+      referencedRelation: "wards_a"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "checkups_ward_fkey"
+      columns: ["ward"]
+isOneToOne: false
+      referencedRelation: "wards_b"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"wards_a": {
+                  Row: {
+                    "id": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "id"?: number | null
+                         }
+                        Update: {
+                           "id"?: number | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"wards_b": {
+                  Row: {
+                    "id": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "id"?: number | null
+                         }
+                        Update: {
+                           "id"?: number | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                }
+          }
+          Functions: {
+            "bounds":
+{ Args: Record<PropertyKey, never>; Returns: Record<string, unknown>
+                           },
+"deputy_of":
+{ Args: { "": Database["public"]['Tables']["animals"]['Row'] }; Returns: { error: true } & "the function public.deputy_of with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+                          SetofOptions: {
+        from: "animals"
+        to: "keepers"
+        isOneToOne: true
+        isSetofReturn: true
+      } },
+"echo":
+{ Args: { "": Json }; Returns: Json
+                           },
+"fails":
+{ Args: { "code": string }; Returns: undefined
+                           },
+"feed":
+{ Args: { "amounts"?: (number)[],"animal": number,"extra"?: Json,"food"?: string }; Returns: string
+                           },
+"full_name":
+{ Args: { "": Database["public"]['Tables']["animals"]['Row'] }; Returns: { error: true } & "the function public.full_name with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+                           },
+"keepers":
+{ Args: { "": Database["public"]['Tables']["checkups"]['Row'] }; Returns: { error: true } & "the function public.keepers with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+                          SetofOptions: {
+        from: "checkups"
+        to: "keepers"
+        isOneToOne: true
+        isSetofReturn: true
+      } },
+"legs_table":
+{ Args: { "min": number }; Returns: {
+              "legs": number,"name": string
+            }[]
+                           },
+"now_ish":
+{ Args: Record<PropertyKey, never>; Returns: string
+                           },
+"of_mood":
+{ Args: { "wanted": Database["public"]['Enums']["mood"] }; Returns: {
+              "big": number | null,
+"blank": string | null,
+"born": string | null,
+"data": Json | null,
+"deputy_id": number | null,
+"docs": (Json)[] | null,
+"doubled": number | null,
+"feeds": string | null,
+"flags": unknown,
+"grid": (number)[] | null,
+"height": number | null,
+"home": unknown,
+"id": number,
+"keeper_id": number,
+"label": string | null,
+"legs": number | null,
+"mood": Database["public"]['Enums']["mood"] | null,
+"moods": (Database["public"]['Enums']["mood"])[] | null,
+"name": string,
+"nap": string | null,
+"nick": string | null,
+"odd Name": string | null,
+"photo": string | null,
+"place": Database["public"]['CompositeTypes']["point"] | null,
+"quoted": string | null,
+"rank": number | null,
+"raw": Json | null,
+"scores": (number)[] | null,
+"search": unknown,
+"seen": string | null,
+"slashed": string | null,
+"speed": number | null,
+"stay": unknown,
+"tags": (string)[] | null,
+"tame": boolean,
+"token": string | null,
+"weight": number | null,
+"woke": string | null
+            }[]
+                          SetofOptions: {
+        from: "*"
+        to: "animals"
+        isOneToOne: false
+        isSetofReturn: true
+      } },
+"overloaded":
+{ Args: { "a": number }; Returns: string
+                           } |
+{ Args: { "a": number,"b": number }; Returns: string
+                           },
+"stable_mix":
+{ Args: { "at"?: string,"code": string,"doc": Json,"docs": (Json)[],"flag": boolean,"ids": (number)[],"moods": (Database["public"]['Enums']["mood"])[],"num": number }; Returns: number
+                           },
+"sum_of":
+{ Args: { "numbers": (number)[] }; Returns: number
+                           }
+          }
+          Enums: {
+            "mood": "happy"|"sad"
+          }
+          CompositeTypes: {
+            "point": {
+                        "x": number | null,"y": number | null
+                      }
+          }
+        }
+}
+
+type DatabaseWithoutInternals = Omit<Database, '__InternalSupabase'>
+
+type DefaultSchema = DatabaseWithoutInternals[Extract<keyof Database, "public">]
+
+export type Tables<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+        DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
+    : never = never
+> = DefaultSchemaTableNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+      DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])[TableName] extends {
+      Row: infer R
+    }
+    ? R
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
+  ? (DefaultSchema["Tables"] & DefaultSchema["Views"])[DefaultSchemaTableNameOrOptions] extends {
+      Row: infer R
+    }
+    ? R
+    : never
+  : never
+
+export type TablesInsert<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never = never
+> = DefaultSchemaTableNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Insert: infer I
+    }
+    ? I
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+  ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+      Insert: infer I
+    }
+    ? I
+    : never
+  : never
+
+export type TablesUpdate<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never = never
+> = DefaultSchemaTableNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Update: infer U
+    }
+    ? U
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+  ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+      Update: infer U
+    }
+    ? U
+    : never
+  : never
+
+export type Enums<
+  DefaultSchemaEnumNameOrOptions extends
+    | keyof DefaultSchema["Enums"]
+    | { schema: keyof DatabaseWithoutInternals },
+  EnumName extends DefaultSchemaEnumNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
+    : never = never
+> = DefaultSchemaEnumNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"][EnumName]
+  : DefaultSchemaEnumNameOrOptions extends keyof DefaultSchema["Enums"]
+  ? DefaultSchema["Enums"][DefaultSchemaEnumNameOrOptions]
+  : never
+
+export type CompositeTypes<
+  PublicCompositeTypeNameOrOptions extends
+    | keyof DefaultSchema["CompositeTypes"]
+    | { schema: keyof DatabaseWithoutInternals },
+  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
+    : never = never
+> = PublicCompositeTypeNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"][CompositeTypeName]
+  : PublicCompositeTypeNameOrOptions extends keyof DefaultSchema["CompositeTypes"]
+  ? DefaultSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
+  : never
+
+export const Constants = {
+  "public": {
+          Enums: {
+            "mood": ["happy", "sad"]
+          }
+        }
+} as const

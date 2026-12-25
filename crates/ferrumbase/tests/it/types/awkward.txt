@@ -1,0 +1,1583 @@
+
+export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[]
+
+export type Database = {
+  
+  "public": {
+          Tables: {
+            "a": {
+                  Row: {
+                    ":y": number,"{x}": number,"d": string,"id": number,"m": "x"|"y|z"|"say \"hi\"" | null,"ms": ("x"|"y|z"|"say \"hi\"")[] | null,"we ird": number,"x": string,"y": string | null,"f1": string | null,"f16": undefined | null,"f2": {
+              "a_id": number,
+"a2": number | null,
+"ax": string | null,
+"id": number,
+"z": string
+            } | null,"f3": {
+              "a_id": number,
+"a2": number | null,
+"ax": string | null,
+"id": number,
+"z": string
+            } | null,"f4": {
+              "a_id": number,
+"a2": number | null,
+"ax": string | null,
+"id": number,
+"z": string
+            } | null
+                  }
+                  ComputedFields: "f1" | "f16" | "f2" | "f3" | "f4"
+                  Insert: {
+                    ":y": number,"{x}": number,"d": string,"id": number,"m"?: "x"|"y|z"|"say \"hi\"" | null,"ms"?: ("x"|"y|z"|"say \"hi\"")[] | null,"we ird": number,"x": string,"y"?: string | null
+                  }
+                  Update: {
+                    ":y"?: number,"{x}"?: number,"d"?: string,"id"?: number,"m"?: "x"|"y|z"|"say \"hi\"" | null,"ms"?: ("x"|"y|z"|"say \"hi\"")[] | null,"we ird"?: number,"x"?: string,"y"?: string | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"b": {
+                  Row: {
+                    "a_id": number,"a2": number | null,"ax": string | null,"id": number,"z": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "a_id": number,"a2"?: number | null,"ax"?: string | null,"id": number,"z": string
+                  }
+                  Update: {
+                    "a_id"?: number,"a2"?: number | null,"ax"?: string | null,"id"?: number,"z"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "a"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "ru"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "tr"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v11"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v12"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v14"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v15"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v2"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v23"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v3"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v4"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v5"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v6"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "a"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "ru"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "tr"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v11"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v12"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v14"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v15"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v2"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v23"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v3"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v4"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v5"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a2_fkey"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "v6"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "a"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "ru"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "tr"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v1"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v10"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v11"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v14"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v2"
+      referencedColumns: ["X y"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v23"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v25"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v26"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v27"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v6"
+      referencedColumns: ["x"]
+    },{
+      foreignKeyName: "b_ax_fkey"
+      columns: ["ax"]
+isOneToOne: true
+      referencedRelation: "v9"
+      referencedColumns: ["x"]
+    }
+                  ]
+                },"comp": {
+                  Row: {
+                    "p": number,"q": number,"r": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "p": number,"q": number,"r": number
+                  }
+                  Update: {
+                    "p"?: number,"q"?: number,"r"?: number
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"ft": {
+                  Row: {
+                    "a": string | null,"id": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "a"?: string | null,"id": number
+                  }
+                  Update: {
+                    "a"?: string | null,"id"?: number
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"part": {
+                  Row: {
+                    "g": number | null,"id": number | null,"k": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "g"?: never,"id"?: number | null,"k"?: number
+                  }
+                  Update: {
+                    "g"?: never,"id"?: number | null,"k"?: number
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"part1": {
+                  Row: {
+                    "g": number | null,"id": number | null,"k": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "g"?: never,"id"?: number | null,"k"?: number
+                  }
+                  Update: {
+                    "g"?: never,"id"?: number | null,"k"?: number
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"refs": {
+                  Row: {
+                    "id": number,"p": number | null,"q": number | null,"r": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id": number,"p"?: number | null,"q"?: number | null,"r"?: number | null
+                  }
+                  Update: {
+                    "id"?: number,"p"?: number | null,"q"?: number | null,"r"?: number | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "refs_p_q_fkey"
+      columns: ["p","q"]
+isOneToOne: false
+      referencedRelation: "comp"
+      referencedColumns: ["p","q"]
+    },{
+      foreignKeyName: "refs_p_q_fkey"
+      columns: ["p","q"]
+isOneToOne: false
+      referencedRelation: "v21"
+      referencedColumns: ["p","q"]
+    }
+                  ]
+                },"t1": {
+                  Row: {
+                    "id": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id": number
+                  }
+                  Update: {
+                    "id"?: number
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"u1": {
+                  Row: {
+                    "a": number | null,"b": number | null,"c": number | null,"id": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "a"?: number | null,"b"?: number | null,"c"?: number | null,"id": number
+                  }
+                  Update: {
+                    "a"?: number | null,"b"?: number | null,"c"?: number | null,"id"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "k"
+      columns: ["a"]
+isOneToOne: false
+      referencedRelation: "t1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k"
+      columns: ["a"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k"
+      columns: ["a"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id2"]
+    },{
+      foreignKeyName: "K"
+      columns: ["c"]
+isOneToOne: false
+      referencedRelation: "t1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "K"
+      columns: ["c"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "K"
+      columns: ["c"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id2"]
+    },{
+      foreignKeyName: "k2"
+      columns: ["b"]
+isOneToOne: false
+      referencedRelation: "t1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k2"
+      columns: ["b"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k2"
+      columns: ["b"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id2"]
+    }
+                  ]
+                },"uses": {
+                  Row: {
+                    "id": number,"pair": unknown,"pairs": (unknown)[] | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id": number,"pair"?: unknown,"pairs"?: (unknown)[] | null
+                  }
+                  Update: {
+                    "id"?: number,"pair"?: unknown,"pairs"?: (unknown)[] | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"z_a": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: number | null
+                  }
+                  Update: {
+                    "id"?: number | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"z-a": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: number | null
+                  }
+                  Update: {
+                    "id"?: number | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"z1": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: number | null
+                  }
+                  Update: {
+                    "id"?: number | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"za": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: number | null
+                  }
+                  Update: {
+                    "id"?: number | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"zA": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: number | null
+                  }
+                  Update: {
+                    "id"?: number | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"zebra": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: number | null
+                  }
+                  Update: {
+                    "id"?: number | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"Zed": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: number | null
+                  }
+                  Update: {
+                    "id"?: number | null
+                  }
+                  Relationships: [
+                    
+                  ]
+                }
+          }
+          Views: {
+            "loop1": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"loop2": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"m1": {
+                  Row: {
+                    "a_id": number,"id": number,"z": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    {
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "a"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "ru"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "tr"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v11"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v12"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v14"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v15"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v2"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v23"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v3"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v4"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v5"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v6"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"ru": {
+                  Row: {
+                    "id": number,"x": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "id"?: number | null,"x"?: string | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"tr": {
+                  Row: {
+                    "id": number,"x": string
+                  }
+                  ComputedFields: never
+                  Update: {
+                           "id"?: number | null,"x"?: string | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"v1": {
+                  Row: {
+                    ":y": number,"{x}": number,"d": string,"e": string | null,"id": number,"w": number,"x": string,"y": string | null,"f17": {
+              "a_id": number | null,
+"again": number | null,
+"b_id": number | null,
+"id": number,
+"X y": string,
+"z": string | null
+            } | null
+                  }
+                  ComputedFields: "f17"
+                  Insert: {
+                           ":y"?: number | null,"{x}"?: number | null,"d"?: string | null,"e"?: never,"id"?: number | null,"w"?: number | null,"x"?: string | null,"y"?: string | null
+                         }
+                        Update: {
+                           ":y"?: number | null,"{x}"?: number | null,"d"?: string | null,"e"?: never,"id"?: number | null,"w"?: number | null,"x"?: string | null,"y"?: string | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"v10": {
+                  Row: {
+                    "c": number | null,"x": string | null,"y": string | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v11": {
+                  Row: {
+                    "id": number,"x": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v12": {
+                  Row: {
+                    "id": number,"n": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v14": {
+                  Row: {
+                    "id": number,"x": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v15": {
+                  Row: {
+                    "id": number,"z": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v16": {
+                  Row: {
+                    "noted": string,"y": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "noted"?: string | null,"y"?: string | null
+                         }
+                        Update: {
+                           "noted"?: string | null,"y"?: string | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"v17": {
+                  Row: {
+                    "n": number | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v18": {
+                  Row: {
+                    "column1": number | null,"column2": string | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v19": {
+                  Row: {
+                    "a_id": number,"id": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "a_id"?: number | null,"id"?: number | null
+                         }
+                        Update: {
+                           "a_id"?: number | null,"id"?: number | null
+                         }
+                        Relationships: [
+                    {
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "a"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "ru"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "tr"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v11"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v12"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v14"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v15"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v2"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v23"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v3"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v4"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v5"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v6"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"v2": {
+                  Row: {
+                    "a_id": number | null,"again": number | null,"b_id": number | null,"id": number,"X y": string,"z": string | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    {
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "a"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "a"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "ru"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "ru"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "tr"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "tr"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v11"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v11"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v12"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v12"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v14"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v14"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v15"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v15"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v2"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v2"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v23"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v23"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v3"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v3"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v4"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v4"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v5"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v5"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["a_id"]
+isOneToOne: false
+      referencedRelation: "v6"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "b_a_id_fkey"
+      columns: ["again"]
+isOneToOne: false
+      referencedRelation: "v6"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"v20": {
+                  Row: {
+                    "p": number | null,"q": number | null,"qq": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "p"?: number | null,"q"?: number | null,"qq"?: number | null
+                         }
+                        Update: {
+                           "p"?: number | null,"q"?: number | null,"qq"?: number | null
+                         }
+                        Relationships: [
+                    {
+      foreignKeyName: "refs_p_q_fkey"
+      columns: ["p","q"]
+isOneToOne: false
+      referencedRelation: "comp"
+      referencedColumns: ["p","q"]
+    },{
+      foreignKeyName: "refs_p_q_fkey"
+      columns: ["p","qq"]
+isOneToOne: false
+      referencedRelation: "comp"
+      referencedColumns: ["p","q"]
+    },{
+      foreignKeyName: "refs_p_q_fkey"
+      columns: ["p","q"]
+isOneToOne: false
+      referencedRelation: "v21"
+      referencedColumns: ["p","q"]
+    },{
+      foreignKeyName: "refs_p_q_fkey"
+      columns: ["p","qq"]
+isOneToOne: false
+      referencedRelation: "v21"
+      referencedColumns: ["p","q"]
+    }
+                  ]
+                },"v21": {
+                  Row: {
+                    "p": number,"q": number,"r": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "p"?: number | null,"q"?: number | null,"r"?: number | null
+                         }
+                        Update: {
+                           "p"?: number | null,"q"?: number | null,"r"?: number | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"v22": {
+                  Row: {
+                    "p": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "p"?: number | null
+                         }
+                        Update: {
+                           "p"?: number | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"v23": {
+                  Row: {
+                    ":y": number,"{x}": number,"d": string,"id": number,"m": "x"|"y|z"|"say \"hi\"" | null,"ms": ("x"|"y|z"|"say \"hi\"")[] | null,"we ird": number,"x": string,"y": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           ":y"?: number | null,"{x}"?: number | null,"d"?: string | null,"id"?: number | null,"m"?: "x"|"y|z"|"say \"hi\"" | null,"ms"?: ("x"|"y|z"|"say \"hi\"")[] | null,"we ird"?: number | null,"x"?: string | null,"y"?: string | null
+                         }
+                        Update: {
+                           ":y"?: number | null,"{x}"?: number | null,"d"?: string | null,"id"?: number | null,"m"?: "x"|"y|z"|"say \"hi\"" | null,"ms"?: ("x"|"y|z"|"say \"hi\"")[] | null,"we ird"?: number | null,"x"?: string | null,"y"?: string | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"v24": {
+                  Row: {
+                    "id": number,"x": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "id"?: number | null,"x"?: string | null
+                         }
+                        Update: {
+                           "id"?: number | null,"x"?: string | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"v25": {
+                  Row: {
+                    "x": string,"z": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v26": {
+                  Row: {
+                    "id": number | null,"x": string | null,"z": string | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v27": {
+                  Row: {
+                    "x": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v3": {
+                  Row: {
+                    "id": number | null,"z": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v4": {
+                  Row: {
+                    "id": number | null,"z": string | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v5": {
+                  Row: {
+                    "id": number,"z": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v6": {
+                  Row: {
+                    "id": number,"s": string | null,"x": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v7": {
+                  Row: {
+                    "n": number | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v8": {
+                  Row: {
+                    "id": number | null
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"v9": {
+                  Row: {
+                    "c": number | null,"x": string
+                  }
+                  ComputedFields: never
+                  Relationships: [
+                    
+                  ]
+                },"w1": {
+                  Row: {
+                    "id": number,"id2": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "id"?: number | null,"id2"?: number | null
+                         }
+                        Update: {
+                           "id"?: number | null,"id2"?: number | null
+                         }
+                        Relationships: [
+                    
+                  ]
+                },"w2": {
+                  Row: {
+                    "a": number | null,"a2": number | null,"b": number | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                           "a"?: number | null,"a2"?: number | null,"b"?: number | null
+                         }
+                        Update: {
+                           "a"?: number | null,"a2"?: number | null,"b"?: number | null
+                         }
+                        Relationships: [
+                    {
+      foreignKeyName: "k"
+      columns: ["a"]
+isOneToOne: false
+      referencedRelation: "t1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "t1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k"
+      columns: ["a"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k"
+      columns: ["a"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id2"]
+    },{
+      foreignKeyName: "k"
+      columns: ["a2"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id2"]
+    },{
+      foreignKeyName: "k2"
+      columns: ["b"]
+isOneToOne: false
+      referencedRelation: "t1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k2"
+      columns: ["b"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "k2"
+      columns: ["b"]
+isOneToOne: false
+      referencedRelation: "w1"
+      referencedColumns: ["id2"]
+    }
+                  ]
+                }
+          }
+          Functions: {
+            "f0":
+{ Args: Record<PropertyKey, never>; Returns: undefined
+                           },
+"f1":
+{ Args: { "": Database["public"]['Tables']["a"]['Row'] }; Returns: { error: true } & "the function public.f1 with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+                           },
+"f10":
+{ Args: Record<PropertyKey, never>; Returns: Database["public"]['CompositeTypes']["Odd, {type}"]
+                          SetofOptions: {
+        from: "\"Odd, {type}\""
+        to: "Odd, {type}"
+        isOneToOne: true
+        isSetofReturn: false
+      } },
+"f11":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "a": Database["public"]['Tables']["a"]['Row'],"b": number,"c": "x"|"y|z"|"say \"hi\""
+            }[]
+                           },
+"f12":
+{ Args: Record<PropertyKey, never>; Returns: number[]
+                           },
+"f13":
+{ Args: { "x": (number)[] }; Returns: (Database["public"]['CompositeTypes']["Odd, {type}"])[]
+                           },
+"f14":
+{ Args: Record<PropertyKey, never>; Returns: Database["public"]['CompositeTypes']["Odd, {type}"][]
+                          SetofOptions: {
+        from: "*"
+        to: "Odd, {type}"
+        isOneToOne: false
+        isSetofReturn: true
+      } },
+"f15":
+{ Args: Record<PropertyKey, never>; Returns: unknown
+                           },
+"f16":
+{ Args: { "": Database["public"]['Tables']["a"]['Row'] }; Returns: { error: true } & "the function public.f16 with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+                           },
+"f17":
+{ Args: { "": Database["public"]['Views']["v1"]['Row'] }; Returns: { error: true } & "the function public.f17 with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+                          SetofOptions: {
+        from: "v1"
+        to: "v2"
+        isOneToOne: false
+        isSetofReturn: true
+      } },
+"f18":
+{ Args: { "p": Omit<Database["public"]['Tables']["a"]['Row'], Database["public"]['Tables']["a"]['ComputedFields']>,"q"?: number }; Returns: unknown
+                          SetofOptions: {
+        from: "*"
+        to: "o1"
+        isOneToOne: true
+        isSetofReturn: false
+      } },
+"f2":
+{ Args: { "r": Omit<Database["public"]['Tables']["a"]['Row'], Database["public"]['Tables']["a"]['ComputedFields']> }; Returns: {
+              "a_id": number,
+"a2": number | null,
+"ax": string | null,
+"id": number,
+"z": string
+            }[]
+                          SetofOptions: {
+        from: "a"
+        to: "b"
+        isOneToOne: false
+        isSetofReturn: true
+      } },
+"f21":
+{ Args: { "x": (Database["public"]['Tables']["a"]['Row'])[] }; Returns: (Database["public"]['Tables']["a"]['Row'])[]
+                           },
+"f3":
+{ Args: { "": Database["public"]['Tables']["a"]['Row'] }; Returns: { error: true } & "the function public.f3 with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+                          SetofOptions: {
+        from: "a"
+        to: "b"
+        isOneToOne: true
+        isSetofReturn: true
+      } },
+"f4":
+{ Args: { "": Database["public"]['Tables']["a"]['Row'] }; Returns: { error: true } & "the function public.f4 with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+                          SetofOptions: {
+        from: "a"
+        to: "b"
+        isOneToOne: true
+        isSetofReturn: false
+      } },
+"f6":
+{ Args: { "": Json }; Returns: number
+                           },
+"f7":
+{ Args: Record<PropertyKey, never>; Returns: { error: true } & "Could not choose the best candidate function between: public.f7(), public.f7( => int4). Try renaming the parameters or the function itself in the database so function overloading can be resolved"
+                           } |
+{ Args: { ""?: string }; Returns: number
+                           },
+"f8":
+{ Args: { "x": number }; Returns: { error: true } & "Could not choose the best candidate function between: public.f8(x => int4), public.f8(x => text). Try renaming the parameters or the function itself in the database so function overloading can be resolved"
+                           } |
+{ Args: { "x": string }; Returns: { error: true } & "Could not choose the best candidate function between: public.f8(x => int4), public.f8(x => text). Try renaming the parameters or the function itself in the database so function overloading can be resolved"
+                           } |
+{ Args: { "x": string,"y": number }; Returns: number
+                           },
+"f9":
+{ Args: { "a": number }; Returns: Record<string, unknown>
+                           },
+"postgres_fdw_disconnect":
+{ Args: { "": string }; Returns: boolean
+                           },
+"postgres_fdw_disconnect_all":
+{ Args: Record<PropertyKey, never>; Returns: boolean
+                           },
+"postgres_fdw_get_connections":
+{ Args: Record<PropertyKey, never>; Returns: Record<string, unknown>[]
+                           },
+"postgres_fdw_handler":
+{ Args: Record<PropertyKey, never>; Returns: unknown
+                           },
+"y":
+{ Args: { "": Database["public"]['Tables']["a"]['Row'] }; Returns: { error: true } & "the function public.y with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+                           }
+          }
+          Enums: {
+            [_ in never]: never
+          }
+          CompositeTypes: {
+            "Odd, {type}": {
+                        "a": number | null,"b c": unknown
+                      }
+          }
+        }
+}
+
+type DatabaseWithoutInternals = Omit<Database, '__InternalSupabase'>
+
+type DefaultSchema = DatabaseWithoutInternals[Extract<keyof Database, "public">]
+
+export type Tables<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+        DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
+    : never = never
+> = DefaultSchemaTableNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
+      DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])[TableName] extends {
+      Row: infer R
+    }
+    ? R
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
+  ? (DefaultSchema["Tables"] & DefaultSchema["Views"])[DefaultSchemaTableNameOrOptions] extends {
+      Row: infer R
+    }
+    ? R
+    : never
+  : never
+
+export type TablesInsert<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never = never
+> = DefaultSchemaTableNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Insert: infer I
+    }
+    ? I
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+  ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+      Insert: infer I
+    }
+    ? I
+    : never
+  : never
+
+export type TablesUpdate<
+  DefaultSchemaTableNameOrOptions extends
+    | keyof DefaultSchema["Tables"]
+    | { schema: keyof DatabaseWithoutInternals },
+  TableName extends DefaultSchemaTableNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
+    : never = never
+> = DefaultSchemaTableNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
+      Update: infer U
+    }
+    ? U
+    : never
+  : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
+  ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+      Update: infer U
+    }
+    ? U
+    : never
+  : never
+
+export type Enums<
+  DefaultSchemaEnumNameOrOptions extends
+    | keyof DefaultSchema["Enums"]
+    | { schema: keyof DatabaseWithoutInternals },
+  EnumName extends DefaultSchemaEnumNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
+    : never = never
+> = DefaultSchemaEnumNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"][EnumName]
+  : DefaultSchemaEnumNameOrOptions extends keyof DefaultSchema["Enums"]
+  ? DefaultSchema["Enums"][DefaultSchemaEnumNameOrOptions]
+  : never
+
+export type CompositeTypes<
+  PublicCompositeTypeNameOrOptions extends
+    | keyof DefaultSchema["CompositeTypes"]
+    | { schema: keyof DatabaseWithoutInternals },
+  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
+    schema: keyof DatabaseWithoutInternals
+  }
+    ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
+    : never = never
+> = PublicCompositeTypeNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+  ? DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"][CompositeTypeName]
+  : PublicCompositeTypeNameOrOptions extends keyof DefaultSchema["CompositeTypes"]
+  ? DefaultSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
+  : never
+
+export const Constants = {
+  "public": {
+          Enums: {
+            
+          }
+        }
+} as const

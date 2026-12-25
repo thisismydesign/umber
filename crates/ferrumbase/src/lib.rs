@@ -24,6 +24,7 @@ mod gateway;
 mod graphql;
 mod jwt;
 mod keys;
+mod meta;
 mod plain_urls;
 mod proxy;
 mod realtime;
@@ -44,13 +45,14 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 
 pub use auth::{AuthHooks, EncryptionKeys, Mail, OAuthProviders};
-pub use bootstrap::{MigrateError, bootstrap, migrate};
+pub use bootstrap::{Applied, MigrateError, bootstrap, migrate};
 pub use client::{Context, ServiceError, Session, User};
 pub use config::{Backend, Config, ConfigError, S3Key};
 pub use db::Caller;
 pub use functions::{Access, EdgeFunctions};
 pub use gateway::ClientAddr;
 pub use keys::{PUBLISHABLE_PREFIX, SECRET_PREFIX, generate as generate_key};
+pub use meta::typescript;
 pub use signing::{SigningKeys, generate as generate_signing_key};
 pub use sqlx;
 
@@ -60,6 +62,7 @@ use gateway::Addressing;
 use graphql::Graphql;
 use jwt::Jwt;
 use keys::ApiKeys;
+use meta::Meta;
 use plain_urls::{Peer, PlainUrls, measure};
 use proxy::Proxy;
 use realtime::{Connections, Realtime};
@@ -105,6 +108,7 @@ impl Ferrumbase {
         let graphql = Graphql::new(&config, pool.clone(), jwt.clone());
         let rest = rest.layer(from_fn_with_state(graphql.clone(), graphql::over_rpc));
         let storage = Storage::new(&config, pool.clone(), jwt.clone()).router();
+        let meta = Meta::new(&config, pool.clone())?.router();
         let realtime = Realtime::new(&config, jwt.clone());
         let connections = realtime.connections();
 
@@ -114,6 +118,7 @@ impl Ferrumbase {
             .nest_service("/graphql/v1", graphql.router())
             .nest_service("/storage/v1", storage)
             .nest_service("/realtime/v1", realtime.router())
+            .nest_service("/pg", meta.layer(from_fn(gateway::guard_meta)))
             .layer(from_fn(gateway::guard_description))
             .layer(from_fn_with_state(keys.clone(), gateway::authorize));
         let edge = config.edge_functions.clone();

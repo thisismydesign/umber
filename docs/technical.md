@@ -8,6 +8,7 @@ Purpose: the shape of the system and the principles every change MUST respect. I
 client ── /auth/v1 ──────┐
        ── /rest/v1 ──────┤ gateway ── native, or a reference service at a private address
        ── /graphql/v1 ───┤
+       ── /pg ───────────┤
        ── /storage/v1 ───┤             └─ PostgreSQL (roles, policies, functions)
        ── /realtime/v1 ──┤
        ── /functions/v1 ─┘             └─ local disk (object contents)
@@ -57,6 +58,9 @@ client ── /auth/v1 ──────┐
   - *One statement* — a query is one, however deep, so it sees one state of the database and one `statement_timeout` holds for all of it. Mutations run in turn, in one transaction.
   - *Limits* — a small text can ask for much by nesting, by fragments and by naming a variable again. All that a request repeats, copies and has written draws on one budget, so no way to multiply is left out. It is understood on a thread apart, without a database connection, in two seconds at most. Only two large ones are at a time, whoever leaves meanwhile, since they take the memory; small ones do not wait for them.
   - *Schemas* — a role is shown what it was granted, so there is one for each role that asks. They go when the database changes, and after five minutes without a request, with the connection that listens for changes.
+
+- **The schema over HTTP borrows no rights.** The server logs in as somebody who can change nothing about the schema, and `/pg` reads as `service_role`, whose rights a secret key has anyway. SQL and changes take another login, which a deployment names if it wants them. Each change is written by PostgreSQL: a query over the request's body gives the statements, with `format` quoting names and values. What is SQL by nature, such as a policy's condition, goes in as it comes; whoever may send it may also send SQL.
+- **Types to the byte.** The generator follows the one in Supabase's CLI 2.122.0 to the white space, so a project's file does not change when it moves over. `compat/meta` compares them.
 
 - **No default grants.** Supabase projects may give `anon` and `authenticated` every privilege on new tables. Here a role reaches what a migration grants it. Migrations that already grant explicitly behave the same on both.
 - **Sign-up is off by default.** Without a mail server an address cannot be confirmed; an application that turns sign-up on accepts that, or sets one.

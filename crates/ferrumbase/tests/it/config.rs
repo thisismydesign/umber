@@ -63,6 +63,7 @@ fn reads_every_variable() {
         ("FERRUMBASE_PREVIOUS_JWT_SECRETS", "the-secret-before-this-one-was-as-long"),
         ("FERRUMBASE_SCHEMAS", "api,public"),
         ("FERRUMBASE_STORAGE_DIR", "/srv/files"),
+        ("FERRUMBASE_META_DATABASE_URL", "postgres://owner:x@db/app"),
         ("FERRUMBASE_FUNCTIONS", "prices=http://127.0.0.1:9000/"),
         ("FERRUMBASE_AUTH_URL", "http://127.0.0.1:9999"),
         ("FERRUMBASE_REST_URL", "http://127.0.0.1:3000/"),
@@ -103,6 +104,7 @@ fn reads_every_variable() {
     assert_eq!(config.previous_jwt_secrets.len(), 1);
     assert_eq!(config.schemas, ["api", "public"]);
     assert_eq!(config.storage_dir.to_str(), Some("/srv/files"));
+    assert_eq!(config.meta_database_url.unwrap().username(), "owner");
     assert_eq!(config.function_upstreams["prices"], "http://127.0.0.1:9000");
     assert_eq!(config.auth, Backend::Proxy("http://127.0.0.1:9999".parse().unwrap()));
     assert!(matches!(config.rest, Backend::Proxy(_)));
@@ -186,6 +188,7 @@ fn says_what_is_wrong_with_a_value() {
         ("FERRUMBASE_FUNCTIONS", "prices", "want name=url"),
         ("FERRUMBASE_FUNCTIONS", "prices=ftp://x", "want http://host:port"),
         ("FERRUMBASE_AUTH_URL", "https://auth", "want http://host:port"),
+        ("FERRUMBASE_META_DATABASE_URL", "http://db", "want postgres://"),
         ("FERRUMBASE_MAX_ROWS", "many", "invalid digit"),
         ("FERRUMBASE_ENABLE_SIGNUP", "yes", "`true` or `false`"),
         ("FERRUMBASE_OTP_LENGTH", "4", "want 6 to 10"),

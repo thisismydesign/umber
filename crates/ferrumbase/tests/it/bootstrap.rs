@@ -101,7 +101,7 @@ async fn applies_each_migration_once_and_all_or_nothing() {
     write("x_name.sql", "not a migration");
 
     let applied = migrate(&database.admin_url, directory.path()).await;
-    assert_eq!(applied.unwrap(), ["1_first", "2_second"]);
+    assert_eq!(names(applied.unwrap()), ["1_first", "2_second"]);
     let again = migrate(&database.admin_url, directory.path()).await;
     assert!(again.unwrap().is_empty());
 
@@ -124,7 +124,46 @@ async fn starts_each_migration_afresh() {
     );
     write("2_next.sql", "create table notes (id int);");
     let applied = migrate(&database.admin_url, directory.path()).await;
-    assert_eq!(applied.unwrap(), ["1_dump", "2_next"]);
+    assert_eq!(names(applied.unwrap()), ["1_dump", "2_next"]);
+}
+
+#[tokio::test]
+async fn leaves_out_extensions_the_server_answers_for_itself() {
+    let database = Database::ready().await;
+    let directory = TempDir::new().unwrap();
+    let write = |name: &str, sql: &str| fs::write(directory.path().join(name), sql).unwrap();
+    write(
+        "1_dump.sql",
+        r#"
+-- As a dump has it: create extension pg_graphql;
+CREATE EXTENSION IF NOT EXISTS "pg_graphql" WITH SCHEMA "graphql";
+create /* of /* all */ things; */ extension pg_graphql cascade; create extension hstore;
+create table said (body text default 'create extension pg_graphql;', "a;b" text default e'\';', c text default $x$;$x$);
+do $$ begin perform 'a$b'; end $$;
+insert into said values ($$create extension pg_graphql;$$, 'é $a$ --', default)"#,
+    );
+    write("2_last.sql", "create table last (id int); create extension pg_graphql -- the last");
+    write("3_broken.sql", "create extension pg_graphql;\nselect nope;");
+    let broken = migrate(&database.admin_url, directory.path()).await.unwrap_err();
+    assert!(broken.to_string().starts_with("migration 3_broken: "), "{broken}");
+    let said = "(select array[body, (select count(*)::text from pg_extension where extname = 'pg_graphql')] from said)";
+    assert_eq!(database.scalar(said).await, json!(["create extension pg_graphql;", "0"]));
+    let ledger = "(select bool_and(statements[1] like '%pg_graphql%') from supabase_migrations.schema_migrations)";
+    assert_eq!(database.scalar(ledger).await, json!(true));
+
+    let database = Database::ready().await;
+    fs::remove_file(directory.path().join("3_broken.sql")).unwrap();
+    write("4_none.sql", "/* never closed: create extension pg_graphql;");
+    let applied = migrate(&database.admin_url, directory.path()).await;
+    assert!(applied.is_err());
+    fs::remove_file(directory.path().join("4_none.sql")).unwrap();
+    write("5_missing.sql", "create extension pg_nothing");
+    let missing = migrate(&database.admin_url, directory.path()).await.unwrap_err();
+    assert!(missing.to_string().contains("pg_nothing"), "{missing}");
+}
+
+fn names(applied: Vec<ferrumbase::Applied>) -> Vec<String> {
+    applied.into_iter().map(|migration| migration.name).collect()
 }
 
 #[tokio::test]

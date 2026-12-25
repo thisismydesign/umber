@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use rand::RngExt;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::config::Config;
@@ -32,6 +32,9 @@ pub struct ApiKeys {
 #[derive(Deserialize)]
 struct RoleClaim {
     role: String,
+    /// A person, or their session, neither of which a key has.
+    sub: Option<Value>,
+    session_id: Option<Value>,
 }
 
 /// The starts of 2026 and 2100.
@@ -55,12 +58,16 @@ impl ApiKeys {
         }
     }
 
-    /// Legacy keys are themselves tokens of a role, so those count too.
+    /// Legacy keys are themselves tokens of a role, so those count too. A person's session does not, whatever its role.
     pub fn role_of(&self, key: &str) -> Option<KeyRole> {
         if let Some(role) = self.roles.get(&digest(key)) {
             return Some(*role);
         }
-        match self.jwt.verify::<RoleClaim>(key).ok()?.role.as_str() {
+        let claim = self.jwt.verify::<RoleClaim>(key).ok()?;
+        if claim.sub.is_some() || claim.session_id.is_some() {
+            return None;
+        }
+        match claim.role.as_str() {
             "anon" => Some(KeyRole::Anon),
             "service_role" => Some(KeyRole::Service),
             _ => None,

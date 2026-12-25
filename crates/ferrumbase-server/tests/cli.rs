@@ -58,6 +58,8 @@ fn makes_keys_that_differ_each_time() {
 fn says_what_it_is_missing() {
     let url = ("ADMIN_DATABASE_URL", "postgres://nobody@127.0.0.1:1/none");
     assert!(failure(&["migrate"], &[]).contains("ADMIN_DATABASE_URL is required"));
+    let types = ["gen", "types", "typescript"];
+    assert!(failure(&types, &[]).contains("ADMIN_DATABASE_URL is required"));
     assert!(failure(&["migrate"], &[url]).contains("DATABASE_URL is required"));
     assert!(failure(&["migrate"], &[url, ("DATABASE_URL", "x")]).contains("DATABASE_URL"));
     let unreachable = [url, ("DATABASE_URL", url.1)];
@@ -97,6 +99,17 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     };
     assert_eq!(migrate(&["migrate"]), "The database is ready\n");
     assert!(migrate(&["migrate", fixture]).contains("Applied 20260101000000_fixture"));
+    let more = tempfile::TempDir::new().unwrap();
+    std::fs::write(more.path().join("20270101000000_more.sql"), "create extension pg_graphql;")
+        .unwrap();
+    let without = migrate(&["migrate", more.path().to_str().unwrap()]);
+    let expected = "Applied 20270101000000_more\n  without extension pg_graphql, whose work this server does\n";
+    assert!(without.ends_with(expected), "{without}");
+    let types =
+        |arguments: &[&str]| migrate(&[&["gen", "types", "typescript"], arguments].concat());
+    assert!(types(&[]).contains("\n  \"public\": {"));
+    let named = types(&["--schema", "storage, auth"]);
+    assert!(named.contains("\"storage\": {") && !named.contains("\n  \"public\": {"));
 
     let mut serving = ferrumbase(&["serve"]);
     serving.envs(urls).envs(SECRETS).env("FERRUMBASE_SHUTDOWN_GRACE", "1").stdout(Stdio::piped());

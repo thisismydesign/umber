@@ -2,14 +2,16 @@
 // Nothing here is Ferrumbase's: it runs on Supabase as it is.
 
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
+import type { Database, Tables } from "../../database.types.ts";
 
-type Task = { title: string; due: string | null; assigned: { name: string } | null };
+type Task = Pick<Tables<"tasks">, "title" | "due"> & { assigned: { name: string } | null };
 
 Deno.serve(async (request) => {
   const { list } = await request.json().catch(() => ({}));
   // Asks with the caller's own token, so that row security shows them their lists and nobody else's.
   const headers = { Authorization: request.headers.get("Authorization") ?? "" };
-  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
+  const url = Deno.env.get("SUPABASE_URL")!;
+  const db = createClient<Database>(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
     global: { headers },
   });
   const { data, error } = await db
@@ -21,7 +23,7 @@ Deno.serve(async (request) => {
     .maybeSingle();
   if (error) return Response.json({ message: error.message }, { status: 400 });
   if (!data) return Response.json({ message: "No such list" }, { status: 404 });
-  return new Response(digest(data.name, data.tasks as unknown as Task[]));
+  return new Response(digest(data.name, data.tasks));
 });
 
 function digest(name: string, tasks: Task[]): string {

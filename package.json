@@ -17,6 +17,7 @@
     "compat:huddle": "node --test compat/huddle.test.ts",
     "compat:differential": "node --test compat/differential.test.ts",
     "compat:graphql": "node --test compat/graphql/differential.test.ts",
+    "compat:meta": "node --test compat/meta/differential.test.ts",
     "lint": "prettier --check bench compat examples/huddle crates/ferrumbase/src/functions/worker.js package.json",
     "lint:fix": "prettier --write bench compat examples/huddle crates/ferrumbase/src/functions/worker.js package.json",
     "typecheck": "tsc --noEmit"

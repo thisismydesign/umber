@@ -51,6 +51,9 @@ pub struct Config {
     /// Schemas the REST API exposes; the first is the default.
     pub schemas: Vec<String>,
     pub max_rows: Option<u32>,
+    /// The login that SQL and changes through `/pg` run as; without it both are refused. Whoever has a secret key can
+    /// do what it can.
+    pub meta_database_url: Option<Url>,
     /// Database connections per service role.
     pub max_connections: u32,
     /// Seconds the requests under way have to finish once the server is asked to stop.
@@ -150,6 +153,7 @@ impl Config {
             secret_keys: list(secret_key),
             schemas: vec!["public".into()],
             max_rows: Some(1000),
+            meta_database_url: None,
             max_connections: 10,
             shutdown_grace: 30,
             auth: Backend::Native,
@@ -256,6 +260,10 @@ impl Config {
         };
         if let Some(value) = var("FERRUMBASE_S3_REGION") {
             config.s3_region = value;
+        }
+        if let Some(url) = var("FERRUMBASE_META_DATABASE_URL") {
+            let url = parse_database_url("FERRUMBASE_META_DATABASE_URL", &url)?;
+            config.meta_database_url = Some(url);
         }
         if let Some(value) = var("FERRUMBASE_STORAGE_DIR") {
             config.storage_dir = value.into();

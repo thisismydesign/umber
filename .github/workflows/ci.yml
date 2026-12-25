@@ -65,7 +65,7 @@ jobs:
         with:
           deno-version-file: .tool-versions
       - uses: supabase/setup-cli@v3
-        if: matrix.backend == 'supabase'
+        if: matrix.backend == 'supabase' || matrix.backend == 'native'
         with:
           version: 2.122.0
       - uses: pnpm/action-setup@v6
@@ -92,6 +92,10 @@ jobs:
       - run: pnpm run compat:differential
         if: matrix.backend == 'native'
       - run: pnpm run compat:graphql
+        if: matrix.backend == 'native'
+        env:
+          SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
+      - run: pnpm run compat:meta
         if: matrix.backend == 'native'
         env:
           SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io

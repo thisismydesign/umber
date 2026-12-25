@@ -23,6 +23,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button
 | S3                        | `backup.ts` copies the photos that are not there yet into a directory, with Amazon's own client                                              |
 | Realtime                  | Who is here, who is typing, and others' changes as they happen                                                                               |
 | Edge Functions            | "Digest", a list's open tasks as text for a chat: `supabase/functions/digest`, TypeScript as Supabase runs it                                |
+| Types                     | `supabase/database.types.ts`, which `ferrumbase gen types typescript` wrote, checks the digest's queries                                     |
 | Handlers in Rust          | The calendar feed: `src/lib.rs`                                                                                                              |
 
 `pnpm run compat:huddle` has two people use it in a browser, a third come in by mail, guests who stay, somebody with an authenticator, and two whom another provider knows.

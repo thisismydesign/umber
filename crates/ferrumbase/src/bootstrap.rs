@@ -9,6 +9,9 @@ const ROLES: &str = include_str!("../sql/roles.sql");
 const AUTH: &str = include_str!("../sql/auth.sql");
 const SCHEMAS: &str = include_str!("../sql/schemas.sql");
 
+/// Extensions whose work this server does itself, so that migrations need not have them.
+const ANSWERED: &[&str] = &["pg_graphql"];
+
 #[derive(Debug, thiserror::Error)]
 pub enum MigrateError {
     #[error("database: {0}")]
@@ -59,10 +62,16 @@ pub async fn bootstrap(admin_url: &str, service_url: &Url) -> Result<(), Migrate
     Ok(())
 }
 
+/// A migration that ran.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Applied {
+    pub name: String,
+    /// Extensions it was not to create, since PostgreSQL does not have them and this server answers for them.
+    pub without: Vec<&'static str>,
+}
+
 /// Applies the `<version>_<name>.sql` files of `directory` that have not run, in order, each in its own transaction.
-///
-/// Returns the names of those it applied.
-pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<String>, MigrateError> {
+pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<Applied>, MigrateError> {
     let mut files = migration_files(directory)
         .map_err(|source| MigrateError::Read { path: directory.to_owned(), source })?;
     files.sort();
@@ -71,6 +80,11 @@ pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<String>, M
         sqlx::query_scalar("select version from supabase_migrations.schema_migrations")
             .fetch_all(&mut connection)
             .await?;
+    let there: Vec<String> = sqlx::query_scalar("select name from pg_available_extensions")
+        .fetch_all(&mut connection)
+        .await?;
+    let missing: Vec<_> =
+        ANSWERED.iter().copied().filter(|name| there.iter().all(|there| there != name)).collect();
     let mut applied = vec![];
     for (version, name, path) in files {
         if done.contains(&version) {
@@ -79,10 +93,11 @@ pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<String>, M
         let sql =
             std::fs::read_to_string(&path).map_err(|source| MigrateError::Read { path, source })?;
         let file = format!("{version}_{name}");
-        apply(&mut connection, &version, &name, &sql)
+        let (run, without) = without_extensions(&sql, &missing);
+        apply(&mut connection, &version, &name, &sql, &run)
             .await
             .map_err(|source| MigrateError::Migration { name: file.clone(), source })?;
-        applied.push(file);
+        applied.push(Applied { name: file, without });
     }
     Ok(applied)
 }
@@ -96,12 +111,13 @@ async fn apply(
     version: &str,
     name: &str,
     sql: &str,
+    run: &str,
 ) -> Result<(), sqlx::Error> {
     // What one migration sets for its session is not meant for the next, nor for the ledger.
     const FRESH: &str = r#"reset session authorization; reset role; reset all; set search_path = "$user", public, extensions"#;
     let mut tx = connection.begin().await?;
     sqlx::raw_sql(FRESH).execute(&mut *tx).await?;
-    sqlx::raw_sql(AssertSqlSafe(sql.to_owned())).execute(&mut *tx).await?;
+    sqlx::raw_sql(AssertSqlSafe(run.to_owned())).execute(&mut *tx).await?;
     sqlx::raw_sql(FRESH).execute(&mut *tx).await?;
     sqlx::query(
         "insert into supabase_migrations.schema_migrations (version, name, statements) values ($1, $2, array[$3])",
@@ -112,6 +128,92 @@ async fn apply(
     .execute(&mut *tx)
     .await?;
     tx.commit().await
+}
+
+/// `sql` with the statements that create one of `missing` blanked out, and which they were.
+fn without_extensions<'a>(sql: &str, missing: &[&'a str]) -> (String, Vec<&'a str>) {
+    let (mut run, mut without) = (sql.to_owned(), vec![]);
+    let mut start = 0;
+    // The words the statement begins with, as many as it takes to tell.
+    let mut words: Vec<&str> = vec![];
+    let mut at = 0;
+    while at < sql.len() {
+        let rest = &sql[at..];
+        let length = token(rest);
+        let (word, ends) = (&rest[..length], rest.starts_with(';'));
+        at += length;
+        let blank = word.trim().is_empty() || word.starts_with("--") || word.starts_with("/*");
+        if !blank && !ends && words.len() < 6 {
+            words.push(word);
+        }
+        if !ends && at < sql.len() {
+            continue;
+        }
+        let begins: Vec<_> = words.iter().map(|word| word.to_ascii_lowercase()).collect();
+        let begins: Vec<_> = begins.iter().map(String::as_str).collect();
+        let name = match begins[..] {
+            ["create", "extension", "if", "not", "exists", name, ..] => name,
+            ["create", "extension", name, ..] => name,
+            _ => "",
+        };
+        if let Some(name) = missing.iter().find(|each| **each == name.trim_matches('"')) {
+            // As long as it was, so that errors still point to the right place.
+            let blank = |c: char| if c == '\n' { '\n' } else { ' ' };
+            let text: String = sql[start..at].bytes().map(|byte| blank(byte.into())).collect();
+            run.replace_range(start..at, &text);
+            without.push(*name);
+        }
+        words.clear();
+        start = at;
+    }
+    (run, without)
+}
+
+/// How long the piece of SQL at the start of `sql` is: a word, a quoted text, a comment, white space or a sign.
+fn token(sql: &str) -> usize {
+    let first = sql.chars().next().unwrap_or_default();
+    let past = |end: &str, from: usize| sql[from..].find(end).map(|at| from + at + end.len());
+    let whole = sql.len();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || !c.is_ascii();
+    match first {
+        '\'' | '"' => past(&first.to_string(), 1).unwrap_or(whole),
+        '-' if sql.starts_with("--") => past("\n", 2).unwrap_or(whole),
+        '/' if sql.starts_with("/*") => {
+            // One may hold others.
+            let (mut open, mut at) = (0, 0);
+            while at < whole {
+                let rest = &sql.as_bytes()[at..];
+                match (rest.starts_with(b"/*"), rest.starts_with(b"*/")) {
+                    (true, _) => (open, at) = (open + 1, at + 2),
+                    (_, true) => (open, at) = (open - 1, at + 2),
+                    _ => at += 1,
+                }
+                if open == 0 {
+                    break;
+                }
+            }
+            at
+        }
+        '$' => {
+            let tag =
+                sql[1..].find(|c: char| !is_word(c)).filter(|at| sql[1 + at..].starts_with('$'));
+            let tag = tag.map(|at| &sql[..at + 2]);
+            tag.map_or(1, |tag| past(tag, tag.len()).unwrap_or(whole))
+        }
+        // In `e'\''` the second quote is part of the text.
+        'e' | 'E' if sql[1..].starts_with('\'') => {
+            let mut escaped = false;
+            let end = sql.bytes().enumerate().skip(2).find(|(_, byte)| {
+                let ends = *byte == b'\'' && !escaped;
+                escaped = *byte == b'\\' && !escaped;
+                ends
+            });
+            end.map_or(whole, |(at, _)| at + 1)
+        }
+        _ if is_word(first) => sql.find(|c: char| !is_word(c) && c != '$').unwrap_or(whole),
+        _ if first.is_whitespace() => sql.find(|c: char| !c.is_whitespace()).unwrap_or(whole),
+        _ => first.len_utf8(),
+    }
 }
 
 /// Version, name and path of each migration; other files are left alone, as the CLI does.

@@ -1,5 +1,7 @@
 //! What every request passes before a service sees it: CORS, the API key and the caller's address.
 
+use std::convert::Infallible;
+use std::future::ready;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +12,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
+use tower::{Layer, ServiceExt, service_fn};
 use tower_http::cors::{AllowHeaders, AllowMethods, Any, CorsLayer};
 
 use crate::keys::{ApiKeys, KeyRole};
@@ -46,6 +49,23 @@ pub fn cors() -> CorsLayer {
         .allow_headers(AllowHeaders::mirror_request())
         .expose_headers(EXPOSED)
         .max_age(Duration::from_secs(3600))
+}
+
+/// The same for functions, except that what else there is to say about other sites is theirs to say, also when asked
+/// with an `OPTIONS` that is no preflight.
+pub async fn functions_cors(request: Request, next: Next) -> Response {
+    let asks = [header::ORIGIN, header::ACCESS_CONTROL_REQUEST_METHOD];
+    let preflight = request.method() == Method::OPTIONS
+        && asks.iter().all(|name| request.headers().contains_key(name));
+    if preflight {
+        let answered = service_fn(|_: Request| ready(Ok::<_, Infallible>(Response::default())));
+        let answer = cors().layer(answered).oneshot(request).await;
+        return answer.unwrap_or_else(|never| match never {});
+    }
+    let mut response = next.run(request).await;
+    let any = HeaderValue::from_static("*");
+    response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, any);
+    response
 }
 
 pub struct Addressing {

@@ -24,6 +24,13 @@ FERRUMBASE_STORAGE_DIR=${FERRUMBASE_STORAGE_DIR:-examples/huddle/storage}
 FERRUMBASE_LISTEN=${FERRUMBASE_LISTEN:-127.0.0.1:8000}
 FERRUMBASE_PUBLIC_URL=${FERRUMBASE_PUBLIC_URL:-http://$FERRUMBASE_LISTEN}
 FERRUMBASE_SITE_URL=${FERRUMBASE_SITE_URL:-$FERRUMBASE_PUBLIC_URL}
+if command -v deno > /dev/null; then
+  FERRUMBASE_FUNCTIONS_DIR=examples/huddle/supabase/functions
+  # Itself, not a version manager's stand-in.
+  FERRUMBASE_DENO=$(deno eval 'console.log(Deno.execPath())')
+else
+  echo "Without Deno there is no digest of a list: its button is left out"
+fi
 target/release/ferrumbase migrate examples/huddle/migrations
 unset ADMIN_DATABASE_URL
 echo "Huddle is at $FERRUMBASE_PUBLIC_URL"

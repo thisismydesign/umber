@@ -5,6 +5,7 @@
 - PostgreSQL 15 or newer, and a superuser to prepare it. The roles it creates belong to the whole cluster, so two deployments SHOULD NOT share one.
 - The `ferrumbase` binary: `cargo build --release`, or the `ferrumbase-x86_64-linux` artifact of a CI run, which needs glibc 2.35 or newer. A musl build works, but its allocator makes pages of rows more than ten times slower.
 - A reverse proxy for TLS, or a tunnel. For Realtime it MUST pass WebSocket upgrades on, and SHOULD keep the query string out of its logs: the API key is in it.
+- For Edge Functions, [Deno](https://deno.com) 2.9 or newer.
 
 ## From nothing
 
@@ -27,6 +28,40 @@ The API is at `http://127.0.0.1:8000`; give a client that and the publishable ke
 
 `migrate` needs `ADMIN_DATABASE_URL`; `serve` SHOULD NOT have it.
 
+## As a service
+
+What stops the server MUST signal the server alone, as `docker stop` does. systemd signals functions too, which ends them in the middle of their work, unless `KillMode` is `mixed`:
+
+```ini
+# /etc/systemd/system/ferrumbase.service
+[Unit]
+Description=Ferrumbase
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+User=ferrumbase
+# The variables below, FERRUMBASE_STORAGE_DIR=/var/lib/ferrumbase among them; readable by root only.
+EnvironmentFile=/etc/ferrumbase.env
+ExecStart=/usr/local/bin/ferrumbase serve
+StateDirectory=ferrumbase
+# For Edge Functions: what they import.
+CacheDirectory=ferrumbase
+Environment=DENO_DIR=/var/cache/ferrumbase
+KillMode=mixed
+# Longer than FERRUMBASE_SHUTDOWN_GRACE.
+TimeoutStopSec=45
+Restart=on-failure
+LimitNOFILE=65536
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
+```
+
 ## Variables
 
 | Variable | Default | |
@@ -42,6 +77,12 @@ The API is at `http://127.0.0.1:8000`; give a client that and the publishable ke
 | `FERRUMBASE_REDIRECT_URLS` | | Other addresses auth links may return to; a trailing `*` matches the rest |
 | `FERRUMBASE_AUTH_URL`, `FERRUMBASE_REST_URL` | | GoTrue and PostgREST, when they answer instead of this process |
 | `FERRUMBASE_FUNCTIONS` | | `name=http://127.0.0.1:9000,…`: functions served by other processes |
+| `FERRUMBASE_FUNCTIONS_DIR` | | A `supabase/functions` directory for Deno to run |
+| `FERRUMBASE_FUNCTIONS_ENV_FILE` | its `.env` | Secrets for those functions, `NAME=value` |
+| `FERRUMBASE_DENO` | `deno` | The program itself, not a version manager's stand-in |
+| `FERRUMBASE_FUNCTIONS_TIMEOUT` | `150` | Seconds a function may take to begin its answer |
+| `FERRUMBASE_FUNCTIONS_IDLE` | `60` | Seconds a function nobody calls keeps its process |
+| `FERRUMBASE_FUNCTIONS_PROCESSES` | `20` | How many function processes may run at once. One nobody calls makes room; when all are busy, others get `503` |
 | `FERRUMBASE_JWT_EXPIRY` | `3600` | Seconds an access token lasts |
 | `FERRUMBASE_REFRESH_REUSE_INTERVAL` | `10` | Seconds a used refresh token still answers |
 | `FERRUMBASE_OTP_EXPIRY` | `3600` | Seconds a one-time token lasts |
@@ -58,7 +99,7 @@ The API is at `http://127.0.0.1:8000`; give a client that and the publishable ke
 | `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default |
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
 | `FERRUMBASE_MAX_CONNECTIONS` | `10` | Per database role |
-| `FERRUMBASE_SHUTDOWN_GRACE` | `30` | Seconds the requests under way have to finish once the server is asked to stop. What stops it SHOULD wait longer; `docker stop` waits 10 |
+| `FERRUMBASE_SHUTDOWN_GRACE` | `30` | Seconds the requests under way, and functions' work in the background, have to finish once the server is asked to stop. It takes no new calls to functions then, and closes once they are done. What stops it SHOULD wait longer; `docker stop` waits 10 |
 | `FERRUMBASE_STORAGE_DIR` | `storage` | Object contents |
 | `FERRUMBASE_FILE_SIZE_LIMIT` | 50 MiB | Bytes |
 | `FERRUMBASE_REALTIME_MAX_CONNECTIONS` | `1000` | Open WebSockets; `0` turns Realtime off. Each takes a file descriptor, so the limit on those (`ulimit -n`, `LimitNOFILE`) MUST leave some hundreds beyond this |
@@ -72,6 +113,15 @@ The API is at `http://127.0.0.1:8000`; give a client that and the publishable ke
 With `FERRUMBASE_SMTP_URL` set, signing up waits for the address to be confirmed, and links to sign in, recover a password and accept an invitation are sent.
 
 `FERRUMBASE_MAIL_TEMPLATES` names a directory whose files take the place of Supabase's defaults: `confirmation`, `invite`, `magic_link` and `recovery`, each as `<name>.html`, `<name>.subject.txt` or both. They are read at start, and hold what Supabase's templates hold: `{{ .ConfirmationURL }}`, `{{ .Token }}`, `{{ .TokenHash }}`, `{{ .SiteURL }}`, `{{ .RedirectTo }}`, `{{ .Email }}`, `{{ .Data.name }}` and `{{ if … }}`. [Compatibility](compatibility.md) lists what they may not.
+
+## Edge Functions
+
+Set `FERRUMBASE_FUNCTIONS_DIR`; `config.toml` is read from beside it. A function's process starts with the first request for it, which waits for its imports to be fetched when Deno has none of them yet; `deno cache` warms it up. Restart the server after changing a function.
+
+- Functions share one trust: each gets the secret key and every secret in the env file, and may reach any address, this machine's too.
+- Each process may use 256 MiB of heap, and a function that is being replaced may have three.
+- What they print goes to the server's log.
+- A handler mounted in Rust comes first, then `FERRUMBASE_FUNCTIONS`, then the directory.
 
 ## Keys
 

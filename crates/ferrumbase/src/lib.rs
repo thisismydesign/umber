@@ -30,7 +30,7 @@ mod rest;
 mod storage;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
@@ -46,13 +46,13 @@ pub use bootstrap::{MigrateError, bootstrap, migrate};
 pub use client::{Context, ServiceError, Session, User};
 pub use config::{Backend, Config, ConfigError};
 pub use db::Caller;
-pub use functions::Access;
+pub use functions::{Access, EdgeFunctions};
 pub use gateway::ClientAddr;
 pub use keys::{PUBLISHABLE_PREFIX, SECRET_PREFIX, generate as generate_key};
 pub use sqlx;
 
 use auth::Auth;
-use functions::Functions;
+use functions::{Edge, Functions};
 use gateway::Addressing;
 use jwt::Jwt;
 use keys::ApiKeys;
@@ -106,7 +106,9 @@ impl Ferrumbase {
             .nest_service("/storage/v1", storage)
             .nest_service("/realtime/v1", realtime.router())
             .layer(from_fn(gateway::guard_description))
-            .layer(from_fn_with_state(keys, gateway::authorize));
+            .layer(from_fn_with_state(keys.clone(), gateway::authorize));
+        let edge = config.edge_functions.clone();
+        let edge = edge.map(|edge| Edge::new(edge, &config, jwt.clone(), keys));
         let upstreams = config.function_upstreams.into_iter();
         Ok(Self {
             shutdown_grace: config.shutdown_grace,
@@ -127,6 +129,7 @@ impl Ferrumbase {
             }),
             functions: Functions {
                 upstreams: upstreams.map(|(name, upstream)| (name, Proxy::new(upstream))).collect(),
+                edge,
                 ..Functions::default()
             },
             connections,
@@ -163,30 +166,39 @@ impl Ferrumbase {
     /// or every request seems to come from this machine.
     pub fn router(self) -> Router {
         let Context { services, pool, .. } = self.context;
-        services
+        let functions = Router::new()
             .nest_service("/functions/v1", self.functions.router(self.jwt))
+            .layer(from_fn(gateway::functions_cors));
+        services
             .route("/healthz", get(move || health(pool)))
             .fallback_service(self.site)
-            .layer(from_fn_with_state(self.addressing, gateway::address))
             .layer(gateway::cors())
+            .merge(functions)
+            .layer(from_fn_with_state(self.addressing, gateway::address))
     }
 
     /// Serves until the process is asked to stop, then finishes the requests under way, as far as
     /// [`Config::shutdown_grace`] allows.
     pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
         let connections = self.connections.clone();
+        let edge = self.functions.edge.clone();
         let sockets = connections.clone();
         let (asked, stopping) = tokio::sync::oneshot::channel();
+        let grace = Duration::from_secs(self.shutdown_grace.into());
         let stop = async move {
             stopped().await;
+            let deadline = Instant::now() + grace;
+            // Functions first, since what they are doing may need the rest of this server. The rest needs some time after.
+            if let Some(edge) = edge {
+                edge.stop(deadline - grace / 10).await;
+            }
             sockets.stop();
-            let _ = asked.send(());
+            let _ = asked.send(deadline);
         };
-        let grace = Duration::from_secs(self.shutdown_grace.into());
         // A client that never finishes its request would otherwise keep the server from ending.
         let overdue = async move {
-            let _ = stopping.await;
-            tokio::time::sleep(grace).await;
+            let deadline = stopping.await.unwrap_or_else(|_| Instant::now());
+            tokio::time::sleep_until(deadline.into()).await;
         };
         let service =
             self.router().layer(from_fn(measure)).into_make_service_with_connect_info::<Peer>();

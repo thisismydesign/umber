@@ -27,7 +27,7 @@ const huddle = (env: Record<string, string> = {}, options: Options = {}) =>
   });
 
 before(async () => {
-  stack = await huddle();
+  stack = await huddle({}, { functions: join(root, "examples/huddle/supabase/functions") });
   // Runners ship Chrome.
   browser = await chromium.launch({ channel: process.env.CI ? "chrome" : undefined });
   await mkdir(shots, { recursive: true });
@@ -62,12 +62,17 @@ async function signUp(page: Page, name: string) {
 const task = (page: Page, title: string) => page.locator(".tasks li").filter({ hasText: title });
 const counted = (page: Page, count: string) => page.locator("nav").getByText(count).waitFor();
 /** What a button that copies puts on the clipboard. */
-const copied = async (page: Page, button: "Invite" | "Calendar") => {
+const copied = async (page: Page, button: "Invite" | "Calendar" | "Digest") => {
   await page.getByRole("button", { name: button }).click();
-  const what = button === "Invite" ? "Invitation" : "Calendar address";
+  const what = { Invite: "Invitation", Calendar: "Calendar address", Digest: "Digest" }[button];
   await page.getByText(`${what} copied`).waitFor();
   return page.evaluate(() => navigator.clipboard.readText());
 };
+/** The toast, which slides in from below the window. */
+const shown = (page: Page) =>
+  page.waitForFunction(
+    () => document.getElementById("toast")!.getBoundingClientRect().bottom < innerHeight,
+  );
 const shot = (page: Page, name: string) => page.screenshot({ path: join(shots, `${name}.png`) });
 
 /** Must stay text. */
@@ -188,6 +193,36 @@ test("puts somebody out for good", async () => {
   assert.equal(await ada.title(), "Huddle");
 });
 
+test("sums a list up for a chat, for its members only", async () => {
+  // Fetching what the function imports can take the first call a while.
+  ada.setDefaultTimeout(60_000);
+  const digest = await copied(ada, "Digest");
+  ada.setDefaultTimeout(10_000);
+  const [summary, ...parts] = digest.split("\n");
+  assert.equal(summary, "Trip to Rome: 2 to do");
+  const late = new Date().toISOString().slice(0, 10) > "2027-03-01";
+  const train = [late ? "Late:" : "Next:", "- Book a train, 2027-03-01, Ada"];
+  const pack = ["Nobody's yet:", `- ${MARKUP}`];
+  assert.deepEqual(parts, late ? [...train, ...pack] : [...pack, ...train]);
+  await shown(ada);
+  await shot(ada, "digest");
+
+  const token = (page: Page) =>
+    page.evaluate(() => {
+      const key = Object.keys(localStorage).find((key) => key.endsWith("-auth-token"))!;
+      return JSON.parse(localStorage.getItem(key)!).access_token as string;
+    });
+  const ask = async (path: string, page: Page, init: RequestInit = {}) => {
+    const headers = { apikey: stack.publishableKey, Authorization: `Bearer ${await token(page)}` };
+    return fetch(`${stack.url}${path}`, { ...init, headers });
+  };
+  const [{ id }] = await (await ask("/rest/v1/lists?select=id", ada)).json();
+  const body = JSON.stringify({ list: id });
+  assert.equal((await ask("/functions/v1/digest", ada, { method: "POST", body })).status, 200);
+  const refused = await ask("/functions/v1/digest", bo, { method: "POST", body });
+  assert.deepEqual([refused.status, await refused.json()], [404, { message: "No such list" }]);
+});
+
 test("signs out, and in again", async () => {
   await ada.getByRole("button", { name: "Sign out" }).click();
   await ada.getByLabel("Email").fill("ada@example.test");
@@ -218,10 +253,7 @@ test("lets somebody in by mail alone", async () => {
     const welcome = cy.getByRole("heading", { name: "Start a list" });
     await signUp(cy, "Cy");
     await cy.getByText("Check your mail to confirm the address.").waitFor();
-    // It slides in from below the window.
-    await cy.waitForFunction(
-      () => document.getElementById("toast")!.getBoundingClientRect().bottom < innerHeight,
-    );
+    await shown(cy);
     assert.equal(await welcome.count(), 0);
     await shot(cy, "mail");
     const confirmation = await mail.next("cy@example.test");
@@ -241,6 +273,8 @@ test("lets somebody in by mail alone", async () => {
     await cy.getByRole("heading", { name: "Groceries" }).waitFor();
     // Named as at sign-up, so the account is the same.
     await cy.locator('.people .avatar[title="Cy"]').waitFor();
+    // This server was given no Edge Functions.
+    assert.equal(await cy.getByRole("button", { name: "Digest" }).count(), 0);
     await shot(cy, "mailed");
   } finally {
     await other.stop();

@@ -1,6 +1,6 @@
 // Huddle: shared task lists. Every feature of the backend it uses shows up in the panel on the right.
 
-const { key } = await (await fetch("/config.json")).json();
+const { key, digest } = await (await fetch("/config.json")).json();
 const settings = await (await fetch("/auth/v1/settings", { headers: { apikey: key } })).json();
 const $ = (id) => document.getElementById(id);
 
@@ -347,6 +347,12 @@ async function download() {
   URL.revokeObjectURL(link.href);
 }
 
+/** Written by an Edge Function, for a chat. */
+async function sumUp() {
+  const text = await ok(db.functions.invoke("digest", { body: { list: state.list.id } }));
+  await copy(text, "Digest");
+}
+
 async function copy(text, what) {
   await navigator.clipboard.writeText(text).catch(() => prompt(what, text));
   toast(`${what} copied`);
@@ -483,6 +489,8 @@ function board() {
         { className: "quiet", onclick: () => copy(feed, "Calendar address") },
         "Calendar",
       ),
+      digest &&
+        h("button", { className: "quiet", onclick: () => sumUp().catch(() => {}) }, "Digest"),
       h("button", { className: "quiet", onclick: () => download().catch(() => {}) }, "CSV"),
       !owned &&
         h("button", { className: "quiet", onclick: () => leaveList().catch(() => {}) }, "Leave"),

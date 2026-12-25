@@ -3,6 +3,7 @@
 mod auth;
 mod bootstrap;
 mod config;
+mod edge;
 mod functions;
 mod gateway;
 mod mail;

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 async fn huddle() -> App {
     let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-    App::on(&migrations, |_| {}, huddle::extend).await
+    App::on(&migrations, |_| {}, |app| huddle::extend(app, false)).await
 }
 
 async fn new_list(app: &App, token: &str) -> Value {
@@ -191,7 +191,7 @@ async fn tells_a_calendar_what_is_due() {
 #[tokio::test]
 async fn serves_its_page_beside_the_api() {
     let backend = Ferrumbase::new(config("postgres://nobody@127.0.0.1:1/none")).unwrap();
-    let site = huddle::extend(backend).router();
+    let site = huddle::extend(backend, true).router();
     let ask = async |path: &str| {
         let request = Request::get(path).body(Body::empty()).unwrap();
         String::from_utf8(answer(site.clone(), request).await.bytes).unwrap()

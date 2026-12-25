@@ -1,9 +1,10 @@
 // Runs an application's own Playwright specs, untouched, against this server: `node compat/app.ts stash native`.
 
-import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { BACKENDS, type Backend, type Options, type Stack, freePort, start } from "./lib/stack.ts";
+import { BACKENDS, type Backend, type Options, start } from "./lib/stack.ts";
 
 type App = {
   repository: string;
@@ -11,8 +12,8 @@ type App = {
   /** Where the specs serve the app. */
   site: string;
   options: Options;
-  /** Edge Functions that stay on Deno, by name: the port each gets is known before the server starts. */
-  functions: string[];
+  /** What its Edge Functions need beside what every one gets; without it they are left alone. */
+  secrets?: Record<string, string>;
   /** Data the specs count on. */
   seed?: string;
 };
@@ -28,15 +29,14 @@ const APPS: Record<string, App> = {
       binary: join(root, "target/release/stash"),
       migrate: join(root, "target/release/ferrumbase"),
     },
-    functions: [],
   },
-  // Its Edge Functions run as they are, each a Deno process behind this server.
+  // Its Edge Functions run as they are, on Deno.
   vantage: {
     repository: "https://github.com/thisismydesign/vantage",
     revision: "1b53f1c9f6426dc1a2e8eba246655ab6687fdc1e",
     site: "http://localhost:4199",
     options: {},
-    functions: ["vantage", "watchlist"],
+    secrets: { VANTAGE_SITE_URL: "http://localhost:4199" },
     seed: "supabase/seed/00_template.sql",
   },
 };
@@ -54,16 +54,16 @@ if (!existsSync(checkout)) execFileSync("git", ["clone", "-q", app.repository, c
 run("git", "checkout", "-q", app.revision);
 run("pnpm", "install", "--frozen-lockfile", "--silent");
 
-const ports: Record<string, number> = {};
-for (const each of app.functions) ports[each] = await freePort();
-const upstreams = Object.entries(ports).map(([each, port]) => `${each}=http://127.0.0.1:${port}`);
+const secrets = join(tmpdir(), `${name}-${process.pid}.env`);
+const pairs = Object.entries(app.secrets ?? {}).map(([key, value]) => `${key}=${value}\n`);
+writeFileSync(secrets, pairs.join(""));
 const stack = await start(backend as Backend, {
   ...app.options,
   migrations: join(checkout, "supabase/migrations"),
+  functions: app.secrets && join(checkout, "supabase/functions"),
   seed: app.seed && join(checkout, app.seed),
-  env: { FERRUMBASE_SITE_URL: app.site, FERRUMBASE_FUNCTIONS: upstreams.join(",") },
+  env: { FERRUMBASE_SITE_URL: app.site, FERRUMBASE_FUNCTIONS_ENV_FILE: secrets },
 });
-const functions = Object.entries(ports).map(([each, port]) => serve(stack, each, port));
 
 const { status } = spawnSync("pnpm", ["exec", "playwright", "test", ...specs], {
   cwd: checkout,
@@ -76,22 +76,6 @@ const { status } = spawnSync("pnpm", ["exec", "playwright", "test", ...specs], {
     VITE_SUPABASE_KEY: stack.publishableKey,
   },
 });
-for (const each of functions) each.kill();
 await stack.stop();
+rmSync(secrets);
 process.exit(status ?? 1);
-
-function serve(stack: Stack, each: string, port: number): ChildProcess {
-  const entry = join(checkout, "supabase/functions", each, "index.ts");
-  return spawn("deno", ["run", "-A", entry], {
-    cwd: checkout,
-    stdio: ["ignore", process.env.COMPAT_LOGS ? "inherit" : "ignore", "inherit"],
-    env: {
-      ...process.env,
-      DENO_SERVE_ADDRESS: `tcp:127.0.0.1:${port}`,
-      SUPABASE_URL: stack.url,
-      SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: stack.publishableKey }),
-      SUPABASE_SECRET_KEYS: JSON.stringify({ default: stack.secretKey }),
-      VANTAGE_SITE_URL: app.site,
-    },
-  });
-}

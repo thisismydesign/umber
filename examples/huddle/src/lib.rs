@@ -11,16 +11,17 @@ use ferrumbase::{Access, Caller, Context, Ferrumbase};
 use serde_json::json;
 use uuid::Uuid;
 
-/// Mounts the page, and the calendar at `/functions/v1/calendar/<token>`.
-pub fn extend(app: Ferrumbase) -> Ferrumbase {
-    let site = site(app.context());
+/// Mounts the page, and the calendar at `/functions/v1/calendar/<token>`. `digest` is whether the server has the
+/// Edge Function of that name, which needs Deno.
+pub fn extend(app: Ferrumbase, digest: bool) -> Ferrumbase {
+    let site = site(app.context(), digest);
     app.site(site).function("calendar", Access::Public, |context| {
         Router::new().route("/{token}", get(calendar)).with_state(context)
     })
 }
 
-fn site(context: &Context) -> Router {
-    let config = Json(json!({ "key": context.publishable_key }));
+fn site(context: &Context, digest: bool) -> Router {
+    let config = Json(json!({ "key": context.publishable_key, "digest": digest }));
     let typed = |kind: &'static str| [(header::CONTENT_TYPE, kind)];
     let (script, style) = (|| typed("text/javascript"), || typed("text/css"));
     let (page, client) = ((script(), include_str!("../web/app.js")), script());

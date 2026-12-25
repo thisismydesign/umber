@@ -55,3 +55,22 @@ minimum_password_length = 8
 [auth.email]
 enable_signup = true
 enable_confirmations = false
+
+[edge_runtime.secrets]
+GREETING = "from the configuration"
+
+[functions.open]
+verify_jwt = false
+static_files = ["./functions/open/*.txt"]
+
+[functions.legacy]
+verify_jwt = false
+
+[functions.express]
+verify_jwt = false
+
+[functions.plain]
+verify_jwt = false
+
+[functions.off]
+enabled = false

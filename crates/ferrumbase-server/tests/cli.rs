@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const SECRETS: [(&str, &str); 3] = [
@@ -125,4 +125,168 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     let closing = [&[0x88, 24, 0x03, 0xe9][..], b"Realtime is restarting"].concat();
     assert!(rest.ends_with(&closing), "{rest:?}");
     query(&format!("drop database {database} with (force)"));
+}
+
+const FUNCTION: &str = r#"
+const url = (request) => new URL(request.url);
+Deno.serve(async (request) => {
+  if (request.headers.has("upgrade")) {
+    const { socket, response } = Deno.upgradeWebSocket(request);
+    socket.onmessage = ({ data }) => socket.send(`echo ${data}`);
+    return response;
+  }
+  const server = url(request).searchParams.get("ask");
+  if (server) {
+    const ask = async () => {
+      await new Promise((done) => setTimeout(done, 700));
+      const answer = await fetch(`http://${server}/auth/v1/health`);
+      return `asked ${answer.status}`;
+    };
+    EdgeRuntime.waitUntil(ask().then((said) => ask().then(() => console.log("background", said))));
+    return new Response(await ask());
+  }
+  const seconds = Number(url(request).searchParams.get("busy"));
+  addEventListener("beforeunload", () => console.log("told to stop"));
+  EdgeRuntime.waitUntil(
+    new Promise((done) => setTimeout(done, seconds * 1000)).then(() => console.log("done")),
+  );
+  return new Response(String(Deno.pid));
+});
+"#;
+
+/// A server of one function, its log and its address.
+struct Serving {
+    process: Child,
+    address: String,
+    log: std::path::PathBuf,
+    _project: tempfile::TempDir,
+}
+
+impl Serving {
+    fn start() -> Self {
+        let project = tempfile::tempdir().unwrap();
+        let directory = project.path().join("functions");
+        std::fs::create_dir_all(directory.join("work")).unwrap();
+        std::fs::write(directory.join("work/index.ts"), FUNCTION).unwrap();
+        let configuration = "[functions.work]\nverify_jwt = false\n";
+        std::fs::write(project.path().join("config.toml"), configuration).unwrap();
+        let deno = Command::new("deno").args(["eval", "console.log(Deno.execPath())"]).output();
+        let log = project.path().join("log");
+        let mut process = ferrumbase(&["serve"])
+            .envs(SECRETS)
+            .env("DATABASE_URL", "postgres://nobody@127.0.0.1:1/none")
+            .env("FERRUMBASE_FUNCTIONS_DIR", &directory)
+            .env("FERRUMBASE_SHUTDOWN_GRACE", "3")
+            .env("FERRUMBASE_DENO", stdout(&deno.unwrap()).trim())
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(process.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let address = line.trim().strip_prefix("Listening on http://").unwrap().to_owned();
+        Self { process, address, log, _project: project }
+    }
+
+    fn connect(&self, path: &str, headers: &str) -> TcpStream {
+        let mut connection = TcpStream::connect(&self.address).unwrap();
+        let request = format!("GET /functions/v1/work{path} HTTP/1.1\r\nHost: x\r\n{headers}\r\n");
+        connection.write_all(request.as_bytes()).unwrap();
+        connection
+    }
+
+    /// The process that answers.
+    fn worker(&self, path: &str) -> String {
+        let mut answer = String::new();
+        self.connect(path, "Connection: close\r\n").read_to_string(&mut answer).unwrap();
+        answer.rsplit("\r\n\r\n").next().unwrap().to_owned()
+    }
+
+    /// Sends the server a signal, and returns its log once it has gone.
+    fn end(mut self, signal: &str) -> String {
+        signal_to(signal, &self.process.id().to_string());
+        self.process.wait().unwrap();
+        std::fs::read_to_string(self.log).unwrap()
+    }
+}
+
+fn signal_to(signal: &str, process: &str) -> bool {
+    Command::new("kill").args([signal, process]).output().unwrap().status.success()
+}
+
+fn is_gone_soon(process: &str) -> bool {
+    let running = || signal_to("-0", process);
+    (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        !running()
+    })
+}
+
+#[test]
+fn carries_a_websocket_to_a_function() {
+    let server = Serving::start();
+    let handshake = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    let mut socket = BufReader::new(server.connect("", handshake));
+    let mut line = String::new();
+    socket.read_line(&mut line).unwrap();
+    assert_eq!(line, "HTTP/1.1 101 Switching Protocols\r\n");
+    while line != "\r\n" {
+        line.clear();
+        socket.read_line(&mut line).unwrap();
+    }
+    // One frame with four letters of text, masked with nothing.
+    socket.get_mut().write_all(b"\x81\x84\0\0\0\0this").unwrap();
+    let mut echo = [0; 11];
+    socket.read_exact(&mut echo).unwrap();
+    assert_eq!(&echo, b"\x81\x09echo this");
+    drop(socket);
+    std::thread::sleep(Duration::from_millis(200));
+    // One left open does not hold the server up.
+    let mut open = server.connect("", handshake);
+    open.read_exact(&mut [0; 12]).unwrap();
+    let since = Instant::now();
+    server.end("-TERM");
+    assert!(since.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn lets_functions_finish_but_not_forever() {
+    let server = Serving::start();
+    server.worker("?busy=1");
+    let log = server.end("-TERM");
+    assert!(log.contains("told to stop") && log.contains("done"), "{log}");
+    let server = Serving::start();
+    let worker = server.worker("?busy=100");
+    // Ends no sooner than the function does, and neither has more time for that.
+    let mut dawdler = TcpStream::connect(&server.address).unwrap();
+    dawdler.write_all(b"GET /healthz HTTP/1.1\r\nHost: ").unwrap();
+    let since = Instant::now();
+    let log = server.end("-TERM");
+    assert!((2..5).contains(&since.elapsed().as_secs()), "{:?}", since.elapsed());
+    assert!(log.contains("stopped before it was done"), "{log}");
+    assert!(is_gone_soon(&worker));
+}
+
+#[test]
+fn answers_functions_while_it_stops() {
+    let server = Serving::start();
+    let mut asking = server.connect(&format!("?ask={}", server.address), "Connection: close\r\n");
+    std::thread::sleep(Duration::from_millis(400));
+    signal_to("-TERM", &server.process.id().to_string());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(server.worker("?busy=0").contains("SERVER_STOPPING"));
+    let mut answer = String::new();
+    asking.read_to_string(&mut answer).unwrap();
+    assert!(answer.ends_with("asked 200"), "{answer}");
+    let log = server.end("-0");
+    assert!(log.contains("background asked 200"), "{log}");
+}
+
+#[test]
+fn leaves_no_function_behind_when_it_is_killed() {
+    let server = Serving::start();
+    let worker = server.worker("?busy=0");
+    assert!(signal_to("-0", &worker));
+    server.end("-KILL");
+    assert!(is_gone_soon(&worker));
 }

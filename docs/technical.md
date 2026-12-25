@@ -37,6 +37,7 @@ client ── /auth/v1 ──────┐
 
 ## Decisions
 
+- **Deno beside the server, not V8 in it.** Embedding a JavaScript engine would make the binary some ten times larger for those who have no Edge Functions. A process per function takes some 41 MiB while somebody calls and nothing otherwise, and the operating system and Deno's permissions keep it apart. Each listens on loopback and answers only requests with a secret it shares with the server.
 - **Postrust answers REST.** [Postrust](https://github.com/postrust/postrust) is a PostgREST in Rust whose engine takes a request and gives a response, with the database, schema and settings supplied by its host. That is the half worth not writing: a parser, a planner and an embedding compiler. Weighed at 4.0.0:
   - *Compatibility* — its own replay of PostgREST's suite agrees on 99%. `compat/differential.test.ts` checks what matters here against PostgREST 16.5; what it found is adapted in `rest/mod.rs` or listed in `docs/compatibility.md`.
   - *Missing* — PostgREST's OpenAPI document, which `rest/openapi.rs` makes, equal to the original for the schema in `compat/zoo`.

@@ -16,8 +16,8 @@
     "compat:import": "node --test compat/import.test.ts",
     "compat:huddle": "node --test compat/huddle.test.ts",
     "compat:differential": "node --test compat/differential.test.ts",
-    "lint": "prettier --check bench compat examples/huddle/web package.json",
-    "lint:fix": "prettier --write bench compat examples/huddle/web package.json",
+    "lint": "prettier --check bench compat examples/huddle crates/ferrumbase/src/functions/worker.js package.json",
+    "lint:fix": "prettier --write bench compat examples/huddle crates/ferrumbase/src/functions/worker.js package.json",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

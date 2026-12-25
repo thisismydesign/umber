@@ -1,4 +1,5 @@
 use axum::Router;
+use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::routing::{any, get};
 use ferrumbase::{Access, Caller, ClientAddr, Context};
@@ -92,8 +93,43 @@ async fn hands_named_functions_to_another_process() {
             })
         );
     }
+    let part = futures_util::stream::iter([Ok("part"), Err("gone")]);
+    let part = app.call("POST", "/functions/v1/prices").body(Body::from_stream(part));
+    assert_eq!(part.send().await.status, StatusCode::BAD_REQUEST);
     let down = app.call("GET", "/functions/v1/down").send().await;
     assert_eq!(down.status, StatusCode::BAD_GATEWAY);
+}
+
+/// Says the same to everyone, and hangs up.
+async fn says(answer: &'static str) -> axum::http::Uri {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let _ = stream.read(&mut [0; 4096]).await;
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+    });
+    format!("http://{address}").parse().unwrap()
+}
+
+#[tokio::test]
+async fn passes_on_sockets_and_answers_that_break_off() {
+    let socket =
+        "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\n\r\n";
+    let upstreams = [
+        ("socket", says(socket).await),
+        ("broken", says("HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\npart").await),
+    ];
+    let upstreams = upstreams.map(|(name, upstream)| (name.to_owned(), upstream));
+    let app = App::with(|config| config.function_upstreams.extend(upstreams), |app| app).await;
+    let opened = app.call("GET", "/functions/v1/socket").header("upgrade", "websocket").send();
+    let opened = opened.await;
+    assert_eq!(opened.status, StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(opened.header("upgrade"), "websocket");
+    let broken = app.call("GET", "/functions/v1/broken");
+    assert_eq!(broken.send_broken().await, b"part");
 }
 
 #[tokio::test]

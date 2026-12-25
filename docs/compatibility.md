@@ -52,6 +52,20 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Presence: state, changes, several devices under a key | yes |
 | Private channels, broadcasts from the database, replay; Postgres changes | refused, by name |
 
+## Edge Functions
+
+A `supabase/functions` directory runs as it is, on a Deno beside this server; Edge Runtime 1.77.8 is the reference. Without `FERRUMBASE_FUNCTIONS_DIR` there is nothing of this.
+
+| | |
+| --- | --- |
+| `Deno.serve`, `serve` of the standard library, `export default { fetch }`, `node:http` and what builds on it, such as Express | yes |
+| Any other way to listen, such as `node:net`, on every address | refused |
+| `config.toml`: `enabled`, `verify_jwt`, `import_map`, `entrypoint`, `static_files`, `[edge_runtime.secrets]`; other keys of a function are refused | yes |
+| `deno.json`, `deno.lock`, `import_map.json`, `_shared`; imports from npm, JSR and URLs | yes |
+| The variables Supabase sets, and secrets from an env file | yes |
+| Streaming, WebSockets, `EdgeRuntime.waitUntil`, `beforeunload` | yes |
+| `Supabase.ai` | refused |
+
 ## Applications
 
 Their own browser and agent tests run unchanged in CI (`compat/app.ts`):
@@ -59,7 +73,7 @@ Their own browser and agent tests run unchanged in CI (`compat/app.ts`):
 | | Migrations | Specs | Edge Functions |
 | --- | --- | --- | --- |
 | [Stash](https://github.com/thisismydesign/stash) | 8 of 8 | 24 of 24 | In Rust, `examples/stash`; nothing else runs |
-| [Vantage](https://github.com/thisismydesign/vantage) | 17 of 17 | 20 of 20 | As they are on Deno, behind `FERRUMBASE_FUNCTIONS`; dropping Deno means porting them |
+| [Vantage](https://github.com/thisismydesign/vantage) | 17 of 17 | 20 of 20 | As they are, on Deno; dropping it means porting them |
 
 Neither needs anything that is missing here. Vantage once used Supabase's vault and dropped it: its shape is there so that such migrations run, and storing a secret in it is refused.
 
@@ -95,7 +109,19 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - A broadcast whose payload is not an object is refused, not acknowledged and left undelivered.
 - A refused channel is told at once, not after five seconds.
 - Argon2 and scrypt password hashes do not match anything; those users need a new password.
+- An Edge Function has a process, not an isolate: requests share its memory while it runs, and 256 MB of heap.
+- Its files are real. It reads the functions' directory and writes only where `Deno.makeTempFile` does; `/tmp/name` is refused.
+- It may not run programs or load libraries. Supabase words that refusal differently, and stops `Deno.env.set`, which works here.
+- One that fails before it serves answers `503`, `BOOT_ERROR`; Supabase says `500`, `WORKER_ERROR` when it threw. One that crashes while it answers gives `500`, `WORKER_ERROR`; Supabase an empty `503`.
+- `SUPABASE_DB_URL` logs in as `authenticator` and acts as `service_role`; Supabase's is `postgres`.
+- `SUPABASE_JWKS` has no keys, since the shared secret is not for functions to know. One that verifies tokens itself SHOULD ask `auth.getUser`.
+- Computing is limited by time, not by CPU: a process that does nothing else for five seconds ends with `546`, `WORKER_LIMIT`. Supabase allows two seconds of CPU per request.
+- `os.networkInterfaces()` is refused.
+- `request.signal` aborts when the caller leaves while the answer is going out, not also when it is out.
+- Background work may go on for 400 seconds after the last request, or until its place is needed; then come `beforeunload` and five seconds. When the server stops, a function has the time `FERRUMBASE_SHUTDOWN_GRACE` says, in which it still reaches this server, but no other function.
+- `Authorization` counts only as `Bearer <token>`, and a user's token does not count as `apikey`. Unsupported algorithms, future tokens and an empty header are refused with another code of `401`.
+- In the env file, `$NAME` stays as written.
 
 ## Out of scope
 
-Studio, GraphQL, OAuth, MFA, sending SMS, Edge Functions' JavaScript runtime.
+Studio, GraphQL, OAuth, MFA, sending SMS.

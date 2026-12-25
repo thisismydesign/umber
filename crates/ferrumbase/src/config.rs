@@ -1,12 +1,14 @@
 //! What a deployment can set, and how it reads from the environment.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use axum::http::Uri;
 use url::Url;
 
 use crate::auth::Mail;
+use crate::functions::EdgeFunctions;
 
 /// Who answers a service's requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub struct Config {
     pub realtime_max_message_size: usize,
     /// Functions served by another process, by name.
     pub function_upstreams: BTreeMap<String, Uri>,
+    /// Functions this process has Deno run.
+    pub edge_functions: Option<EdgeFunctions>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -122,6 +126,7 @@ impl Config {
             realtime_max_events: 100,
             realtime_max_message_size: 256 * 1024,
             function_upstreams: BTreeMap::new(),
+            edge_functions: None,
         };
         config.check()?;
         Ok(config)
@@ -132,8 +137,8 @@ impl Config {
     }
 
     /// As [`Config::from_env`], over any lookup.
-    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
-        let var = |name: &'static str| var(name).filter(|value| !value.trim().is_empty());
+    pub fn from_vars(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let var = |name: &'static str| lookup(name).filter(|value| !value.trim().is_empty());
         let required = |name| var(name).ok_or(ConfigError::Missing(name));
 
         let mut config = Self::new(
@@ -170,6 +175,28 @@ impl Config {
                     .function_upstreams
                     .insert(name.into(), parse_upstream("FERRUMBASE_FUNCTIONS", url)?);
             }
+        }
+        if let Some(directory) = var("FERRUMBASE_FUNCTIONS_DIR") {
+            let deno = var("FERRUMBASE_DENO").unwrap_or_else(|| "deno".into());
+            let env_file = var("FERRUMBASE_FUNCTIONS_ENV_FILE");
+            let mut edge = EdgeFunctions::read(
+                Path::new(&deno),
+                Path::new(&directory),
+                env_file.as_deref().map(Path::new),
+                &lookup,
+            )?;
+            for (name, timeout) in [
+                ("FERRUMBASE_FUNCTIONS_TIMEOUT", &mut edge.request_timeout),
+                ("FERRUMBASE_FUNCTIONS_IDLE", &mut edge.idle_timeout),
+            ] {
+                if let Some(value) = var(name) {
+                    *timeout = Duration::from_secs(parse(name, &value)?);
+                }
+            }
+            if let Some(value) = var("FERRUMBASE_FUNCTIONS_PROCESSES") {
+                edge.max_processes = parse("FERRUMBASE_FUNCTIONS_PROCESSES", &value)?;
+            }
+            config.edge_functions = Some(edge);
         }
         for (name, backend) in
             [("FERRUMBASE_AUTH_URL", &mut config.auth), ("FERRUMBASE_REST_URL", &mut config.rest)]

@@ -34,15 +34,16 @@ struct RoleClaim {
     role: String,
 }
 
-const TEN_YEARS: i64 = 10 * 365 * 24 * 3600;
+/// The starts of 2026 and 2100.
+const ISSUED: i64 = 1_767_225_600;
+const EXPIRES: i64 = 4_102_444_800;
 
 impl ApiKeys {
     pub fn new(config: &Config, jwt: Jwt) -> Self {
-        let now = chrono::Utc::now().timestamp();
+        // The same after every start, since Edge Functions compare them with what a caller sends.
         let token = |role: &str| {
-            jwt.sign(&json!({
-                "iss": "supabase", "role": role, "iat": now, "exp": now + TEN_YEARS,
-            }))
+            let claims = json!({ "iss": "supabase", "role": role, "iat": ISSUED, "exp": EXPIRES });
+            jwt.sign(&claims)
         };
         let publishable = config.publishable_keys.iter().map(|k| (k, KeyRole::Anon));
         let secret = config.secret_keys.iter().map(|k| (k, KeyRole::Service));

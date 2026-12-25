@@ -25,7 +25,7 @@ app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 - **Data** — `/rest/v1`: PostgREST's dialect, with row security, embedding, functions and an OpenAPI description.
 - **Storage** — `/storage/v1` on local disk: private and public buckets, signed links, row security.
 - **Realtime** — `/realtime/v1`: broadcast and presence over WebSocket.
-- **Functions** — `/functions/v1` for Rust handlers, or for processes of your own.
+- **Functions** — `/functions/v1` for Rust handlers, processes of your own, or a `supabase/functions` directory on Deno.
 - **Database** — turns a plain PostgreSQL into one Supabase migrations run on.
 
 Idle, it takes 10 MiB beside PostgreSQL's 61, where a trimmed local Supabase takes 371 beside 80; [Benchmarks](docs/benchmarks.md) has the rest, and what it costs. [Compatibility](docs/compatibility.md) lists what is covered, what is not, and what differs.

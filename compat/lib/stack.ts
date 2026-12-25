@@ -1,6 +1,6 @@
 // Starts one of the backends the suite compares, on a disposable database, and stops it again.
 
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -44,6 +44,8 @@ export type Options = {
   migrate?: string;
   /** SQL to run once the migrations have. */
   seed?: string;
+  /** Edge Functions, for Deno to run. */
+  functions?: string;
   env?: Record<string, string>;
   /** The same for GoTrue, where it answers. */
   gotrue?: Record<string, string>;
@@ -204,6 +206,11 @@ async function startFerrumbase(
         FERRUMBASE_STORAGE_DIR: storage,
         FERRUMBASE_REFRESH_REUSE_INTERVAL: "1",
         FERRUMBASE_AUTH_RATE_LIMIT: "0",
+        ...(options.functions && {
+          FERRUMBASE_FUNCTIONS_DIR: options.functions,
+          FERRUMBASE_DENO: deno(),
+          HOME: process.env.HOME,
+        }),
         ...upstream,
         ...options.env,
         ...extra,
@@ -238,6 +245,10 @@ async function startFerrumbase(
     throw error;
   }
 }
+
+/** Itself, not what a version manager puts in its place, which needs an environment functions do not get. */
+const deno = () =>
+  execFileSync("deno", ["eval", "console.log(Deno.execPath())"], { cwd: ROOT }).toString().trim();
 
 const gotrueEnv = (port: number, publicUrl: string, databaseUrl: string) => ({
   GOTRUE_DB_DRIVER: "postgres",

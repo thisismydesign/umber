@@ -24,7 +24,7 @@ scripts/                    coverage gate, reference service binaries, generator
 
 ## Commands
 
-Rust comes from `rust-toolchain.toml` through rustup; `mise install` brings the rest. Tests need a PostgreSQL superuser:
+Rust comes from `rust-toolchain.toml` through rustup; `mise install` brings the rest. Tests need Deno and a PostgreSQL superuser:
 
 ```bash
 docker run -d --name ferrumbase-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5433:5432 postgres:17

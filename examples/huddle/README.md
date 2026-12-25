@@ -3,20 +3,21 @@
 Task lists people share: assign, date, comment, attach a photo, search, invite by link, subscribe from a calendar. A panel beside the page shows each request it makes, so what the server does is in plain sight.
 
 ```bash
-examples/huddle/run.sh    # needs Rust, pnpm and Docker; then open http://127.0.0.1:8000
+examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button; then open http://127.0.0.1:8000
 ```
 
 `ADMIN_DATABASE_URL` uses a PostgreSQL of your own instead of one in Docker.
 
-| Feature | Where it is used |
-| --- | --- |
-| Auth | Accounts and sessions |
-| Mail | With `FERRUMBASE_SMTP_URL` and `FERRUMBASE_MAIL_FROM` set, an address is confirmed by mail, and "Mail me a link" signs in without a password |
-| Row security | A list and all on it, for its members only; its owner removes them, and their links with them: `migrations/` |
-| REST | Tasks with who they are for and a count of comments, a computed `progress`, full-text search, CSV |
-| Functions in the database | `join_list`, which an invitation calls |
-| Storage | Photos in a private bucket, by signed link |
-| Realtime | Who is here, who is typing, and others' changes as they happen |
-| Handlers in Rust | The calendar feed: `src/lib.rs` |
+| Feature                   | Where it is used                                                                                                                             |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Auth                      | Accounts and sessions                                                                                                                        |
+| Mail                      | With `FERRUMBASE_SMTP_URL` and `FERRUMBASE_MAIL_FROM` set, an address is confirmed by mail, and "Mail me a link" signs in without a password |
+| Row security              | A list and all on it, for its members only; its owner removes them, and their links with them: `migrations/`                                 |
+| REST                      | Tasks with who they are for and a count of comments, a computed `progress`, full-text search, CSV                                            |
+| Functions in the database | `join_list`, which an invitation calls                                                                                                       |
+| Storage                   | Photos in a private bucket, by signed link                                                                                                   |
+| Realtime                  | Who is here, who is typing, and others' changes as they happen                                                                               |
+| Edge Functions            | "Digest", a list's open tasks as text for a chat: `supabase/functions/digest`, TypeScript as Supabase runs it                                |
+| Handlers in Rust          | The calendar feed: `src/lib.rs`                                                                                                              |
 
 `pnpm run compat:huddle` has two people use it in a browser, and a third come in by mail.

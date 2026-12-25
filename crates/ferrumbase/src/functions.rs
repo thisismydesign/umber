@@ -1,4 +1,7 @@
-//! `/functions/v1/<name>`: an application's own handlers, in place of Edge Functions.
+//! `/functions/v1/<name>`: an application's own handlers, other processes, or Edge Functions as they are.
+
+mod directory;
+mod edge;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,6 +17,8 @@ use serde_json::{Value, json};
 use crate::db::Caller;
 use crate::jwt::Jwt;
 use crate::proxy::Proxy;
+pub use directory::EdgeFunctions;
+pub use edge::Edge;
 
 /// Who may call a function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +34,8 @@ pub enum Access {
 pub struct Functions {
     pub native: BTreeMap<String, (Access, Router)>,
     pub upstreams: BTreeMap<String, Proxy>,
+    /// Asked last.
+    pub edge: Option<Edge>,
 }
 
 impl Functions {
@@ -41,35 +48,46 @@ impl Functions {
             };
             router = router.nest_service(&format!("/{name}"), handler);
         }
-        let upstreams = Arc::new(self.upstreams);
+        let elsewhere = Arc::new(Elsewhere { upstreams: self.upstreams, edge: self.edge });
         let forwarded = Router::new()
             .route("/{name}", any(forward))
+            .route("/{name}/", any(forward))
             .route("/{name}/{*rest}", any(forward_below))
             .fallback(not_found)
-            .with_state(upstreams);
+            .with_state(elsewhere);
         router.fallback_service(forwarded)
     }
 }
 
-type Upstreams = State<Arc<BTreeMap<String, Proxy>>>;
+struct Elsewhere {
+    upstreams: BTreeMap<String, Proxy>,
+    edge: Option<Edge>,
+}
 
 async fn forward(
-    State(upstreams): Upstreams,
+    State(elsewhere): State<Arc<Elsewhere>>,
     Path(name): Path<String>,
     request: Request,
 ) -> Response {
-    match upstreams.get(&name) {
-        Some(proxy) => proxy.forward(request).await,
+    if let Some(proxy) = elsewhere.upstreams.get(&name) {
+        return proxy.forward(request).await;
+    }
+    let answer = match &elsewhere.edge {
+        Some(edge) => edge.answer(&name, request).await,
+        None => None,
+    };
+    match answer {
+        Some(answer) => answer,
         None => not_found().await,
     }
 }
 
 async fn forward_below(
-    upstreams: Upstreams,
+    elsewhere: State<Arc<Elsewhere>>,
     Path((name, _)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    forward(upstreams, Path(name), request).await
+    forward(elsewhere, Path(name), request).await
 }
 
 async fn not_found() -> Response {

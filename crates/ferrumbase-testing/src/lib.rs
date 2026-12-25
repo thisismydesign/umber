@@ -150,6 +150,23 @@ impl Call<'_> {
         let request = self.request.body(self.body).unwrap();
         answer(self.app.router.clone(), request).await
     }
+
+    /// An answer that has begun, and goes on while it is kept.
+    pub async fn open(self) -> Body {
+        let request = self.request.body(self.body).unwrap();
+        self.app.router.clone().oneshot(request).await.unwrap().into_body()
+    }
+
+    /// What arrives of an answer that breaks off.
+    pub async fn send_broken(self) -> Vec<u8> {
+        let mut body = self.open().await;
+        let mut arrived = vec![];
+        while let Some(frame) = body.frame().await {
+            let Ok(frame) = frame else { return arrived };
+            arrived.extend(frame.into_data().unwrap_or_default());
+        }
+        panic!("the answer is whole");
+    }
 }
 
 pub async fn answer(router: Router, request: Request<Body>) -> Answer {

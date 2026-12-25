@@ -3,6 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { globSync } from "node:fs";
+import { resolve } from "node:path";
 import { BACKENDS, type Backend, start } from "./lib/stack.ts";
 
 const [backend, ...patterns] = process.argv.slice(2);
@@ -13,7 +14,8 @@ if (!backend || !(external || backend in BACKENDS)) {
   process.exit(2);
 }
 
-const stack = external ? undefined : await start(backend as Backend);
+const functions = resolve(import.meta.dirname, "supabase/functions");
+const stack = external ? undefined : await start(backend as Backend, { functions });
 const files = patterns.length ? patterns : globSync("compat/tests/*.test.ts").sort();
 const tests = spawn(process.execPath, ["--test", ...files], {
   stdio: "inherit",

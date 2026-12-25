@@ -109,7 +109,7 @@ impl Ferrumbase {
         let rest = rest.layer(from_fn_with_state(graphql.clone(), graphql::over_rpc));
         let storage = Storage::new(&config, pool.clone(), jwt.clone()).router();
         let meta = Meta::new(&config, pool.clone())?.router();
-        let realtime = Realtime::new(&config, jwt.clone());
+        let realtime = Realtime::new(&config, pool.clone(), jwt.clone());
         let connections = realtime.connections();
 
         let services = Router::new()

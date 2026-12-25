@@ -1,21 +1,30 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use ferrumbase::{Config, Ferrumbase};
-use ferrumbase_testing::{PUBLISHABLE_KEY, SECRET_KEY, answer, config, sign};
+use ferrumbase::sqlx::postgres::PgListener;
+use ferrumbase::sqlx::{Connection, PgConnection, query_scalar};
+use ferrumbase::{Caller, Config, Ferrumbase, migrate};
+use ferrumbase_testing::{Database, PUBLISHABLE_KEY, SECRET_KEY, answer, config, fixture, sign};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-/// Channels need no database, so there is none.
+/// Public channels need no database, so there is none.
 const NOWHERE: &str = "postgres://authenticator:x@127.0.0.1:1/none";
 
 async fn serve(configure: impl FnOnce(&mut Config)) -> String {
     let mut config = config(NOWHERE);
     configure(&mut config);
+    serve_with(config).await
+}
+
+async fn serve_with(config: Config) -> String {
     let app = Ferrumbase::new(config).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -35,7 +44,7 @@ impl Client {
     }
 
     async fn next(&mut self) -> Message {
-        let next = tokio::time::timeout(Duration::from_secs(5), self.0.next());
+        let next = tokio::time::timeout(Duration::from_secs(8), self.0.next());
         next.await.expect("an answer").unwrap().unwrap()
     }
 
@@ -126,7 +135,6 @@ async fn admits_only_what_it_can_do() {
         (&format!("realtime:{long}"), json!({}), "TopicNameTooLong"),
         ("realtime:a", json!({}), "NotSupported"),
         ("realtime:a", json!({ "config": { "postgres_changes": [{}] } }), "NotSupported"),
-        ("realtime:a", json!({ "config": { "private": "True" } }), "NotSupported: Private"),
         ("realtime:a", json!({ "config": { "broadcast": { "replay": {} } } }), "UnableToReplay"),
         ("realtime:a", json!({ "config": { "presence": { "key": long } } }), "InvalidJoinPayload"),
         ("realtime:a", with(json!("garbage")), "MalformedJWT"),
@@ -375,7 +383,6 @@ async fn broadcasts_over_http() {
         (one("x"), json, "[1]", 422),
         (one("x"), json, "{", 400),
         (one("x"), "text/plain", "{}", 415),
-        (one("x?private=true"), json, "{}", 501),
         (one(&"x".repeat(256)), json, "{}", 422),
         (one("x"), json, &"x".repeat(1001), 422),
         (one("x"), json, &"x".repeat(4001), 413),
@@ -409,8 +416,6 @@ async fn broadcasts_over_http() {
         batch(SECRET_KEY, mixed).await,
         (422, json!({ "errors": { "messages": problems } }))
     );
-    let private = json!([{ "topic": "a", "event": "e", "payload": {}, "private": true }]);
-    assert_eq!(batch(SECRET_KEY, private).await.0, 501);
     let blank = json!({ "errors": { "messages": ["can't be blank"] } });
     assert_eq!(batch(SECRET_KEY, json!([])).await, (422, blank.clone()));
     assert_eq!(post("", SECRET_KEY, json, b"{}".to_vec()).await, (422, blank));
@@ -426,4 +431,715 @@ async fn broadcasts_over_http() {
     let refused = answer(router.clone(), request.body("{}".into()).unwrap()).await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
     assert_eq!(post("/a", SECRET_KEY, json, vec![]).await.0, 404);
+}
+
+/// With the fixture's policies, and a user's claims to sign tokens with.
+async fn private(configure: impl FnOnce(&mut Config)) -> (Database, String, Value) {
+    let database = Database::ready().await;
+    migrate(&database.admin_url, &fixture()).await.unwrap();
+    let mut config = config(database.service_url.as_str());
+    configure(&mut config);
+    let url = serve_with(config).await;
+    (database, url, json!({ "role": "authenticated", "sub": uuid::Uuid::new_v4() }))
+}
+
+fn joining(claims: &Value, presence: bool) -> Value {
+    let config = json!({
+        "private": true, "broadcast": { "ack": true, "replication_ready": true },
+        "presence": { "enabled": presence, "key": "k" },
+    });
+    json!({ "config": config, "access_token": sign(claims.clone()) })
+}
+
+impl Client {
+    /// Joined, and following what the database says.
+    async fn enter(&mut self, topic: &str, claims: &Value) {
+        let answer = self.ask(topic, "phx_join", joining(claims, false)).await;
+        assert_eq!(answer["status"], "ok", "{answer}");
+        assert_eq!(self.hear().await[4]["message"], "Replication connection established");
+    }
+
+    /// The event, metadata and contents of a broadcast in a frame of its own.
+    async fn hear_broadcast(&mut self) -> (String, Value, Vec<u8>) {
+        let bytes = self.next().await.into_data();
+        let [4, topic, event, meta, _] = bytes[..5] else { panic!("{bytes:?}") };
+        let (_, rest) = bytes[5..].split_at(topic.into());
+        let (event, rest) = rest.split_at(event.into());
+        let (meta, contents) = rest.split_at(meta.into());
+        let event = String::from_utf8(event.into()).unwrap();
+        (event, serde_json::from_slice(meta).unwrap_or_default(), contents.into())
+    }
+}
+
+/// The status of a broadcast over HTTP.
+async fn post(url: &str, key: &str, path: &str, body: Value) -> String {
+    let address = url.trim_start_matches("ws://").split('/').next().unwrap();
+    let body = body.to_string();
+    let request = format!(
+        "POST /realtime/v1/api/broadcast{path} HTTP/1.1\r\nHost: x\r\napikey: {key}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer.split(' ').nth(1).unwrap().to_owned()
+}
+
+/// The server's connection, while it waits to be woken.
+const ASLEEP: &str = "select pid from pg_locks join pg_database on pg_database.oid = database
+    where datname = current_database() and locktype = 'advisory' and mode = 'ExclusiveLock' and granted";
+
+async fn until(mut done: impl AsyncFnMut() -> bool) {
+    for _ in 0..2000 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it never was");
+}
+
+const REFUSED: &str = "Unauthorized: You do not have permissions to read from this Channel topic: ";
+
+#[tokio::test]
+async fn lets_policies_decide_who_hears_and_speaks_in_private() {
+    let (database, url, ada) = private(|_| {}).await;
+    let mut client = Client::connect(&url).await;
+    for topic in ["may:BP:1", "may:p:1", "elsewhere"] {
+        let reason = client.refusal(&format!("realtime:{topic}"), joining(&ada, false)).await;
+        assert_eq!(reason, format!("{REFUSED}{topic}"));
+    }
+    // A mistake in a policy lets nobody in.
+    database
+        .run(
+            "create policy wrong on realtime.messages for select to anon
+               using (topic = 'open' or 1 / (length(topic) - 7) = 1);
+             create policy wrong_too on realtime.messages for insert to anon with check (1 / (length(topic) - 4) = 1)",
+        )
+        .await;
+    let anyone = json!({ "config": { "private": true, "broadcast": { "ack": true } } });
+    assert!(client.refusal("realtime:may:b:1", anyone.clone()).await.starts_with(REFUSED));
+    assert_eq!(client.ask("realtime:open", "phx_join", anyone).await["status"], "ok");
+    let refused = client.ask("realtime:open", "broadcast", json!({})).await;
+    assert_eq!(refused["response"], json!({ "error": "unauthorized" }));
+
+    let (topic, quiet) = ("realtime:may:bB:1", "realtime:may:b:1");
+    let mut other = Client::connect(&url).await;
+    for topic in [topic, quiet] {
+        client.enter(topic, &ada).await;
+        other.enter(topic, &ada).await;
+    }
+    let said = json!({ "event": "e", "payload": {} });
+    for _ in 0..2 {
+        assert_eq!(client.ask(topic, "broadcast", said.clone()).await["status"], "ok");
+        assert_eq!(other.hear().await[4], said);
+        let refused = client.ask(quiet, "broadcast", said.clone()).await;
+        assert_eq!(refused["response"], json!({ "error": "unauthorized" }));
+        assert_eq!(client.ask(quiet, "presence", track(json!({}))).await["status"], "error");
+    }
+    let message = json!({ "topic": "may:bB:1", "event": "e", "payload": {}, "private": true });
+    let messages = json!({ "messages": [message] });
+    let one = "/may:bB:1/events/e?private=true";
+    assert_eq!(post(&url, PUBLISHABLE_KEY, one, json!({})).await, "403");
+    assert_eq!(post(&url, PUBLISHABLE_KEY, "", messages).await, "202");
+    other.hears_nothing().await;
+
+    // May be present, but not see who is.
+    let blind = "realtime:may:bP:1";
+    client.enter(blind, &ada).await;
+    assert_eq!(client.ask(blind, "presence", track(json!({}))).await["status"], "ok");
+    client.hears_nothing().await;
+    // Sees who is there, and hears nothing.
+    let deaf = "realtime:may:pB:1";
+    assert_eq!(other.ask(deaf, "phx_join", joining(&ada, true)).await["status"], "ok");
+    assert_eq!(other.hear().await[3], "presence_state");
+    assert_eq!(other.hear().await[3], "system");
+    let speaking = json!({ "config": { "private": true, "broadcast": { "self": true } } });
+    let speaking = json!({ "config": speaking["config"], "access_token": sign(ada.clone()) });
+    assert!(client.refusal(deaf, speaking).await.starts_with(REFUSED));
+    let replaying =
+        json!({ "private": true, "broadcast": { "replay": {} }, "presence": { "enabled": true } });
+    let replaying = json!({ "config": replaying, "access_token": sign(ada) });
+    assert!(client.refusal(deaf, replaying).await.starts_with(REFUSED));
+}
+
+#[tokio::test]
+async fn asks_again_with_every_new_token() {
+    let (database, url, mut ada) = private(|_| {}).await;
+    let vip = "current_setting('request.jwt.claims')::json ->> 'vip' = 'yes'";
+    let policy = format!(
+        "create policy mixed on realtime.messages for select to authenticated
+         using (realtime.topic() = 'mixed' and (extension = 'broadcast' or {vip}))"
+    );
+    database.run(&policy).await;
+    let mut client = Client::connect(&url).await;
+    let renew = |claims: &Value| {
+        let token = sign(claims.clone());
+        json!(["1", null, "realtime:mixed", "access_token", { "access_token": token }])
+    };
+    ada["vip"] = json!("yes");
+    assert_eq!(client.ask("realtime:mixed", "phx_join", joining(&ada, true)).await["status"], "ok");
+    client.hear().await;
+    client.hear().await;
+    client.say(renew(&ada)).await;
+    ada["again"] = json!(true);
+    client.say(renew(&ada)).await;
+    client.hears_nothing().await;
+    ada["vip"] = json!("no");
+    client.say(renew(&ada)).await;
+    let less = "You no longer have permission to read from this Channel topic: mixed";
+    assert_eq!(client.hear().await[4]["message"], less);
+    assert_eq!(client.hear().await[3], "phx_close");
+
+    client.enter("realtime:mixed", &ada).await;
+    client.say(renew(&json!({ "role": "anon" }))).await;
+    let nothing = "You do not have permissions to read from this Channel topic: mixed";
+    assert_eq!(client.hear().await[4]["message"], nothing);
+}
+
+#[tokio::test]
+async fn passes_on_what_the_database_broadcasts() {
+    let (database, url, ada) = private(|config| config.realtime_max_message_size = 1000).await;
+    let topic = "realtime:may:b:1";
+    let mut client = Client::connect(&url).await;
+    client.enter(topic, &ada).await;
+    let say = async |payload: &str| {
+        let sql = format!("select realtime.send({payload}, 'e', 'may:b:1')");
+        database.run(&sql).await;
+    };
+    say(r#"'{"id": 1}'"#).await;
+    let (event, meta, contents) = client.hear_broadcast().await;
+    assert_eq!((event.as_str(), contents), ("e", br#"{"id": 1}"#.to_vec()));
+    let row = "select id from realtime.messages where payload = '{\"id\": 1}'";
+    assert_eq!(meta, json!({ "id": database.scalar(row).await }));
+
+    // More at once than a client may lag behind by, which it gets the time to read.
+    let many =
+        "select realtime.send(jsonb_build_object('n', n, 'x', repeat('x', 500)), 'e', 'may:b:1')
+        from generate_series(1, 100) n";
+    database.run(many).await;
+    for n in 1..=100 {
+        assert_eq!(client.hear_number().await, n);
+    }
+
+    // What cannot be delivered holds up nothing: too long, or without contents.
+    say("jsonb_build_object('x', repeat('x', 1000))").await;
+    say("null").await;
+    // The connection may be lost; it comes back, and goes on from where it was.
+    let ended = format!("select count(pg_terminate_backend(pid)) from ({ASLEEP}) asleep");
+    until(async || database.scalar(&ended).await == json!(1)).await;
+    database.run("select realtime.send_binary('\\x0102', 'bytes', 'may:b:1')").await;
+    let (event, _, contents) = client.hear_broadcast().await;
+    assert_eq!((event.as_str(), contents), ("bytes", vec![1, 2]));
+
+    let mut late = Client::connect(&url).await;
+    let mut replay = joining(&ada, false);
+    replay["config"]["broadcast"]["replay"] = json!({ "since": 0, "limit": 1 });
+    assert_eq!(late.ask(topic, "phx_join", replay.clone()).await["status"], "ok");
+    let mut replayed = late.hear_broadcast().await;
+    assert_eq!((replayed.0.as_str(), replayed.1["replayed"].take()), ("bytes", json!(true)));
+    assert_eq!(late.hear().await[3], "system");
+    for (since, reason) in [(json!("x"), "not valid"), (json!(i64::MAX), "unable to replay")] {
+        replay["config"]["broadcast"]["replay"]["since"] = since;
+        late.say(json!(["1", null, topic, "phx_leave", {}])).await;
+        late.hears_nothing_but_leaving().await;
+        assert!(late.refusal(topic, replay.clone()).await.contains(reason));
+    }
+    // Everything there is, which here is nothing.
+    replay["config"]["broadcast"]["replay"] = json!({});
+    assert_eq!(late.ask("realtime:may:b:3", "phx_join", replay).await["status"], "ok");
+}
+
+impl Client {
+    async fn hears_nothing_but_leaving(&mut self) {
+        self.say(json!([null, "7", "phoenix", "heartbeat", {}])).await;
+        while self.hear().await[1] != "7" {}
+    }
+}
+
+#[tokio::test]
+async fn says_when_the_database_does_not_answer() {
+    let (database, url, ada) = private(|_| {}).await;
+    let topic = "realtime:may:bBpP:1";
+    let mut client = Client::connect(&url).await;
+    client.enter(topic, &ada).await;
+    let http = async |path: &str, body: Value| post(&url, SECRET_KEY, path, body).await;
+    let one = "/may:b:1/events/e?private=true";
+    let messages = |topic: &str| {
+        let message = json!({ "topic": topic, "event": "e", "payload": {}, "private": true });
+        json!({ "messages": [message, message] })
+    };
+    assert_eq!(http(one, json!({})).await, "202");
+    assert_eq!(http("", messages("x")).await, "202");
+
+    let name = &database.name;
+    let server = ferrumbase_testing::admin_url();
+    ferrumbase_testing::run(server.as_str(), &format!("drop database {name} with (force)")).await;
+    let said = json!({ "event": "e", "payload": {} });
+    let refused = client.ask(topic, "broadcast", said).await;
+    assert_eq!(refused["response"], json!({ "error": "unable_to_connect_to_project" }));
+    assert_eq!(client.ask(topic, "presence", track(json!({}))).await["status"], "error");
+    let reason = client.refusal("realtime:may:b:2", joining(&ada, false)).await;
+    let unanswered = "Realtime was unable to connect to the project database";
+    assert_eq!(reason, format!("UnableToConnectToProject: {unanswered}"));
+    assert_eq!(http(one, json!({})).await, "422");
+    let mut other = ada.clone();
+    other["n"] = json!(1);
+    let token = sign(other);
+    client.say(json!(["1", null, topic, "access_token", { "access_token": token }])).await;
+    assert_eq!(client.hear().await[4]["message"], unanswered);
+}
+
+/// Counts up, a commit each, from the database; long enough for the past to take a while to read.
+fn counting(database: &Database, topic: &str, commits: u32) -> tokio::task::JoinHandle<()> {
+    let url = database.admin_url.clone();
+    let sql = format!(
+        "do $$ begin for n in 1..{commits} loop
+           perform realtime.send(jsonb_build_object('n', n, 'x', repeat('x', 50000)), 'e', '{topic}');
+           commit; perform pg_sleep(0.005);
+         end loop; end $$"
+    );
+    tokio::spawn(async move { ferrumbase_testing::run(&url, &sql).await })
+}
+
+impl Client {
+    async fn hear_number(&mut self) -> u64 {
+        let (_, _, contents) = self.hear_broadcast().await;
+        serde_json::from_slice::<Value>(&contents).unwrap()["n"].as_u64().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn leaves_nothing_out_between_the_past_and_the_present() {
+    let (database, url, ada) = private(|_| {}).await;
+    let mut first = Client::connect(&url).await;
+    first.enter("realtime:may:b:1", &ada).await;
+    let counting = counting(&database, "may:b:1", 3000);
+    first.hear_number().await;
+    let mut joining = joining(&ada, false);
+    joining["config"]["broadcast"] = json!({ "replay": { "since": 0 } });
+    for _ in 0..30 {
+        let mut client = Client::connect(&url).await;
+        let answer = client.ask("realtime:may:b:1", "phx_join", joining.clone()).await;
+        assert_eq!(answer["status"], "ok");
+        let mut last = client.hear_number().await;
+        for _ in 0..40 {
+            let next = client.hear_number().await;
+            assert_eq!(next, last + 1);
+            last = next;
+        }
+    }
+    counting.abort();
+}
+
+/// Between the server and its database: slow, and able to go silent without closing.
+struct Wire {
+    port: u16,
+    /// How many connections, from the first, no longer carry anything.
+    dead: Arc<AtomicUsize>,
+    made: Arc<AtomicUsize>,
+}
+
+impl Wire {
+    async fn to(target: &url::Url) -> Self {
+        let target = format!("{}:{}", target.host_str().unwrap(), target.port().unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (dead, made) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (dying, making) = (dead.clone(), made.clone());
+        tokio::spawn(async move {
+            loop {
+                let (near, _) = listener.accept().await.unwrap();
+                let far = TcpStream::connect(&target).await.unwrap();
+                near.set_nodelay(true).unwrap();
+                far.set_nodelay(true).unwrap();
+                let own = making.fetch_add(1, Ordering::SeqCst);
+                let ((near_in, near_out), (far_in, far_out)) =
+                    (near.into_split(), far.into_split());
+                tokio::spawn(carry(near_in, far_out, own, dying.clone()));
+                tokio::spawn(carry(far_in, near_out, own, dying.clone()));
+            }
+        });
+        Self { port, dead, made }
+    }
+}
+
+async fn carry(
+    mut from: OwnedReadHalf,
+    mut to: OwnedWriteHalf,
+    own: usize,
+    dead: Arc<AtomicUsize>,
+) {
+    let mut bytes = vec![0; 65536];
+    while let Ok(length @ 1..) = from.read(&mut bytes).await {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        if own < dead.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        if to.write_all(&bytes[..length]).await.is_err() {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn reads_together_what_comes_together_and_notices_a_dead_connection() {
+    let (database, ada) = (Database::ready().await, json!({ "role": "authenticated" }));
+    migrate(&database.admin_url, &fixture()).await.unwrap();
+    let wire = Wire::to(&database.service_url).await;
+    let mut slow = database.service_url.clone();
+    slow.set_port(Some(wire.port)).unwrap();
+    let url = serve_with(config(slow.as_str())).await;
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    let since = std::time::Instant::now();
+    database
+        .run("select realtime.send(jsonb_build_object('n', n), 'e', 'may:b:1') from generate_series(1, 2000) n")
+        .await;
+    for n in 1..=2000 {
+        assert_eq!(client.hear_number().await, n);
+    }
+    // One by one, each would take several milliseconds.
+    assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+
+    until(async || database.scalar(ASLEEP).await != json!(null)).await;
+    let dying = database.scalar(ASLEEP).await;
+    wire.dead.store(wire.made.load(Ordering::SeqCst), Ordering::SeqCst);
+    database.run("select realtime.send('{\"n\": 7}', 'e', 'may:b:1')").await;
+    let heard = async { while !matches!(client.0.next().await, Some(Ok(Message::Binary(_)))) {} };
+    tokio::time::timeout(Duration::from_secs(25), heard).await.expect("it is told in the end");
+    // PostgreSQL would have kept it, with its lock, for as long as TCP does.
+    let kept = format!("select count(*) from pg_stat_activity where pid = {dying}");
+    until(async || database.scalar(&kept).await == json!(0)).await;
+}
+
+#[tokio::test]
+async fn delivers_while_every_other_connection_is_busy() {
+    let database = Database::ready().await;
+    migrate(&database.admin_url, &fixture()).await.unwrap();
+    let mut config = config(database.service_url.as_str());
+    config.max_connections = 1;
+    let app = Ferrumbase::new(config).unwrap();
+    let context = app.context().clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(app.serve(listener));
+    let url = format!("ws://{address}/realtime/v1/websocket?apikey={PUBLISHABLE_KEY}&vsn=");
+    let mut client = Client::connect(&url).await;
+    let ada = json!({ "role": "authenticated" });
+    client.enter("realtime:may:b:1", &ada).await;
+    let _busy = context.begin(&Caller::service()).await.unwrap();
+    database.run("select realtime.send('{\"n\": 1}', 'e', 'may:b:1')").await;
+    assert_eq!(client.hear_number().await, 1);
+}
+
+#[tokio::test]
+async fn costs_writers_nothing_while_nobody_listens() {
+    let (database, url, ada) = private(|_| {}).await;
+    let mut ears = PgListener::connect(&database.admin_url).await.unwrap();
+    ears.listen("ferrumbase_realtime").await.unwrap();
+    let mut rung = async || {
+        while tokio::time::timeout(Duration::from_millis(10), ears.recv()).await.is_ok() {}
+        database.run("select realtime.send('{}', 'e', 'may:b:1')").await;
+        tokio::time::timeout(Duration::from_millis(300), ears.recv()).await.is_ok()
+    };
+    assert!(!rung().await);
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    until(async || database.scalar(ASLEEP).await != json!(null)).await;
+    until(&mut rung).await;
+    // It does not go back to sleep between those who write one after another, unless this machine is slower than that.
+    let (mut slept, mut quick) = (0, 0);
+    let mut hasty = writer(&database).await;
+    for _ in 0..20 {
+        let since = tokio::time::Instant::now();
+        run(&mut hasty, "select realtime.send('{}', 'e', 'may:b:1')").await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let asleep: Option<i32> = query_scalar(ASLEEP).fetch_optional(&mut hasty).await.unwrap();
+        if since.elapsed() < Duration::from_millis(50) {
+            (slept, quick) = (slept + u32::from(asleep.is_some()), quick + 1);
+        }
+    }
+    assert!(slept <= quick / 2, "{slept} of {quick}");
+    // While one writer is at work the server keeps awake, and the others need not wake it.
+    let mut one = PgConnection::connect(&database.admin_url).await.unwrap();
+    let mut writing = one.begin().await.unwrap();
+    until(async || {
+        let share =
+            "select pg_try_advisory_xact_lock_shared(hashtextextended('ferrumbase_realtime', 0))";
+        rung().await;
+        query_scalar(share).fetch_one(&mut *writing).await.unwrap()
+    })
+    .await;
+    assert!(!rung().await);
+    drop(writing);
+    // The last one out takes the connection along, once it is woken.
+    drop(client);
+    until(async || {
+        rung().await;
+        let connected = "select count(*) from pg_stat_activity where datname = current_database()
+            and usename = 'authenticator' and query like '%ferrumbase_realtime%'";
+        database.scalar(connected).await == json!(0)
+    })
+    .await;
+    assert!(!rung().await);
+}
+
+#[tokio::test]
+async fn recovers_from_days_without_a_server() {
+    let (database, url, ada) = private(|_| {}).await;
+    let days = "do $$ declare part regclass; begin
+        for part in select inhrelid from pg_inherits where inhparent = 'realtime.messages'::regclass loop
+          execute format('drop table %s', part);
+        end loop; end $$";
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    database.run(days).await;
+    let reason = client.refusal("realtime:may:b:2", joining(&ada, false)).await;
+    assert!(reason.starts_with("UnableToConnectToProject"), "{reason}");
+    let today = "to_regclass('realtime.' || to_char(now() at time zone 'utc', '\"messages_\"YYYY_MM_DD'))::text";
+    until(async || database.scalar(today).await != json!(null)).await;
+    client.enter("realtime:may:b:2", &ada).await;
+    database.run("select realtime.send('{\"n\": 1}', 'e', 'may:b:2')").await;
+    assert_eq!(client.hear_number().await, 1);
+}
+
+#[tokio::test]
+async fn takes_neither_yes_nor_no_for_nobody() {
+    let (database, url, mut ada) = private(|_| {}).await;
+    let mut client = Client::connect(&url).await;
+    let open = json!({ "config": { "broadcast": { "replication_ready": true } } });
+    client.ask("realtime:may:b:1", "phx_join", open).await;
+    client.hear().await;
+    database.run("select realtime.send('{\"n\": 1}', 'e', 'may:b:1', null)").await;
+    database.run("select realtime.send('{\"n\": 2}', 'e', 'may:b:1', false)").await;
+    assert_eq!(client.hear_number().await, 2);
+
+    // Policies from before `auth.uid()`, and a word for yes.
+    let policy = "create policy old on realtime.messages for select to authenticated using (
+        realtime.topic() = current_setting('request.jwt.claim.sub') || current_setting('request.jwt.claim.role'))";
+    database.run(policy).await;
+    ada["sub"] = json!("me");
+    client.enter("realtime:meauthenticated", &ada).await;
+    let message =
+        json!({ "topic": "meauthenticated", "event": "e", "payload": {}, "private": "true" });
+    assert_eq!(post(&url, SECRET_KEY, "", json!({ "messages": [message] })).await, "202");
+    assert_eq!(client.hear().await[3], "broadcast");
+}
+
+/// A connection of its own, for a transaction to be left open on.
+async fn writer(database: &Database) -> PgConnection {
+    PgConnection::connect(&database.admin_url).await.unwrap()
+}
+
+async fn run(on: &mut PgConnection, sql: &str) {
+    ferrumbase::sqlx::raw_sql(ferrumbase::sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(on)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn tells_of_every_commit_whenever_its_transaction_began() {
+    let (database, url, ada) = private(|_| {}).await;
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    let (mut one, mut two) = (writer(&database).await, writer(&database).await);
+    let send = |n: u64| format!("select realtime.send('{{\"n\": {n}}}', 'e', 'may:b:1')");
+    run(&mut one, &format!("begin; {}", send(1))).await;
+    run(&mut two, &send(2)).await;
+    assert_eq!(client.hear_number().await, 2);
+    run(&mut two, &send(3)).await;
+    assert_eq!(client.hear_number().await, 3);
+    run(&mut one, "commit").await;
+    assert_eq!(client.hear_number().await, 1);
+}
+
+#[tokio::test]
+async fn sleeps_through_nothing() {
+    let (database, ada) = (Database::ready().await, json!({ "role": "authenticated" }));
+    migrate(&database.admin_url, &fixture()).await.unwrap();
+    // Slow, so that falling asleep takes long enough for something to happen meanwhile.
+    let wire = Wire::to(&database.service_url).await;
+    let mut slow = database.service_url.clone();
+    slow.set_port(Some(wire.port)).unwrap();
+    let url = serve_with(config(slow.as_str())).await;
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    let send = |n: u64| format!("select realtime.send('{{\"n\": {n}}}', 'e', 'may:b:1')");
+    let (mut one, mut two) = (writer(&database).await, writer(&database).await);
+    // The second about when it goes to sleep after the first, at another moment each time.
+    for n in 0..60 {
+        let pause = 0.098 + n as f64 / 2_000.0;
+        let (now, later) = (send(2 * n), send(2 * n + 1));
+        let later = format!("select pg_sleep({pause}); {later}");
+        tokio::join!(run(&mut one, &now), run(&mut two, &later));
+        assert_eq!(client.hear_number().await, 2 * n);
+        assert_eq!(client.hear_number().await, 2 * n + 1);
+    }
+}
+
+#[tokio::test]
+async fn lets_a_large_transaction_hold_up_nobody() {
+    let (database, url, ada) = private(|_| {}).await;
+    let mut client = Client::connect(&url).await;
+    for topic in ["realtime:may:b:1", "realtime:may:b:2"] {
+        client.enter(topic, &ada).await;
+    }
+    let mut writer = writer(&database).await;
+    let much = "select count(realtime.send(jsonb_build_object('n', n), 'e', 'may:b:1'))
+        from generate_series(1, 30000) n";
+    run(&mut writer, &format!("begin; {much}")).await;
+    run(&mut writer, "commit; select realtime.send('{\"n\": 0}', 'e', 'may:b:2')").await;
+    let mut before = 0;
+    while client.hear_number().await != 0 {
+        before += 1;
+    }
+    assert!(before < 15_000, "{before}");
+    for n in before + 1..=30_000 {
+        assert_eq!(client.hear_number().await, n);
+    }
+}
+
+#[tokio::test]
+async fn reads_long_messages_about_once() {
+    let (database, url, ada) = private(|_| {}).await;
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    let much = "select count(realtime.send(jsonb_build_object('n', n, 'x', x), 'e', 'may:b:1'))
+        from (select string_agg(md5(i::text), '') as x from generate_series(1, 3000) i) x, generate_series(1, 300) n";
+    database.run(much).await;
+    for n in 1..=300 {
+        assert_eq!(client.hear_number().await, n);
+    }
+    drop(client);
+    // PostgreSQL counts what a connection read when that ends, which is a while after nobody listens.
+    let there = "select count(*) from pg_stat_activity
+        where usename = 'authenticator' and query ~ 'realtime' and datname = current_database()";
+    until(async || database.scalar(there).await == json!(0)).await;
+    let reads = "select sum(toast_blks_read + toast_blks_hit) / sum(pg_relation_size(reltoastrelid) / 8192)
+        from pg_statio_all_tables join pg_class on oid = relid where schemaname = 'realtime' and reltoastrelid <> 0";
+    let reads = database.scalar(reads).await;
+    assert!(reads.as_f64().unwrap() < 20.0, "{reads}");
+}
+
+#[tokio::test]
+async fn leaves_out_what_is_too_much_or_cannot_be_read() {
+    let (database, url, ada) = private(|config| config.realtime_max_message_size = 1000).await;
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    // Four megabytes, when a message may have a thousand bytes.
+    let much = "select count(realtime.send(jsonb_build_object('n', n, 'x', repeat('x', 700)), 'e', 'may:b:1'))
+        from generate_series(1, 9000) n";
+    database.run(much).await;
+    database.run("select realtime.send('{\"n\": 0}', 'e', 'may:b:1')").await;
+    let mut heard = 0;
+    while client.hear_number().await != 0 {
+        heard += 1;
+    }
+    let mut last = heard;
+    while let Ok(n) = tokio::time::timeout(Duration::from_secs(5), client.hear_number()).await {
+        assert_eq!(n, last + 1);
+        last = n;
+    }
+    assert!((4000..5500).contains(&last), "{last}");
+
+    // More than a gigabyte when written out, for which there is no need to try.
+    let row = |payload: &str| {
+        format!(
+            "insert into realtime.messages (topic, extension, private, event, payload)
+             select 'may:b:1', 'broadcast', true, 'e', {payload}"
+        )
+    };
+    let (long, one) =
+        (row("jsonb_build_object('x', repeat(chr(1), 180000000))"), row("'{\"n\": 1}'"));
+    database.run(&format!("begin; {long}; {one}; commit")).await;
+    assert_eq!(client.hear_number().await, 1);
+    // As long as PostgreSQL can hold, which fails: what follows in its transaction goes with it.
+    let longest = row("jsonb_build_object('x', repeat('x', 268435440))");
+    database.run(&format!("begin; {longest}; {one}; commit")).await;
+    // Those that came with it do not. The server looks now and then while somebody else is writing.
+    let mut writers = [writer(&database).await, writer(&database).await, writer(&database).await];
+    for (writer, row) in writers.iter_mut().zip([&row("'{\"n\": 1}'"), &longest, &one]) {
+        run(writer, &format!("begin; {row}")).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for writer in &mut writers {
+        run(writer, "commit").await;
+    }
+    assert_eq!((client.hear_number().await, client.hear_number().await), (1, 1));
+    for n in [2, 3] {
+        database.run(&row(&format!("'{{\"n\": {n}}}'"))).await;
+        assert_eq!(client.hear_number().await, n);
+    }
+}
+
+#[tokio::test]
+async fn takes_no_other_servers_transactions_for_its_own() {
+    let (database, url, ada) = private(|_| {}).await;
+    let restored =
+        "insert into realtime.messages (topic, extension, private, event, payload, ferrumbase_xact)
+        select 'may:b:1', 'broadcast', true, 'e', '{\"n\": 100}',
+          (pg_current_xact_id()::text::bigint + 1000000)::text::xid8";
+    database.run(restored).await;
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    let theirs = "select count(ferrumbase_xact) from realtime.messages";
+    assert_eq!(database.scalar(theirs).await, json!(0));
+    // Restored while the server is at it.
+    database.run(restored).await;
+    for n in 1..20 {
+        database.run(&format!("select realtime.send('{{\"n\": {n}}}', 'e', 'may:b:1')")).await;
+        let heard = client.hear_number().await;
+        assert_eq!(heard, n);
+    }
+}
+
+#[tokio::test]
+async fn clears_a_large_backup_bit_by_bit() {
+    let (database, url, ada) = private(|_| {}).await;
+    let restored = "insert into realtime.messages (topic, extension, private, ferrumbase_xact)
+        select 'may:b:1', 'broadcast', true, (pg_current_xact_id()::text::bigint + 1000000 + n)::text::xid8
+        from generate_series(1, 20001) n";
+    database.run(restored).await;
+    let mut other = writer(&database).await;
+    let last =
+        "begin; select from realtime.messages where ferrumbase_xact = (select max(ferrumbase_xact)
+        from realtime.messages) for update";
+    run(&mut other, last).await;
+    let mut client = Client::connect(&url).await;
+    client.join("realtime:room", json!({})).await;
+    // What could be done stays done, whatever becomes of the rest.
+    let left = "select count(ferrumbase_xact) from realtime.messages";
+    until(async || database.scalar(left).await == json!(1)).await;
+    run(&mut other, "rollback").await;
+    until(async || database.scalar(left).await == json!(0)).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    database.run("select realtime.send('{\"n\": 1}', 'e', 'may:b:1')").await;
+    assert_eq!(client.hear_number().await, 1);
+}
+
+#[tokio::test]
+async fn asks_policies_where_the_caller_looks() {
+    let (database, _, _) = private(|_| {}).await;
+    let policy = "create table public.friends (id uuid); insert into friends values (gen_random_uuid());
+        grant select on friends to authenticated;
+        create function public.has_friends() returns boolean language plpgsql
+          as 'begin return exists (select from friends); end';
+        create policy friends on realtime.messages for insert to authenticated with check (public.has_friends());
+        create table public.things (id int); grant insert on things to authenticated;
+        create function public.tell() returns trigger language plpgsql as $$ begin
+          perform realtime.broadcast_changes('friends', tg_op, tg_op, tg_table_name, tg_table_schema, new, old);
+          return null;
+        end $$;
+        create trigger tell after insert on things for each row execute function tell();";
+    database.run(policy).await;
+    let mut caller = writer(&database).await;
+    let send = "set role authenticated; select realtime.send('{}', 'e', 'friends');
+        select realtime.send_binary('x', 'e', 'friends'); insert into things values (1)";
+    run(&mut caller, send).await;
+    let stored = "select count(*) from realtime.messages where topic = 'friends'";
+    assert_eq!(database.scalar(stored).await, json!(3));
 }

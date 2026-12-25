@@ -113,8 +113,8 @@ impl Protocol {
         Message::Text(text.into())
     }
 
-    /// A broadcast as subscribers get it; none for one this protocol cannot carry.
-    pub fn delivery(self, topic: &str, broadcast: &Payload) -> Option<Message> {
+    /// A broadcast as subscribers get it; none for one this protocol cannot carry. `meta` is JSON, or empty.
+    pub fn delivery(self, topic: &str, broadcast: &Payload, meta: &str) -> Option<Message> {
         let (event, content) = match broadcast {
             Payload::Json(whole) => {
                 return Some(self.message("null", "null", topic, "broadcast", whole));
@@ -125,8 +125,10 @@ impl Protocol {
             (Self::V1, Content::Bytes(_)) => None,
             (Self::V1, Content::Json(payload)) => {
                 let event = json!(event);
+                let meta =
+                    if meta.is_empty() { String::new() } else { format!(r#","meta":{meta}"#) };
                 let whole =
-                    format!(r#"{{"event":{event},"payload":{payload},"type":"broadcast"}}"#);
+                    format!(r#"{{"event":{event},"payload":{payload},"type":"broadcast"{meta}}}"#);
                 Some(self.message("null", "null", topic, "broadcast", &whole))
             }
             (Self::V2, content) => {
@@ -135,8 +137,9 @@ impl Protocol {
                     Content::Bytes(bytes) => (0, bytes),
                 };
                 let length = |text: &str| u8::try_from(text.len()).ok();
-                let head = [DELIVERY, length(topic)?, length(event)?, 0, kind];
-                let whole = [&head[..], topic.as_bytes(), event.as_bytes(), contents].concat();
+                let head = [DELIVERY, length(topic)?, length(event)?, length(meta)?, kind];
+                let whole = [&head, topic.as_bytes(), event.as_bytes(), meta.as_bytes(), contents];
+                let whole = whole.concat();
                 Some(Message::Binary(whole.into()))
             }
         }
@@ -258,16 +261,16 @@ mod tests {
         let text = |message: Option<Message>| message.unwrap().into_text().unwrap().to_string();
         let json = Payload::Broadcast("a\"b", Content::Json("{}"));
         assert_eq!(
-            text(Protocol::V1.delivery("t", &json)),
+            text(Protocol::V1.delivery("t", &json, "")),
             r#"{"ref":null,"topic":"t","event":"broadcast","payload":{"event":"a\"b","payload":{},"type":"broadcast"}}"#
         );
         let bytes = Payload::Broadcast("e", Content::Bytes(&[1, 2]));
-        assert_eq!(Protocol::V1.delivery("t", &bytes), None);
-        let whole = Protocol::V2.delivery("t", &bytes).unwrap().into_data();
+        assert_eq!(Protocol::V1.delivery("t", &bytes, ""), None);
+        let whole = Protocol::V2.delivery("t", &bytes, "").unwrap().into_data();
         assert_eq!(&whole[..], [4, 1, 1, 0, 0, b't', b'e', 1, 2]);
         let long = "e".repeat(256);
         assert_eq!(
-            Protocol::V2.delivery("t", &Payload::Broadcast(&long, Content::Json("{}"))),
+            Protocol::V2.delivery("t", &Payload::Broadcast(&long, Content::Json("{}")), ""),
             None
         );
     }

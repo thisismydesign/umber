@@ -174,7 +174,7 @@ async function loadLists() {
   state.lists = await ok(
     db
       .from("lists")
-      .select("id,name,owner,invite_code,calendar_token,progress")
+      .select("id,name,owner,room,invite_code,calendar_token,progress")
       .order("created_at"),
   );
   state.list &&= state.lists.find((list) => list.id === state.list.id) ?? state.list;
@@ -190,7 +190,7 @@ async function open(id) {
     const wanted = state.list.id;
     await Promise.all([loadTasks(), loadMembers()]);
     if (state.list?.id !== wanted) return;
-    follow(wanted);
+    follow(state.list);
   }
   render();
 }
@@ -291,9 +291,28 @@ async function loadThumbnails(tasks) {
   );
 }
 
-/** Who is here, who is typing, and that somebody changed something. */
+/** Who is here, who is typing, and that somebody changed something; for the list's members only. */
 function follow(list) {
-  const joined = db.channel(`list:${list}`, { config: { presence: { key: state.me.id } } });
+  const config = { private: true, presence: { key: state.me.id } };
+  const joined = db.channel(`list:${list.room}`, { config });
+  // Somebody may have been removed: this person, or another, and then the rest meet elsewhere.
+  let again;
+  const catchUp = async () => {
+    const loaded = await loadLists().then(
+      () => true,
+      () => false,
+    );
+    if (channel !== joined) return;
+    clearTimeout(again);
+    // The old room will not say it twice.
+    if (!loaded) return void (again = setTimeout(catchUp, 2000));
+    if (!state.lists.some((known) => known.id === list.id)) return open().catch(() => {});
+    if (state.list.room !== list.room) {
+      leave();
+      follow(state.list);
+    }
+    await Promise.all([loadMembers(), loadTasks()]).then(render, () => {});
+  };
   channel = joined;
   joined
     .on("presence", { event: "sync" }, async () => {
@@ -311,16 +330,15 @@ function follow(list) {
       state.typing.set(name, setTimeout(over, 2500));
       renderTyping();
     })
-    .on("broadcast", { event: "changed" }, async () => {
+    .on("broadcast", { event: "changed" }, () => {
       report("Realtime", "changed");
-      // Somebody may have been removed, this person among them.
-      await loadLists().catch(() => {});
-      if (!state.lists.some((known) => known.id === list)) return open().catch(() => {});
-      await Promise.all([loadMembers(), refreshed()]).then(render, () => {});
+      catchUp();
     })
-    .subscribe((status) => {
-      report("Realtime", `channel ${status}`);
+    .subscribe((status, error) => {
+      report("Realtime", `private channel ${status}`);
       if (status === "SUBSCRIBED") joined.track({ at: Date.now() });
+      // Refused, rather than cut off: the room changed while this page was not listening.
+      if (/permission/.test(error?.message)) catchUp();
     });
 }
 
@@ -331,13 +349,11 @@ function leave() {
   state.typing.clear();
 }
 
-const tell = (event) => channel?.send({ type: "broadcast", event, payload: { name: mine() } });
-
 let lastTyped = 0;
 function typing() {
   if (Date.now() - lastTyped < 1500) return;
   lastTyped = Date.now();
-  tell("typing");
+  channel?.send({ type: "broadcast", event: "typing", payload: { name: mine() } });
 }
 
 function renderTyping() {
@@ -361,12 +377,6 @@ async function addTask(form) {
   if (!title) return;
   form.reset();
   await ok(db.from("tasks").insert({ list_id: state.list.id, title }));
-  await changed();
-}
-
-/** Shows one's own change, and lets the others know. */
-async function changed() {
-  tell("changed");
   await refreshed();
 }
 
@@ -377,7 +387,7 @@ async function refreshed() {
 
 const change = async (task, values) => {
   await ok(db.from("tasks").update(values).eq("id", task.id));
-  await changed();
+  await refreshed();
 };
 
 /** Past this a photo goes up in pieces, which Supabase advises. */
@@ -390,7 +400,7 @@ async function attach(task, file, progress) {
   await ok(db.from("tasks").update({ photo: name }).eq("id", task.id));
   if (task.photo) await db.storage.from("photos").remove([task.photo]);
   task.photo = name;
-  await changed();
+  await refreshed();
 }
 
 /**
@@ -438,13 +448,12 @@ async function removeMember({ user_id, profile }) {
   if (!confirm(`Remove ${profile.name} from ${state.list.name}?`)) return;
   await ok(db.rpc("remove_member", { list: state.list.id, person: user_id }));
   await loadMembers();
-  await changed();
+  await refreshed();
 }
 
 async function leaveList() {
   if (!confirm(`Leave ${state.list.name}?`)) return;
   await ok(db.from("members").delete().match({ list_id: state.list.id, user_id: state.me.id }));
-  tell("changed");
   await loadLists();
   await open();
 }
@@ -894,14 +903,14 @@ async function details(task) {
     if (!body) return;
     say.value = "";
     await ok(db.from("comments").insert({ task_id: task.id, body }));
-    changed().catch(() => {});
+    refreshed().catch(() => {});
     said.append(h("li", {}, avatar(state.me.id, mine()), h("p", {}, body)));
   };
   const remove = async () => {
     await ok(db.from("tasks").delete().eq("id", task.id));
     if (task.photo) await db.storage.from("photos").remove([task.photo]);
     $("task").close();
-    await changed();
+    await refreshed();
   };
   form.append(
     h(

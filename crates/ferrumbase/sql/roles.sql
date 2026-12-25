@@ -12,6 +12,7 @@ begin
       ('authenticator', 'login noinherit'),
       ('supabase_auth_admin', 'login noinherit'),
       ('supabase_storage_admin', 'nologin noinherit'),
+      ('supabase_realtime_admin', 'nologin noinherit'),
       ('supabase_admin', 'nologin noinherit'),
       ('dashboard_user', 'nologin noinherit')
     ) as wanted (name, attributes)

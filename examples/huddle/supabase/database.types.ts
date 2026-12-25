@@ -51,6 +51,7 @@ export type Database = {
           invite_code: string;
           name: string;
           owner: string;
+          room: string;
           progress: Json | null;
         };
         ComputedFields: "progress";
@@ -61,6 +62,7 @@ export type Database = {
           invite_code?: string;
           name: string;
           owner?: string;
+          room?: string;
         };
         Update: {
           calendar_token?: string;
@@ -69,6 +71,7 @@ export type Database = {
           invite_code?: string;
           name?: string;
           owner?: string;
+          room?: string;
         };
         Relationships: [
           {
@@ -201,6 +204,7 @@ export type Database = {
     };
     Functions: {
       has_used_factor: { Args: Record<PropertyKey, never>; Returns: boolean };
+      in_the_room: { Args: Record<PropertyKey, never>; Returns: boolean };
       is_member: { Args: { list: string }; Returns: boolean };
       join_list: {
         Args: { code: string };

@@ -218,6 +218,19 @@ ferrumbase gen types typescript --schema public | npx prettier --parser typescri
 
 It reads the database `ADMIN_DATABASE_URL` names, and the schemas in `FERRUMBASE_SCHEMAS` unless told others.
 
+## Broadcasts from the database
+
+`realtime.send` and `realtime.broadcast_changes` work with any `wal_level`. What it costs that the server is told of them, on PostgreSQL 18 with 3 ms to a flush, one row and one broadcast to a commit:
+
+| Clients writing | Nobody in a channel | Somebody in a channel | If every commit sent a `notify` |
+| ---: | ---: | ---: | ---: |
+| 16 | 5,000/s | 5,000/s | 325/s |
+| 64 | 19,800/s | 19,600/s | 328/s |
+
+- The server is woken by `notify` only when it sleeps, after a tenth of a second without a broadcast, so commits wait for each other only then. While it is awake it looks for itself, a hundred times a second and at the slowest five, also for as long as a transaction that has broadcast stays open.
+- It keeps one more database connection while anybody has a channel open. A pooler in transaction mode will not do for `DATABASE_URL`.
+- A second server on the same database looks for itself all the time, since only one can be woken.
+
 ## Keys
 
 - To rotate an API key, add the new one to the list, move clients over, remove the old one. Of S3 pairs there is one, so its clients change with it.

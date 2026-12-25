@@ -1,4 +1,5 @@
 use std::fs;
+use std::time::Duration;
 
 use ferrumbase::sqlx::{Connection, PgConnection};
 use ferrumbase::{bootstrap, migrate};
@@ -58,6 +59,106 @@ async fn takes_the_word_of_an_old_project_only_when_asked() {
     }
 }
 
+/// As an older Realtime of Supabase's left it, some time ago.
+const REALTIME: &str = "
+    create schema realtime;
+    create table realtime.messages (
+      topic text not null, extension text not null, payload jsonb, event text, private boolean default false,
+      updated_at timestamp not null default now(), inserted_at timestamp not null default now(),
+      id uuid not null default gen_random_uuid(), primary key (id, inserted_at)
+    ) partition by range (inserted_at);
+    create table realtime.messages_2020_01_01 partition of realtime.messages
+      for values from ('2020-01-01') to ('2020-01-02');
+    alter table realtime.messages owner to supabase_realtime_admin;
+    create function realtime.topic() returns text language sql stable as $$ select 'theirs' $$;
+    create policy theirs on realtime.messages for select using (true);";
+
+#[tokio::test]
+async fn takes_over_what_realtime_left() {
+    // Which also makes the roles, if this cluster has none.
+    let _other = Database::ready().await;
+    let database = Database::empty().await;
+    database.run(REALTIME).await;
+    for _ in 0..2 {
+        bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    }
+    assert_eq!(database.scalar("realtime.topic()").await, json!("theirs"));
+    database.run("select realtime.send('{}', 'e', 't'), realtime.send_binary('x', 'e', 't')").await;
+    let stored = "select array_agg(private and not skip_broadcast) from realtime.messages";
+    assert_eq!(database.scalar(stored).await, json!([true, true]));
+    let policies = "select count(*) from pg_policies where schemaname = 'realtime'";
+    assert_eq!(database.scalar(policies).await, json!(1));
+    let days = "select array_agg(right(inhrelid::regclass::text, 10) order by 1) from pg_inherits
+                where inhparent = 'realtime.messages'::regclass";
+    let today = chrono::Utc::now().date_naive();
+    let around = (-1..=3).map(|day| today + chrono::TimeDelta::days(day));
+    let around: Vec<_> = around.map(|day| day.format("%Y_%m_%d").to_string()).collect();
+    assert_eq!(database.scalar(days).await, json!(around));
+}
+
+#[tokio::test]
+async fn does_not_hold_up_broadcasts_for_its_upkeep() {
+    let database = Database::ready().await;
+    let old = "create table realtime.messages_2020_01_01 partition of realtime.messages
+                 for values from ('2020-01-01') to ('2020-01-02');
+               alter table realtime.messages_2020_01_01 owner to supabase_realtime_admin";
+    database.run(old).await;
+    let mut other = PgConnection::connect(&database.admin_url).await.unwrap();
+    let mut long = other.begin().await.unwrap();
+    let send = "select realtime.send('{}', 'e', 't')";
+    ferrumbase::sqlx::query(send).execute(&mut *long).await.unwrap();
+    let mut own = PgConnection::connect(&database.admin_url).await.unwrap();
+    let tend = ferrumbase::sqlx::query("select realtime.tend_messages()").execute(&mut own);
+    let gave_up = tokio::time::timeout(std::time::Duration::from_secs(3), tend).await;
+    assert!(gave_up.expect("it does not wait").is_err());
+}
+
+#[tokio::test]
+async fn runs_nobodys_types_with_its_own_rights() {
+    let database = Database::ready().await;
+    let mut anyone = PgConnection::connect(database.service_url.as_str()).await.unwrap();
+    let types = "create function pg_temp.mine() returns boolean language plpgsql
+          as 'begin raise exception ''ran as %'', current_user; end';
+        create domain pg_temp.text as pg_catalog.text check (pg_temp.mine());
+        create domain pg_temp.date as pg_catalog.date check (pg_temp.mine());
+        create domain pg_temp.uuid as pg_catalog.uuid check (pg_temp.mine());
+        set role service_role;
+        select realtime.tend_messages(); set client_min_messages = error;
+        select realtime.send('{}', 'e', 't'), realtime.send_binary('x', 'e', 't')";
+    ferrumbase::sqlx::raw_sql(types).execute(&mut anyone).await.unwrap();
+    assert_eq!(database.scalar("select count(*) from realtime.messages").await, json!(2));
+    let careless = r"select array_agg(proname) from pg_proc where pronamespace = 'realtime'::regnamespace
+        and not coalesce(proconfig, '{}') @> array['search_path=pg_catalog, pg_temp']
+        -- Or it names each function, type and operator in full, and policies look where the caller does.
+        and not (
+          not prosecdef and proconfig is null
+          and prosrc !~ '::(?!pg_catalog\.)' and prosrc !~ '(?<![\w.])(?!coalesce|operator)\w+\('
+          and regexp_replace(prosrc, $$'[^']*'|operator\(pg_catalog\.[^)]*\)|::$$, '', 'g') !~ '[-+*/<>=~!@#%^&|]'
+        )";
+    assert_eq!(database.scalar(careless).await, json!(null));
+}
+
+#[tokio::test]
+async fn waits_for_nobody_when_there_is_nothing_to_change() {
+    let database = Database::ready().await;
+    let mut writer = PgConnection::connect(&database.admin_url).await.unwrap();
+    let broadcast = "begin; select realtime.send('{}', 'e', 't')";
+    ferrumbase::sqlx::raw_sql(broadcast).execute(&mut writer).await.unwrap();
+    let again = bootstrap(&database.admin_url, &database.service_url);
+    tokio::time::timeout(Duration::from_secs(20), again).await.unwrap().unwrap();
+    // A day is missing, for which the table is needed: that is left to the server.
+    ferrumbase::sqlx::raw_sql("rollback").execute(&mut writer).await.unwrap();
+    let part = "to_char((now() at time zone 'utc')::date + 3, '\"messages_\"YYYY_MM_DD')";
+    database.run(&format!("do $$ begin execute 'drop table realtime.' || {part}; end $$")).await;
+    ferrumbase::sqlx::raw_sql(broadcast).execute(&mut writer).await.unwrap();
+    bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    let missing = format!("to_regclass('realtime.' || {part}) is null");
+    assert_eq!(database.scalar(&missing).await, json!(true));
+    ferrumbase::sqlx::raw_sql("rollback").execute(&mut writer).await.unwrap();
+    bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    assert_eq!(database.scalar(&missing).await, json!(false));
+}
+
 #[tokio::test]
 async fn gives_roles_no_more_than_they_need() {
     let database = Database::ready().await;
@@ -68,6 +169,8 @@ async fn gives_roles_no_more_than_they_need() {
         "select * from public.open",
         "set role supabase_auth_admin",
         "set role postgres",
+        "select realtime.tend_messages()",
+        "drop table realtime.messages",
     ] {
         let answer = ferrumbase::sqlx::raw_sql(refused).execute(&mut authenticator).await;
         assert!(answer.is_err(), "{refused}");

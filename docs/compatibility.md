@@ -96,7 +96,9 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 | Channels over WebSocket, both of the client's protocols; heartbeat, new access tokens, expiry | yes |
 | Broadcast, JSON and binary, to the others or to everyone, acknowledged or not; over HTTP, one or several | yes |
 | Presence: state, changes, several devices under a key | yes |
-| Private channels, broadcasts from the database, replay; Postgres changes | refused, by name |
+| Private channels: policies on `realtime.messages`, `realtime.topic()`, per extension, asked at join and for each new token | yes |
+| Broadcasts from the database: `realtime.send`, `send_binary`, `broadcast_changes`; replay; `replication_ready` | yes |
+| Postgres changes | refused, by name |
 
 ## Edge Functions
 
@@ -222,10 +224,13 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Auth keeps no audit log.
 - Realtime runs in one process: two servers on a database do not share channels.
 - Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind.
-- A message longer than `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB unless set, closes the connection. The reference takes 3 MB, and refuses the message alone.
+- A message longer than `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB unless set, closes the connection. The reference takes 3 MB, and refuses the message alone. A broadcast from the database with a longer payload is not delivered, live or replayed; the log names it. `broadcast_changes` sends a changed row twice, as it was and as it is.
 - A presence state holds at most 16 KiB, all of a channel's together as much as a message; a `track` past that is refused. One client with enough sockets can fill a channel, and keep newcomers from being seen in it. A topic and a presence key hold 255 bytes. A state's own `phx_ref` is dropped.
 - A broadcast whose payload is not an object is refused, not acknowledged and left undelivered.
 - A refused channel is told at once, not after five seconds.
+- The database's broadcasts are read from `realtime.messages`, not by logical decoding, so any `wal_level` does; what that costs is in [Deploy](deploy.md#broadcasts-from-the-database). One is told once it is committed, also if the connection to the database was lost meanwhile. A transaction's come in the order of `inserted_at`; a large one takes turns with others. Of one transaction the first 1 GiB is told, 4096 times the longest message; the log says how many were left out. `prepare transaction` fails after a broadcast while the server is asleep, as after any `notify`. The table has a column of ours, `ferrumbase_xact`.
+- Policies see `request.headers` empty.
+- `persist` on an HTTP broadcast is ignored, as the reference's default has it.
 - Argon2 and scrypt password hashes do not match anything; those users need a new password.
 - An Edge Function has a process, not an isolate: requests share its memory while it runs, and 256 MB of heap.
 - Its files are real. It reads the functions' directory and writes only where `Deno.makeTempFile` does; `/tmp/name` is refused.

@@ -4,6 +4,8 @@
 
 mod broadcast;
 mod connection;
+mod database;
+mod feed;
 mod frames;
 mod hub;
 mod rate;
@@ -21,15 +23,20 @@ use futures_util::StreamExt;
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use tokio::sync::Semaphore;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::config::Config;
+use crate::db::Caller;
 use crate::jwt::{Jwt, JwtError};
 use connection::Connection;
+use database::Database;
+use feed::Feed;
 use frames::Protocol;
 use hub::{Hub, Outbox};
 use rate::Allowances;
@@ -43,6 +50,10 @@ const BUFFER: usize = 4096;
 
 pub struct Realtime {
     hub: Arc<Hub>,
+    database: Database,
+    feed: Arc<Feed>,
+    /// What goes on beside the requests, for as long as there may be any.
+    _tasks: [AbortOnDropHandle<()>; 2],
     jwt: Jwt,
     connections: Connections,
     /// For broadcasts over HTTP; a connection has its own.
@@ -88,8 +99,8 @@ struct Refusal {
     message: &'static str,
 }
 
-/// The role of a token this project signed, and when it expires.
-fn verify(jwt: &Jwt, token: &str) -> Result<(String, i64), Refusal> {
+/// Whose a token this project signed is, and when it expires.
+fn verify(jwt: &Jwt, token: &str) -> Result<(Caller, i64), Refusal> {
     let refusal = |code, message| Refusal { code, message };
     let claims: Value = jwt.verify(token).map_err(|error| match error {
         JwtError::Expired => refusal("InvalidJWTToken", "Token has expired"),
@@ -97,7 +108,7 @@ fn verify(jwt: &Jwt, token: &str) -> Result<(String, i64), Refusal> {
         JwtError::Signature => refusal("JwtSignatureError", "Failed to validate JWT signature"),
     })?;
     match (claims["role"].as_str(), claims["exp"].as_f64()) {
-        (Some(role), Some(expires)) => Ok((role.to_owned(), expires as i64)),
+        (Some(_), Some(expires)) => Ok((Caller::from_claims(claims), expires as i64)),
         _ => Err(refusal("InvalidJWTToken", "Fields `role` and `exp` are required in JWT")),
     }
 }
@@ -109,14 +120,23 @@ fn bearer(headers: &HeaderMap) -> &str {
 }
 
 impl Realtime {
-    pub fn new(config: &Config, jwt: Jwt) -> Self {
+    /// Follows the database in the background. Must run inside a Tokio runtime.
+    pub fn new(config: &Config, pool: PgPool, jwt: Jwt) -> Self {
+        let max_size = config.realtime_max_message_size;
+        let hub = Arc::new(Hub::new(max_size));
+        let feed = Arc::new(Feed::new(hub.clone(), config.database_url.as_str(), max_size));
+        let database = Database::new(pool, max_size);
+        let tasks = [tokio::spawn(database.clone().tend()), tokio::spawn(feed.clone().run())];
         Self {
-            hub: Arc::new(Hub::new(config.realtime_max_message_size)),
+            hub,
+            database,
+            feed,
+            _tasks: tasks.map(AbortOnDropHandle::new),
             jwt,
             connections: Connections::new(config.realtime_max_connections),
             allowances: Allowances::default(),
             max_events: config.realtime_max_events,
-            max_message_size: config.realtime_max_message_size,
+            max_message_size: max_size,
         }
     }
 
@@ -173,6 +193,8 @@ async fn connect(
     let (outbox, inbox) = Outbox::new(protocol, backlog, stopping.child_token());
     let connection = Connection {
         hub: realtime.hub.clone(),
+        database: realtime.database.clone(),
+        feed: realtime.feed.clone(),
         jwt: realtime.jwt.clone(),
         token: bearer(request.headers()).to_owned(),
         outbox: Arc::new(outbox),

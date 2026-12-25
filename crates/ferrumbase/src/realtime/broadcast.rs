@@ -1,5 +1,7 @@
 //! Broadcasting without a socket, one message or several to a request.
 
+use std::collections::HashMap;
+
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -9,8 +11,11 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
+use super::database::{BROADCAST, Unavailable};
 use super::frames::{Content, Payload};
+use super::hub::Topic;
 use super::{Realtime, Shared, bearer, verify};
+use crate::db::Caller;
 use crate::gateway::ClientAddr;
 
 /// They reach every subscriber's queue at once.
@@ -25,26 +30,35 @@ fn invalid(errors: Value) -> Response {
 }
 
 const TOO_LONG: &str = "Payload size exceeds tenant limit";
-const PRIVATE: &str = "Private channels are not supported by Ferrumbase";
 
 impl Realtime {
-    /// Checks the caller's token, and that it may send `count` messages now. A secret key's holder may always.
+    /// Whose request it is, if it may send `count` messages now. A secret key's holder may always.
     fn allow(
         &self,
         headers: &HeaderMap,
         address: Option<ClientAddr>,
         count: usize,
-    ) -> Result<(), Response> {
-        let (role, _) = verify(&self.jwt, bearer(headers))
+    ) -> Result<Caller, Response> {
+        let (caller, _) = verify(&self.jwt, bearer(headers))
             .map_err(|_| refuse(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
         let within = |address: ClientAddr| {
             self.allowances.take(address.0, self.max_events, count, Instant::now())
         };
-        if role == "service_role" || address.is_none_or(within) {
-            Ok(())
+        if caller.role == "service_role" || address.is_none_or(within) {
+            Ok(caller)
         } else {
             Err(refuse(StatusCode::TOO_MANY_REQUESTS, "You have exceeded your rate limit"))
         }
+    }
+}
+
+impl Realtime {
+    /// Whether policies let the caller broadcast to a private topic.
+    async fn lets(&self, caller: &Caller, topic: &str) -> Result<bool, Response> {
+        let asked = self.database.allows(caller, topic, &[], Some(BROADCAST)).await;
+        asked.map(|(_, may)| may).map_err(|Unavailable| {
+            refuse(StatusCode::UNPROCESSABLE_ENTITY, "Tenant database unavailable")
+        })
     }
 }
 
@@ -64,10 +78,7 @@ pub async fn one(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, Response> {
-    realtime.allow(&headers, address.map(|address| address.0), 1)?;
-    if query.private.as_deref() == Some("true") {
-        return Err(refuse(StatusCode::NOT_IMPLEMENTED, PRIVATE));
-    }
+    let caller = realtime.allow(&headers, address.map(|address| address.0), 1)?;
     if body.len() > realtime.max_message_size {
         return Err(invalid(json!({ "payload": [TOO_LONG] })));
     }
@@ -93,7 +104,10 @@ pub async fn one(
         let body = Json(json!({ "error": message }));
         return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, body).into_response());
     };
-    let topic = format!("realtime:{topic}");
+    let topic = Topic { private: query.private.as_deref() == Some("true"), name: topic };
+    if topic.private && !realtime.lets(&caller, &topic.name).await? {
+        return Err(refuse(StatusCode::FORBIDDEN, "Unauthorized"));
+    }
     realtime.hub.broadcast(&topic, None, &Payload::Broadcast(&event, content));
     Ok(StatusCode::ACCEPTED)
 }
@@ -112,7 +126,7 @@ pub async fn many(
         Value::Null => &[],
         _ => return Err(invalid(json!({ "messages": ["is invalid"] }))),
     };
-    realtime.allow(&headers, address.map(|address| address.0), messages.len())?;
+    let caller = realtime.allow(&headers, address.map(|address| address.0), messages.len())?;
     if messages.is_empty() {
         return Err(invalid(json!({ "messages": ["can't be blank"] })));
     }
@@ -125,16 +139,34 @@ pub async fn many(
     if problems.iter().any(|problems| !problems.is_empty()) {
         return Err(invalid(json!({ "messages": problems })));
     }
-    if messages.iter().any(|message| message["private"] == true) {
-        return Err(refuse(StatusCode::NOT_IMPLEMENTED, PRIVATE));
+    // As the reference does, those to topics the caller may not use are left out without a word.
+    let mut allowed = HashMap::new();
+    for message in messages.iter().filter(|message| is_private(message) == Some(true)) {
+        let topic = message["topic"].as_str().unwrap_or_default();
+        if !allowed.contains_key(topic) {
+            allowed.insert(topic, realtime.lets(&caller, topic).await?);
+        }
     }
     for message in messages {
-        let topic = format!("realtime:{}", message["topic"].as_str().unwrap_or_default());
+        let name = message["topic"].as_str().unwrap_or_default();
+        let topic = Topic { private: is_private(message) == Some(true), name: name.to_owned() };
+        if topic.private && !allowed[name] {
+            continue;
+        }
         let (event, payload) = (&message["event"], &message["payload"]);
         let whole = json!({ "type": "broadcast", "event": event, "payload": payload });
         realtime.hub.broadcast(&topic, None, &Payload::Json(&whole.to_string()));
     }
     Ok(StatusCode::ACCEPTED)
+}
+
+/// None when it says neither; words count too, as with the reference.
+fn is_private(message: &Value) -> Option<bool> {
+    match &message["private"] {
+        Value::Null => Some(false),
+        Value::Bool(private) => Some(*private),
+        word => word.as_str()?.parse().ok(),
+    }
 }
 
 /// What is wrong with a message, by field.
@@ -156,8 +188,7 @@ fn problems(message: &Value, max_size: usize) -> Map<String, Value> {
     if message["payload"].to_string().len() > max_size {
         problems.insert("payload".into(), json!([TOO_LONG]));
     }
-    let private = &message["private"];
-    if !private.is_null() && !private.is_boolean() {
+    if is_private(message).is_none() {
         problems.insert("private".into(), json!(["is invalid"]));
     }
     problems

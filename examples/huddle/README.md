@@ -21,7 +21,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button
 | Functions in the database | `join_list`, which an invitation calls                                                                                                       |
 | Storage                   | Photos in a private bucket, by signed link: cut to small squares for the list, whole in the task; large ones go up in pieces and resume      |
 | S3                        | `backup.ts` copies the photos that are not there yet into a directory, with Amazon's own client                                              |
-| Realtime                  | Who is here, who is typing, and others' changes as they happen                                                                               |
+| Realtime                  | Who is here and who is typing, in a private channel for a list's members; the database itself tells it of every change                       |
 | Edge Functions            | "Digest", a list's open tasks as text for a chat: `supabase/functions/digest`, TypeScript as Supabase runs it                                |
 | Types                     | `supabase/database.types.ts`, which `ferrumbase gen types typescript` wrote, checks the digest's queries                                     |
 | Handlers in Rust          | The calendar feed: `src/lib.rs`                                                                                                              |

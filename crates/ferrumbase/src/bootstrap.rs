@@ -8,6 +8,7 @@ use url::Url;
 const ROLES: &str = include_str!("../sql/roles.sql");
 const AUTH: &str = include_str!("../sql/auth.sql");
 const SCHEMAS: &str = include_str!("../sql/schemas.sql");
+const REALTIME: &str = include_str!("../sql/realtime.sql");
 
 /// Extensions whose work this server does itself, so that migrations need not have them.
 const ANSWERED: &[&str] = &["pg_graphql"];
@@ -58,6 +59,7 @@ pub async fn bootstrap(admin_url: &str, service_url: &Url) -> Result<(), Migrate
             .await?;
     }
     sqlx::raw_sql(SCHEMAS).execute(&mut *tx).await?;
+    sqlx::raw_sql(REALTIME).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }

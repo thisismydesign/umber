@@ -14,7 +14,7 @@
     "compat:auth": "node --test compat/auth/*.test.ts",
     "compat:restart": "node --test compat/restart.test.ts",
     "compat:import": "node --test compat/import.test.ts",
-    "compat:huddle": "node --test compat/huddle.test.ts",
+    "compat:huddle": "node --test --test-force-exit compat/huddle.test.ts",
     "compat:differential": "node --test compat/differential.test.ts",
     "compat:graphql": "node --test compat/graphql/differential.test.ts",
     "compat:meta": "node --test compat/meta/differential.test.ts",

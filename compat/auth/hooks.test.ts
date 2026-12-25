@@ -312,14 +312,14 @@ onBoth(
     });
 
     test("keep what they note, also when they say no", async () => {
-      await bench.sql(`create table public.notes (email text);
-        grant insert on public.notes to supabase_auth_admin`);
+      await bench.sql(`create table public.told (email text);
+        grant insert on public.told to supabase_auth_admin`);
       const no = `'{"error": {"http_code": 403, "message": "No"}}'`;
-      const note = "insert into public.notes values (event->'user'->>'email');";
+      const note = "insert into public.told values (event->'user'->>'email');";
       await say(bench, "before_user_created", `${note} return ${no};`);
       const email = bench.anyEmail();
       assert.equal((await bench.post("/signup", { email, password })).status, 403);
-      const { rows } = await bench.sql("select * from public.notes");
+      const { rows } = await bench.sql("select * from public.told");
       assert.deepEqual(rows, [{ email }]);
       // Some return their JSON as text.
       await bench.sql(`drop function public.before_user_created;

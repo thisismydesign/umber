@@ -26,7 +26,7 @@ app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 - **GraphQL** — `/graphql/v1`: collections, relationships and mutations as pg_graphql makes them, on a plain PostgreSQL.
 - **Storage** — `/storage/v1` on local disk: private and public buckets, signed links, resumable uploads, image transformation, S3, row security.
 - **Schema** — `/pg`: the database described and changed as by postgres-meta, for secret keys; `ferrumbase gen types typescript`.
-- **Realtime** — `/realtime/v1`: broadcast and presence over WebSocket.
+- **Realtime** — `/realtime/v1`: broadcast and presence over WebSocket, in public channels and in private ones by policy; broadcasts from the database.
 - **Functions** — `/functions/v1` for Rust handlers, processes of your own, or a `supabase/functions` directory on Deno.
 - **Database** — turns a plain PostgreSQL into one Supabase migrations run on.
 

@@ -7,11 +7,13 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use super::frames::{Payload, Protocol};
 
@@ -21,7 +23,7 @@ const OVERHEAD: usize = 64;
 /// The end of a connection's queue that others write to.
 pub struct Outbox {
     pub protocol: Protocol,
-    queue: UnboundedSender<Message>,
+    queue: UnboundedSender<Queued>,
     /// Bytes in the queue.
     waiting: AtomicUsize,
     max_bytes: usize,
@@ -29,8 +31,14 @@ pub struct Outbox {
     pub over: CancellationToken,
 }
 
+pub struct Queued {
+    pub message: Message,
+    /// Who it is for, and which transaction it is from, when the database made it: the member may know it already.
+    pub source: Option<(Member, u64)>,
+}
+
 /// The end a connection reads.
-pub struct Inbox(UnboundedReceiver<Message>);
+pub struct Inbox(UnboundedReceiver<Queued>);
 
 impl Outbox {
     pub fn new(protocol: Protocol, max_bytes: usize, over: CancellationToken) -> (Self, Inbox) {
@@ -38,7 +46,7 @@ impl Outbox {
         (Self { protocol, queue, waiting: AtomicUsize::new(0), max_bytes, over }, Inbox(waiting))
     }
 
-    fn put(&self, message: Message) {
+    fn put(&self, message: Queued) {
         let size = size(&message);
         if self.waiting.fetch_add(size, Ordering::Relaxed) + size > self.max_bytes {
             self.over.cancel();
@@ -52,28 +60,42 @@ impl Outbox {
 
 impl Inbox {
     /// Waits for a message, and takes whatever else waits already.
-    pub async fn take(&mut self, outbox: &Outbox) -> Vec<Message> {
+    pub async fn take(&mut self, outbox: &Outbox) -> Vec<Queued> {
         let first = self.0.recv().await;
         outbox.waiting.fetch_sub(first.as_ref().map_or(0, size), Ordering::Relaxed);
         first.into_iter().chain(self.take_waiting(outbox)).collect()
     }
 
-    pub fn take_waiting(&mut self, outbox: &Outbox) -> Vec<Message> {
+    pub fn take_waiting(&mut self, outbox: &Outbox) -> Vec<Queued> {
         let messages: Vec<_> = std::iter::from_fn(|| self.0.try_recv().ok()).collect();
         outbox.waiting.fetch_sub(messages.iter().map(size).sum(), Ordering::Relaxed);
         messages
     }
 }
 
-fn size(message: &Message) -> usize {
-    OVERHEAD + message.len()
+fn size(queued: &Queued) -> usize {
+    OVERHEAD + queued.message.len()
+}
+
+/// A name means two topics: only policies let anyone into the private one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Topic {
+    pub private: bool,
+    pub name: String,
+}
+
+impl Topic {
+    /// As clients call it.
+    pub fn on_the_wire(&self) -> String {
+        format!("realtime:{}", self.name)
+    }
 }
 
 /// Tells one stay in a topic from another, also of the same connection.
 pub type Member = u64;
 
 pub struct Hub {
-    rooms: Mutex<HashMap<String, Room>>,
+    rooms: Mutex<HashMap<Topic, Room>>,
     members: AtomicU64,
     /// Bytes of presence in a topic: everyone who joins is told all of it.
     max_presence: usize,
@@ -81,9 +103,16 @@ pub struct Hub {
 
 #[derive(Default)]
 struct Room {
-    members: HashMap<Member, Arc<Outbox>>,
+    members: HashMap<Member, Listener>,
     /// By the key each chose; several may share one, as a user's devices do.
     present: BTreeMap<String, Vec<Present>>,
+}
+
+/// A member's end of a topic, and what it may hear there.
+pub struct Listener {
+    pub outbox: Arc<Outbox>,
+    pub broadcasts: bool,
+    pub presence: bool,
 }
 
 struct Present {
@@ -131,31 +160,39 @@ fn presence_json<'a>(entries: impl Iterator<Item = (&'a String, &'a [Present])>)
 
 impl Room {
     /// Written once for each protocol, however many get it.
-    fn deliver(&self, except: Option<Member>, message: impl Fn(Protocol) -> Option<Message>) {
+    fn deliver(
+        &self,
+        transaction: Option<u64>,
+        to: impl Fn(Member, &Listener) -> bool,
+        message: impl Fn(Protocol) -> Option<Message>,
+    ) {
         let written = [OnceCell::new(), OnceCell::new()];
-        for (member, outbox) in &self.members {
-            if Some(*member) == except {
-                continue;
-            }
+        for (member, Listener { outbox, .. }) in
+            self.members.iter().filter(|(at, one)| to(**at, one))
+        {
             let once = &written[usize::from(outbox.protocol == Protocol::V2)];
             if let Some(message) = once.get_or_init(|| message(outbox.protocol)) {
-                outbox.put(message.clone());
+                let source = transaction.map(|transaction| (*member, transaction));
+                outbox.put(Queued { message: message.clone(), source });
             }
         }
     }
 
-    fn deliver_change(&self, topic: &str, key: &String, left: &[Present], joined: &[Present]) {
+    fn deliver_change(&self, topic: &Topic, key: &String, left: &[Present], joined: &[Present]) {
         let side = |metas: &[Present]| match metas {
             [] => "{}".to_owned(),
             metas => presence_json([(key, metas)].into_iter()),
         };
         let change = format!(r#"{{"joins":{},"leaves":{}}}"#, side(joined), side(left));
-        self.deliver(None, |protocol| {
-            Some(protocol.message("null", "null", topic, "presence_diff", &change))
-        });
+        let topic = topic.on_the_wire();
+        self.deliver(
+            None,
+            |_, listener| listener.presence,
+            |protocol| Some(protocol.message("null", "null", &topic, "presence_diff", &change)),
+        );
     }
 
-    fn untrack(&mut self, topic: &str, key: &String, member: Member) {
+    fn untrack(&mut self, topic: &Topic, key: &String, member: Member) {
         let Some(metas) = self.present.get_mut(key) else { return };
         let Some(at) = metas.iter().position(|one| one.member == member) else { return };
         let left = metas.swap_remove(at);
@@ -171,18 +208,27 @@ impl Hub {
         Self { rooms: Mutex::default(), members: AtomicU64::new(0), max_presence }
     }
 
-    fn rooms(&self) -> MutexGuard<'_, HashMap<String, Room>> {
+    fn rooms(&self) -> MutexGuard<'_, HashMap<Topic, Room>> {
         self.rooms.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn join(&self, topic: &str, outbox: Arc<Outbox>) -> Member {
+    pub fn join(&self, topic: &Topic, listener: Listener) -> Member {
         let member = self.members.fetch_add(1, Ordering::Relaxed);
         let mut rooms = self.rooms();
-        rooms.entry(topic.to_owned()).or_default().members.insert(member, outbox);
+        rooms.entry(topic.clone()).or_default().members.insert(member, listener);
         member
     }
 
-    pub fn leave(&self, topic: &str, key: &String, member: Member) {
+    /// Changes what a member may hear.
+    pub fn allow(&self, topic: &Topic, member: Member, broadcasts: bool, presence: bool) {
+        let mut rooms = self.rooms();
+        let listener = rooms.get_mut(topic).and_then(|room| room.members.get_mut(&member));
+        if let Some(listener) = listener {
+            (listener.broadcasts, listener.presence) = (broadcasts, presence);
+        }
+    }
+
+    pub fn leave(&self, topic: &Topic, key: &String, member: Member) {
         let mut rooms = self.rooms();
         let Some(room) = rooms.get_mut(topic) else { return };
         room.members.remove(&member);
@@ -192,14 +238,52 @@ impl Hub {
         }
     }
 
-    pub fn broadcast(&self, topic: &str, except: Option<Member>, broadcast: &Payload) {
+    pub fn broadcast(&self, topic: &Topic, except: Option<Member>, broadcast: &Payload) {
+        self.deliver(topic, None, "", broadcast, except);
+    }
+
+    /// A broadcast that has an id because the database made it.
+    pub fn announce(&self, topic: &Topic, id: Uuid, transaction: u64, broadcast: &Payload) {
+        let meta = format!(r#"{{"id":"{id}"}}"#);
+        self.deliver(topic, Some(transaction), &meta, broadcast, None);
+    }
+
+    fn deliver(
+        &self,
+        topic: &Topic,
+        transaction: Option<u64>,
+        meta: &str,
+        broadcast: &Payload,
+        except: Option<Member>,
+    ) {
         if let Some(room) = self.rooms().get(topic) {
-            room.deliver(except, |protocol| protocol.delivery(topic, broadcast));
+            let name = topic.on_the_wire();
+            room.deliver(
+                transaction,
+                |member, listener| listener.broadcasts && Some(member) != except,
+                |protocol| protocol.delivery(&name, broadcast, meta),
+            );
+        }
+    }
+
+    /// Gives those with much to read a moment to; not longer, for the others' sake.
+    pub async fn settle(&self) {
+        let crowded = || {
+            let rooms = self.rooms();
+            let outboxes = rooms.values().flat_map(|room| room.members.values());
+            let mut outboxes = outboxes.map(|listener| &listener.outbox);
+            outboxes.any(|outbox| outbox.waiting.load(Ordering::Relaxed) > outbox.max_bytes / 2)
+        };
+        for _ in 0..50 {
+            if !crowded() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
     /// Everyone present in a topic, as clients keep it.
-    pub fn presence(&self, topic: &str) -> String {
+    pub fn presence(&self, topic: &Topic) -> String {
         let rooms = self.rooms();
         let present = rooms.get(topic).into_iter().flat_map(|room| &room.present);
         presence_json(present.map(|(key, metas)| (key, &metas[..])))
@@ -207,7 +291,7 @@ impl Hub {
 
     /// Makes `payload`, a JSON object, the member's state under `key`, which MUST be the same every time. False when
     /// the topic holds too much already.
-    pub fn track(&self, topic: &str, key: &String, member: Member, payload: String) -> bool {
+    pub fn track(&self, topic: &Topic, key: &String, member: Member, payload: String) -> bool {
         let mut rooms = self.rooms();
         let Some(room) = rooms.get_mut(topic) else { return true };
         let mut now = Present {
@@ -236,13 +320,13 @@ impl Hub {
         true
     }
 
-    pub fn untrack(&self, topic: &str, key: &String, member: Member) {
+    pub fn untrack(&self, topic: &Topic, key: &String, member: Member) {
         if let Some(room) = self.rooms().get_mut(topic) {
             room.untrack(topic, key, member);
         }
     }
 
-    #[cfg(test)]
+    /// Whether nobody is in any topic.
     pub fn is_empty(&self) -> bool {
         self.rooms().is_empty()
     }
@@ -253,20 +337,70 @@ mod tests {
     use super::super::frames::Content;
     use super::*;
 
+    fn topic() -> Topic {
+        Topic { private: false, name: "t".into() }
+    }
+
+    fn listener(outbox: &Arc<Outbox>) -> Listener {
+        Listener { outbox: outbox.clone(), broadcasts: true, presence: true }
+    }
+
     #[tokio::test]
     async fn leaves_out_who_cannot_be_told() {
         let hub = Hub::new(1000);
         let member = |protocol| {
             let (outbox, inbox) = Outbox::new(protocol, 1000, CancellationToken::new());
             let outbox = Arc::new(outbox);
-            (hub.join("t", outbox.clone()), outbox, inbox)
+            (hub.join(&topic(), listener(&outbox)), outbox, inbox)
         };
         let (_, old, mut to_old) = member(Protocol::V1);
         let (_, new, mut to_new) = member(Protocol::V2);
-        hub.broadcast("t", None, &Payload::Broadcast("e", Content::Bytes(b"x")));
-        hub.broadcast("t", None, &Payload::Json("{}"));
+        hub.broadcast(&topic(), None, &Payload::Broadcast("e", Content::Bytes(b"x")));
+        hub.broadcast(&topic(), None, &Payload::Json("{}"));
         assert_eq!((to_old.take(&old).await.len(), to_new.take(&new).await.len()), (1, 2));
         assert_eq!(new.waiting.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn tells_each_what_it_may_hear() {
+        let hub = Hub::new(1000);
+        let (outbox, mut inbox) = Outbox::new(Protocol::V2, 1000, CancellationToken::new());
+        let outbox = Arc::new(outbox);
+        let id = Uuid::new_v4();
+        let member = hub.join(&topic(), listener(&outbox));
+        let say = || hub.announce(&topic(), id, 7, &Payload::Broadcast("e", Content::Json("{}")));
+        say();
+        let heard = inbox.take_waiting(&outbox);
+        assert_eq!(heard[0].source, Some((member, 7)));
+        assert!(heard[0].message.to_string().contains(&id.to_string()));
+        hub.track(&topic(), &"k".into(), member, "{}".into());
+        assert_eq!(inbox.take_waiting(&outbox).len(), 1);
+        hub.allow(&topic(), member, false, false);
+        say();
+        hub.untrack(&topic(), &"k".into(), member);
+        let private = Topic { private: true, ..topic() };
+        hub.allow(&private, member, true, true);
+        hub.broadcast(&private, None, &Payload::Json("{}"));
+        assert_eq!(inbox.take_waiting(&outbox).len(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_those_with_much_to_read_but_not_for_ever() {
+        let hub = Arc::new(Hub::new(1000));
+        let (outbox, mut inbox) = Outbox::new(Protocol::V2, 1000, CancellationToken::new());
+        let outbox = Arc::new(outbox);
+        hub.join(&topic(), listener(&outbox));
+        let since = tokio::time::Instant::now();
+        hub.settle().await;
+        assert_eq!(since.elapsed().as_millis(), 0);
+        hub.broadcast(&topic(), None, &Payload::Json(&format!("\"{}\"", "x".repeat(500))));
+        hub.settle().await;
+        assert_eq!(since.elapsed().as_millis(), 250);
+        let settling = tokio::spawn(async move { hub.settle().await });
+        tokio::time::sleep(Duration::from_millis(7)).await;
+        inbox.take(&outbox).await;
+        settling.await.unwrap();
+        assert_eq!(since.elapsed().as_millis(), 260);
     }
 
     #[test]
@@ -276,22 +410,22 @@ mod tests {
         for n in 0..20 {
             let over = CancellationToken::new();
             let (outbox, _inbox) = Outbox::new(Protocol::V2, usize::MAX, over);
-            let member = hub.join("t", Arc::new(outbox));
+            let member = hub.join(&topic(), listener(&Arc::new(outbox)));
             let key = "k".to_owned();
-            assert_eq!(hub.track("t", &key, member, state.clone()), n < 16);
+            assert_eq!(hub.track(&topic(), &key, member, state.clone()), n < 16);
             // What is there already does not count against its own replacement.
-            assert_eq!(hub.track("t", &key, member, state.clone()), n < 16);
+            assert_eq!(hub.track(&topic(), &key, member, state.clone()), n < 16);
         }
-        assert_eq!(hub.presence("t").matches("phx_ref").count(), 16);
+        assert_eq!(hub.presence(&topic()).matches("phx_ref").count(), 16);
     }
 
     #[test]
     fn knows_nothing_of_a_topic_nobody_is_in() {
         let (hub, key) = (Hub::new(1000), "k".to_owned());
-        hub.broadcast("t", None, &Payload::Json("{}"));
-        hub.track("t", &key, 0, "{}".into());
-        hub.untrack("t", &key, 0);
-        hub.leave("t", &key, 0);
-        assert_eq!((hub.presence("t"), hub.is_empty()), ("{}".into(), true));
+        hub.broadcast(&topic(), None, &Payload::Json("{}"));
+        hub.track(&topic(), &key, 0, "{}".into());
+        hub.untrack(&topic(), &key, 0);
+        hub.leave(&topic(), &key, 0);
+        assert_eq!((hub.presence(&topic()), hub.is_empty()), ("{}".into(), true));
     }
 }

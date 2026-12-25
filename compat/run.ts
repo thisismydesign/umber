@@ -17,7 +17,7 @@ if (!backend || !(external || backend in BACKENDS)) {
 const functions = resolve(import.meta.dirname, "supabase/functions");
 const stack = external ? undefined : await start(backend as Backend, { functions });
 const files = patterns.length ? patterns : globSync("compat/tests/*.test.ts").sort();
-const tests = spawn(process.execPath, ["--test", ...files], {
+const tests = spawn(process.execPath, ["--test", "--test-force-exit", ...files], {
   stdio: "inherit",
   env: {
     ...process.env,

@@ -16,10 +16,13 @@ use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::database::{BROADCAST, Database, PRESENCE, Snapshot, Stored, Unavailable};
+use super::feed::Feed;
 use super::frames::{Frame, Payload, pieces};
-use super::hub::{Hub, Inbox, Member, Outbox};
+use super::hub::{Hub, Inbox, Listener, Member, Outbox, Queued, Topic};
 use super::rate::Allowance;
 use super::{Refusal, verify};
+use crate::db::Caller;
 use crate::jwt::Jwt;
 
 /// Clients send a heartbeat every 25 seconds.
@@ -37,11 +40,16 @@ const MAX_NAME: usize = 255;
 const MAX_PRESENCE: usize = 16 * 1024;
 const PRESENCE_WINDOW: Duration = Duration::from_secs(30);
 const PRESENCE_CHANGES: u32 = 5;
+/// How long a client that asked waits to be told that the database's broadcasts will reach it.
+const FEED_PATIENCE: Duration = Duration::from_secs(60);
+const UNANSWERED: &str = "Realtime was unable to connect to the project database";
 const TOO_MANY: &str = "Too many messages per second";
 const NEVER: Duration = Duration::from_secs(365 * 24 * 3600);
 
 pub struct Connection {
     pub hub: Arc<Hub>,
+    pub database: Database,
+    pub feed: Arc<Feed>,
     pub jwt: Jwt,
     /// What a channel uses that brings no token of its own.
     pub token: String,
@@ -50,7 +58,38 @@ pub struct Connection {
     pub max_events: u32,
 }
 
+/// Whose token a channel uses; channels that joined with the same share it.
+struct Identity {
+    token: String,
+    caller: Caller,
+    expires: Instant,
+}
+
+/// What a private channel's policies allowed, for as long as its token is the same. What is not known yet is asked when
+/// it matters.
+#[derive(Clone, Copy)]
+struct Rights {
+    broadcasts: bool,
+    presence: Option<bool>,
+    broadcast: Option<bool>,
+    be_present: Option<bool>,
+}
+
+impl Rights {
+    const ALL: Self = Self {
+        broadcasts: true,
+        presence: Some(true),
+        broadcast: Some(true),
+        be_present: Some(true),
+    };
+
+    fn sees_presence(&self) -> bool {
+        self.presence == Some(true)
+    }
+}
+
 struct Channel {
+    topic: Topic,
     join_ref: String,
     member: Member,
     /// Answer broadcasts.
@@ -61,11 +100,19 @@ struct Channel {
     key: String,
     /// Presence changes since the window began.
     changes: (Instant, u32),
-    expires: Instant,
+    identity: Arc<Identity>,
+    rights: Rights,
+    /// Up to where it was told the past when it joined. What that held is not told again, also if it was left out for
+    /// being too much.
+    past: Option<Snapshot>,
+    /// Until when it waits to hear that the database's broadcasts are being followed.
+    awaits_feed: Option<Instant>,
 }
 
 struct Session {
     connection: Connection,
+    /// The last one seen, which the next channel is likely to have too.
+    identity: Option<Arc<Identity>>,
     channels: HashMap<String, Channel>,
     allowance: Allowance,
     /// Written once the message that asked for them has been dealt with.
@@ -79,6 +126,10 @@ fn yes(value: &Value) -> bool {
     value
         .as_bool()
         .unwrap_or_else(|| value.as_str().is_some_and(|text| text.eq_ignore_ascii_case("true")))
+}
+
+fn not_allowed(topic: &Topic) -> String {
+    format!("You do not have permissions to read from this Channel topic: {}", topic.name)
 }
 
 fn unsupported(what: &str) -> String {
@@ -95,14 +146,8 @@ impl Connection {
     ) {
         let (mut sink, mut stream) = (pin!(sink), pin!(stream));
         let now = Instant::now();
-        let mut session = Session {
-            allowance: Allowance::full(self.max_events, now),
-            channels: HashMap::new(),
-            replies: vec![],
-            heard: now,
-            vacant: now,
-            connection: self,
-        };
+        let mut feed = self.feed.up.subscribe();
+        let mut session = Session::new(self, now);
         let outbox = session.connection.outbox.clone();
         let farewell = loop {
             tokio::select! {
@@ -117,13 +162,14 @@ impl Connection {
                         break Some((CloseCode::Away, "No channels joined"));
                     }
                 }
-                messages = inbox.take(&outbox) => session.replies = messages,
+                Ok(()) = feed.changed() => {}
+                messages = inbox.take(&outbox) => session.replies = session.untold(messages),
                 message = stream.next() => match message {
                     None => break None,
                     Some(Ok(message)) => {
                         // What came before it is told before the answer, which takes it as known.
-                        session.replies = inbox.take_waiting(&outbox);
-                        if !session.hear(&message, Instant::now()) {
+                        session.replies = session.untold(inbox.take_waiting(&outbox));
+                        if !session.hear(&message, Instant::now()).await {
                             break Some((CloseCode::Policy, TOO_MANY));
                         }
                     }
@@ -135,6 +181,9 @@ impl Connection {
             }
             if outbox.over.is_cancelled() {
                 break Some((CloseCode::Policy, "Too slow to take its messages"));
+            }
+            if *feed.borrow() {
+                session.tell_of_feed();
             }
             let write = async {
                 for piece in std::mem::take(&mut session.replies).into_iter().flat_map(pieces) {
@@ -150,8 +199,8 @@ impl Connection {
                 break None;
             }
         };
-        for (topic, channel) in &session.channels {
-            session.connection.hub.leave(topic, &channel.key, channel.member);
+        for channel in session.channels.values() {
+            session.connection.hub.leave(&channel.topic, &channel.key, channel.member);
         }
         if let Some((code, reason)) = farewell {
             let close = Message::Close(Some(CloseFrame { code, reason: reason.into() }));
@@ -164,23 +213,109 @@ impl Connection {
     }
 }
 
+impl Connection {
+    /// What someone may hear in a private channel.
+    async fn ask(
+        &self,
+        caller: &Caller,
+        topic: &Topic,
+        presence: bool,
+    ) -> Result<Rights, Unavailable> {
+        let hear = if presence { &[BROADCAST, PRESENCE][..] } else { &[BROADCAST] };
+        let (hears, _) = self.database.allows(caller, &topic.name, hear, None).await?;
+        Ok(Rights {
+            broadcasts: hears[0],
+            presence: hears.get(1).copied(),
+            broadcast: None,
+            be_present: None,
+        })
+    }
+
+    /// The past a client asks for when it joins a private channel, up to where the present begins.
+    async fn missed(
+        &self,
+        topic: &Topic,
+        replay: &Value,
+    ) -> Result<(Vec<Stored>, Option<Snapshot>), String> {
+        let number = |field: &str, default: i64| match &replay[field] {
+            Value::Null => Some(default),
+            value => value.as_i64(),
+        };
+        let (Some(since), Some(limit)) = (number("since", 0), number("limit", i64::MAX)) else {
+            return Err("UnableToReplayMessages: Replay params are not valid".into());
+        };
+        let unable = "UnableToReplayMessages: Realtime was unable to replay messages";
+        if !self.feed.is_up().await {
+            return Err(unable.into());
+        }
+        self.database.replay(&topic.name, since, limit).await.map_err(|error| {
+            tracing::error!(%error, "cannot replay broadcasts");
+            unable.into()
+        })
+    }
+}
+
 impl Session {
+    fn new(connection: Connection, now: Instant) -> Self {
+        Self {
+            identity: None,
+            allowance: Allowance::full(connection.max_events, now),
+            channels: HashMap::new(),
+            replies: vec![],
+            heard: now,
+            vacant: now,
+            connection,
+        }
+    }
+
+    /// Without what a channel was told when it joined.
+    fn untold(&self, messages: Vec<Queued>) -> Vec<Message> {
+        let told = |(member, transaction)| {
+            let mut own = self.channels.values().filter(|channel| channel.member == member);
+            own.any(|own| own.past.as_ref().is_some_and(|past| past.holds(transaction)))
+        };
+        let new = messages.into_iter().filter(|queued| !queued.source.is_some_and(told));
+        new.map(|queued| queued.message).collect()
+    }
+
     /// When something is next due that no message brings.
     fn deadline(&self) -> Instant {
         let vacancy = self.channels.is_empty().then_some(self.vacant + VACANCY);
-        let expiries = self.channels.values().map(|channel| channel.expires);
-        expiries.chain(vacancy).chain([self.heard + SILENCE]).min().unwrap_or(self.heard)
+        let expiries = self.channels.values().map(|channel| channel.identity.expires);
+        let feeds = self.channels.values().filter_map(|channel| channel.awaits_feed);
+        expiries
+            .chain(feeds)
+            .chain(vacancy)
+            .chain([self.heard + SILENCE])
+            .min()
+            .unwrap_or(self.heard)
     }
 
     fn expire(&mut self, now: Instant) {
-        let over = self.channels.iter().filter(|(_, channel)| channel.expires <= now);
-        for topic in over.map(|(topic, _)| topic.clone()).collect::<Vec<_>>() {
-            self.shut(&topic, "Token has expired");
+        let reason = |channel: &Channel| {
+            if channel.identity.expires <= now {
+                Some("Token has expired")
+            } else {
+                let overdue = channel.awaits_feed.is_some_and(|until| until <= now);
+                overdue.then_some("Replication connection was not established in time")
+            }
+        };
+        let over = self.channels.iter().filter_map(|(topic, c)| Some((topic.clone(), reason(c)?)));
+        for (topic, reason) in over.collect::<Vec<_>>() {
+            self.shut(&topic, reason);
+        }
+    }
+
+    fn tell_of_feed(&mut self) {
+        let waiting = self.channels.iter_mut();
+        let waiting = waiting.filter_map(|(topic, c)| c.awaits_feed.take().map(|_| topic.clone()));
+        for topic in waiting.collect::<Vec<_>>() {
+            self.send_system(&topic, "ok", "Replication connection established");
         }
     }
 
     /// Deals with a message; false when the client sends more than it may.
-    fn hear(&mut self, message: &Message, now: Instant) -> bool {
+    async fn hear(&mut self, message: &Message, now: Instant) -> bool {
         self.heard = now;
         let within = self.allowance.take(self.connection.max_events, 1, now);
         let Some(frame) = self.connection.outbox.protocol.read(message) else { return within };
@@ -190,7 +325,7 @@ impl Session {
         }
         match (frame.topic.as_str(), frame.event.as_str()) {
             ("phoenix", "heartbeat") => self.reply(&frame, "ok", "{}"),
-            (topic, "phx_join") if topic.starts_with("realtime:") => self.join(&frame, now),
+            (topic, "phx_join") if topic.starts_with("realtime:") => self.join(&frame, now).await,
             (topic, "phx_leave") => {
                 // One meant for an earlier stay says nothing about this one.
                 let now = self.channels.get(topic).map(|channel| &channel.join_ref);
@@ -199,7 +334,7 @@ impl Session {
                     self.close(topic);
                 }
             }
-            _ => self.speak(&frame, now),
+            _ => self.speak(&frame, now).await,
         }
         true
     }
@@ -222,7 +357,7 @@ impl Session {
     /// Ends a channel, if it is there, and tells the client that it has ended.
     fn close(&mut self, topic: &str) -> bool {
         let Some(channel) = self.channels.remove(topic) else { return false };
-        self.connection.hub.leave(topic, &channel.key, channel.member);
+        self.connection.hub.leave(&channel.topic, &channel.key, channel.member);
         self.vacant = Instant::now();
         self.send(&channel.join_ref, &channel.join_ref, topic, "phx_close", "{}");
         true
@@ -230,27 +365,33 @@ impl Session {
 
     /// Ends a channel for a reason the client did not ask for.
     fn shut(&mut self, topic: &str, reason: &str) -> bool {
-        if let Some(channel) = self.channels.get(topic) {
-            let join_ref = channel.join_ref.clone();
-            let name = topic.strip_prefix("realtime:");
-            let payload = json!({
-                "extension": "system", "status": "error", "message": reason, "channel": name,
-            });
-            self.send(&join_ref, "null", topic, "system", &payload.to_string());
-        }
+        self.send_system(topic, "error", reason);
         self.close(topic)
     }
 
-    fn join(&mut self, frame: &Frame, now: Instant) {
+    fn send_system(&mut self, topic: &str, status: &str, message: &str) {
+        let Some(Channel { join_ref, topic: Topic { name, .. }, .. }) = self.channels.get(topic)
+        else {
+            return;
+        };
+        let payload = json!({
+            "extension": "system", "status": status, "message": message, "channel": name,
+        });
+        self.send(&join_ref.clone(), "null", topic, "system", &payload.to_string());
+    }
+
+    async fn join(&mut self, frame: &Frame<'_>, now: Instant) {
         let topic = &frame.topic;
         self.close(topic);
-        match self.admit(frame, now) {
-            Ok(channel) => {
-                let (presence, join_ref) = (channel.presence, channel.join_ref.clone());
+        match self.admit(frame, now).await {
+            Ok((channel, missed)) => {
+                let presence = channel.presence;
                 self.channels.insert(topic.clone(), channel);
+                self.connection.feed.wanted.notify_one();
                 self.reply(frame, "ok", r#"{"postgres_changes":[]}"#);
+                self.replies.extend(missed);
                 if presence {
-                    self.tell_presence(topic, &join_ref);
+                    self.tell_presence(topic);
                 }
             }
             Err(reason) => {
@@ -259,12 +400,20 @@ impl Session {
         }
     }
 
-    fn tell_presence(&mut self, topic: &str, join_ref: &str) {
-        let state = self.connection.hub.presence(topic);
-        self.send(join_ref, "null", topic, "presence_state", &state);
+    fn tell_presence(&mut self, topic: &str) {
+        let Some(channel) = self.channels.get(topic).filter(|c| c.rights.sees_presence()) else {
+            return;
+        };
+        let state = self.connection.hub.presence(&channel.topic);
+        self.send(&channel.join_ref.clone(), "null", topic, "presence_state", &state);
     }
 
-    fn admit(&self, frame: &Frame, now: Instant) -> Result<Channel, String> {
+    /// The channel, and the broadcasts it asked to hear again.
+    async fn admit(
+        &mut self,
+        frame: &Frame<'_>,
+        now: Instant,
+    ) -> Result<(Channel, Vec<Message>), String> {
         if frame.topic == "realtime:" {
             return Err("TopicNameRequired: You must provide a topic name".into());
         }
@@ -282,18 +431,20 @@ impl Session {
         if changes || !config.is_object() {
             return Err(unsupported("Watching tables for changes is"));
         }
-        if yes(&config["private"]) {
-            return Err(unsupported("Private channels are"));
-        }
-        if !config["broadcast"]["replay"].is_null() {
+        let topic = Topic {
+            private: yes(&config["private"]),
+            name: frame.topic["realtime:".len()..].to_owned(),
+        };
+        let replay = &config["broadcast"]["replay"];
+        if !replay.is_null() && !topic.private {
             let reason = "UnableToReplayMessages: Replay is not allowed for public channels";
             return Err(reason.into());
         }
         // Older clients say `user_token`.
         let token = wanted["access_token"].as_str().or(wanted["user_token"].as_str());
         let token = token.filter(|token| !token.starts_with("sb_"));
-        let expires = self
-            .expiry(token.unwrap_or(&self.connection.token), now)
+        let identity = self
+            .identify(token, now)
             .map_err(|refusal| format!("{}: {}", refusal.code, refusal.message))?;
         let key = match &config["presence"]["key"] {
             Value::String(key) if !key.is_empty() => key.clone(),
@@ -303,28 +454,145 @@ impl Session {
         if key.len() > MAX_NAME {
             return Err(format!("InvalidJoinPayload: A presence key has at most {MAX_NAME} bytes"));
         }
-        let member = self.connection.hub.join(&frame.topic, self.connection.outbox.clone());
-        Ok(Channel {
+        let presence = yes(&config["presence"]["enabled"]);
+        let mut rights = Rights::ALL;
+        if topic.private {
+            let unanswered = |_| format!("UnableToConnectToProject: {UNANSWERED}");
+            rights = self
+                .connection
+                .ask(&identity.caller, &topic, presence)
+                .await
+                .map_err(unanswered)?;
+            let nothing = !rights.broadcasts && !rights.sees_presence();
+            if nothing || (!rights.broadcasts && !replay.is_null()) {
+                return Err(format!("Unauthorized: {}", not_allowed(&topic)));
+            }
+        }
+        let listener = Listener {
+            outbox: self.connection.outbox.clone(),
+            broadcasts: rights.broadcasts,
+            presence: rights.sees_presence(),
+        };
+        let member = self.connection.hub.join(&topic, listener);
+        // From within the room, where what is said meanwhile waits: nothing falls between the past and the present.
+        let (missed, past) = if replay.is_null() {
+            (vec![], None)
+        } else {
+            let missed = self.connection.missed(&topic, replay).await;
+            missed.inspect_err(|_| self.connection.hub.leave(&topic, &key, member))?
+        };
+        let protocol = self.connection.outbox.protocol;
+        let missed = missed.iter().filter_map(|message| {
+            let meta = json!({ "id": message.id, "replayed": true }).to_string();
+            protocol.delivery(&frame.topic, &message.payload()?, &meta)
+        });
+        let awaits_feed = yes(&config["broadcast"]["replication_ready"]);
+        let channel = Channel {
+            topic,
+            rights,
+            past,
+            awaits_feed: awaits_feed.then(|| now + FEED_PATIENCE),
             join_ref: frame.join_ref.clone(),
             member,
             ack: yes(&config["broadcast"]["ack"]),
             echo: yes(&config["broadcast"]["self"]),
-            presence: yes(&config["presence"]["enabled"]),
+            presence,
             key,
             changes: (now, 0),
-            expires,
-        })
+            identity,
+        };
+        Ok((channel, missed.collect()))
     }
 
-    fn expiry(&self, token: &str, now: Instant) -> Result<Instant, Refusal> {
-        let left = verify(&self.connection.jwt, token)?.1 - chrono::Utc::now().timestamp();
-        Ok(now + Duration::from_secs(left.try_into().unwrap_or(0)).min(NEVER))
+    /// Whose a token is; the socket's own without one.
+    fn identify(&mut self, token: Option<&str>, now: Instant) -> Result<Arc<Identity>, Refusal> {
+        let token = token.unwrap_or(&self.connection.token);
+        if let Some(last) =
+            self.identity.as_ref().filter(|last| last.token == token && last.expires > now)
+        {
+            return Ok(last.clone());
+        }
+        let (caller, expires) = verify(&self.connection.jwt, token)?;
+        let left = expires - chrono::Utc::now().timestamp();
+        let expires = now + Duration::from_secs(left.try_into().unwrap_or(0)).min(NEVER);
+        let identity = Arc::new(Identity { token: token.to_owned(), caller, expires });
+        self.identity = Some(identity.clone());
+        Ok(identity)
+    }
+
+    /// Goes on with a new token, unless it may hear less than the one before.
+    async fn renew(&mut self, topic: &str, token: &str, now: Instant) {
+        let identity = match self.identify(Some(token), now) {
+            Ok(identity) => identity,
+            Err(refusal) => {
+                self.shut(topic, refusal.message);
+                return;
+            }
+        };
+        let Some(channel) = self.channels.get_mut(topic) else { return };
+        if channel.topic.private && channel.identity.token != token {
+            let (before, room) = (channel.rights, &channel.topic);
+            let asked = self.connection.ask(&identity.caller, room, channel.presence).await;
+            let Ok(rights) = asked else {
+                self.shut(topic, UNANSWERED);
+                return;
+            };
+            if !rights.broadcasts && !rights.sees_presence() {
+                let reason = not_allowed(room);
+                self.shut(topic, &reason);
+                return;
+            }
+            if before.broadcasts && !rights.broadcasts
+                || before.sees_presence() && rights.presence == Some(false)
+            {
+                let reason = "You no longer have permission to read from this Channel topic: ";
+                let reason = format!("{reason}{}", room.name);
+                self.shut(topic, &reason);
+                return;
+            }
+            let sees_presence = rights.sees_presence();
+            self.connection.hub.allow(room, channel.member, rights.broadcasts, sees_presence);
+            channel.rights = rights;
+        }
+        channel.identity = identity;
+    }
+
+    /// Whether the client may broadcast.
+    async fn may_broadcast(&mut self, topic: &str) -> Result<bool, Unavailable> {
+        let Some(channel) = self.channels.get_mut(topic) else { return Ok(false) };
+        if channel.rights.broadcast.is_none() {
+            let (caller, name) = (&channel.identity.caller, &channel.topic.name);
+            let asked = self.connection.database.allows(caller, name, &[], Some(BROADCAST));
+            channel.rights.broadcast = Some(asked.await?.1);
+        }
+        Ok(channel.rights.broadcast == Some(true))
+    }
+
+    /// Whether the client may be present. Then it also begins to see who is, if it may.
+    async fn may_be_present(&mut self, topic: &str) -> Result<bool, Unavailable> {
+        let Some(channel) = self.channels.get_mut(topic) else { return Ok(false) };
+        if channel.rights.be_present.is_none() {
+            let (caller, name) = (&channel.identity.caller, &channel.topic.name);
+            let hear = if channel.rights.presence.is_none() { &[PRESENCE][..] } else { &[] };
+            let asked = self.connection.database.allows(caller, name, hear, Some(PRESENCE));
+            let (hears, may) = asked.await?;
+            channel.rights.presence = channel.rights.presence.or(hears.first().copied());
+            channel.rights.be_present = Some(may);
+            let sees = channel.rights.sees_presence();
+            self.connection.hub.allow(
+                &channel.topic,
+                channel.member,
+                channel.rights.broadcasts,
+                sees,
+            );
+        }
+        Ok(channel.rights.be_present == Some(true))
     }
 
     /// What is said within a channel.
-    fn speak(&mut self, frame: &Frame, now: Instant) {
+    async fn speak(&mut self, frame: &Frame<'_>, now: Instant) {
         let topic = frame.topic.as_str();
-        let Some(channel) = self.channels.get_mut(topic) else {
+        let Some(channel) = self.channels.get(topic) else {
             let reason = r#"{"reason":"unmatched topic"}"#;
             return self.answer("null", &frame.reference, topic, "error", reason);
         };
@@ -337,26 +605,26 @@ impl Session {
             }
             ("broadcast", broadcast) => {
                 let except = (!channel.echo).then_some(channel.member);
-                let ack = channel.ack;
-                self.connection.hub.broadcast(topic, except, broadcast);
+                let (ack, room) = (channel.ack, channel.topic.clone());
+                let (status, response) = match self.may_broadcast(topic).await {
+                    Ok(true) => {
+                        self.connection.hub.broadcast(&room, except, broadcast);
+                        ("ok", "{}")
+                    }
+                    Ok(false) => ("error", r#"{"error":"unauthorized"}"#),
+                    Err(Unavailable) => ("error", r#"{"error":"unable_to_connect_to_project"}"#),
+                };
                 if ack {
-                    self.reply(frame, "ok", "{}");
+                    self.reply(frame, status, response);
                 }
             }
-            ("presence", Payload::Json(payload)) => self.be_present(frame, payload, now),
+            ("presence", Payload::Json(payload)) => self.be_present(frame, payload, now).await,
             ("access_token", Payload::Json(payload)) => {
                 let payload: Value = serde_json::from_str(payload).unwrap_or_default();
                 let token = payload["access_token"].as_str();
                 // A key is no session; whoever has none keeps what they joined with.
                 if let Some(token) = token.filter(|token| !token.starts_with("sb_")) {
-                    match self.expiry(token, now) {
-                        Ok(expires) => {
-                            self.channels.entry(topic.into()).and_modify(|c| c.expires = expires);
-                        }
-                        Err(refusal) => {
-                            self.shut(topic, refusal.message);
-                        }
-                    }
+                    self.renew(topic, token, now).await;
                 }
             }
             // The reference says nothing to these either.
@@ -364,7 +632,7 @@ impl Session {
         }
     }
 
-    fn be_present(&mut self, frame: &Frame, payload: &str, now: Instant) {
+    async fn be_present(&mut self, frame: &Frame<'_>, payload: &str, now: Instant) {
         #[derive(Deserialize)]
         struct Change<'a> {
             event: Option<String>,
@@ -385,7 +653,6 @@ impl Session {
             self.shut(topic, "Client presence rate limit exceeded");
             return;
         }
-        let (hub, key, member) = (&self.connection.hub, &channel.key, channel.member);
         match event.to_ascii_lowercase().as_str() {
             "track" => {
                 let payload = change.payload.map_or("{}", RawValue::get);
@@ -401,19 +668,24 @@ impl Session {
                     self.shut(topic, "Track message size exceeded");
                     return;
                 }
-                if !hub.track(topic, key, member, payload) {
+                if !matches!(self.may_be_present(topic).await, Ok(true)) {
+                    return self.reply(frame, "error", "{}");
+                }
+                let Some(channel) = self.channels.get_mut(topic) else { return };
+                let Channel { topic: room, key, member, .. } = &*channel;
+                if !self.connection.hub.track(room, key, *member, payload) {
                     let reason = r#"{"reason":"Too much presence in this channel"}"#;
                     return self.reply(frame, "error", reason);
                 }
                 let joined = !std::mem::replace(&mut channel.presence, true);
                 self.reply(frame, "ok", "{}");
                 if joined {
-                    let join_ref = self.channels[topic].join_ref.clone();
-                    self.tell_presence(topic, &join_ref);
+                    self.tell_presence(topic);
                 }
             }
             "untrack" => {
-                hub.untrack(topic, key, member);
+                let Channel { topic: room, key, member, .. } = &*channel;
+                self.connection.hub.untrack(room, key, *member);
                 self.reply(frame, "ok", "{}");
             }
             _ => self.reply(frame, "error", "{}"),
@@ -434,12 +706,34 @@ mod tests {
 
     const SECRET: &str = "a-secret-for-tests-that-is-long-enough";
 
+    fn a() -> Topic {
+        Topic { private: false, name: "a".into() }
+    }
+
+    /// Without a database.
+    fn connection(outbox: Arc<Outbox>) -> Connection {
+        let jwt = Jwt::new(SECRET, &[], &Default::default());
+        let hub = Arc::new(Hub::new(1000));
+        let nowhere = "postgres://nobody@127.0.0.1:1/none";
+        let pool = sqlx::PgPool::connect_lazy(nowhere).unwrap();
+        Connection {
+            hub: hub.clone(),
+            database: Database::new(pool, 1000),
+            feed: Arc::new(Feed::new(hub, nowhere, 1000)),
+            token: jwt.sign(&json!({ "role": "anon", "exp": i64::from(u32::MAX) * 9 })),
+            jwt,
+            outbox,
+            max_events: 100,
+        }
+    }
+
     /// A client whose socket is two queues, so that time can be made to pass.
     struct Client {
         says: UnboundedSender<Message>,
         hears: UnboundedReceiver<Message>,
         hub: Arc<Hub>,
         jwt: Jwt,
+        feed: Arc<Feed>,
         stopping: CancellationToken,
         served: JoinHandle<()>,
     }
@@ -450,15 +744,9 @@ mod tests {
             let (heard, hears) = unbounded_channel();
             let stopping = CancellationToken::new();
             let (outbox, inbox) = Outbox::new(Protocol::V2, max_bytes, stopping.child_token());
-            let jwt = Jwt::new(SECRET, &[], &Default::default());
-            let hub = Arc::new(Hub::new(1000));
-            let connection = Connection {
-                hub: hub.clone(),
-                jwt: jwt.clone(),
-                token: jwt.sign(&json!({ "role": "anon", "exp": i64::from(u32::MAX) * 9 })),
-                outbox: Arc::new(outbox),
-                max_events: 100,
-            };
+            let connection = connection(Arc::new(outbox));
+            let (hub, jwt, feed) =
+                (connection.hub.clone(), connection.jwt.clone(), connection.feed.clone());
             let sink = sink::unfold(heard, move |heard, message| async move {
                 if deaf {
                     pending::<()>().await;
@@ -469,7 +757,7 @@ mod tests {
                 said.recv().await.map(|message| (Ok(message), said))
             });
             let served = tokio::spawn(connection.run((sink, stream), inbox, stopping.clone()));
-            Self { says, hears, hub, jwt, stopping, served }
+            Self { says, hears, hub, jwt, feed, stopping, served }
         }
 
         fn say(&self, text: &str) {
@@ -532,6 +820,55 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn tells_who_asked_that_the_database_is_followed() {
+        const JOIN: &str = r#"["1","1","realtime:a","phx_join",{"config":{"broadcast":{"replication_ready":true}}}]"#;
+        let mut client = Client::new(1000, false);
+        client.say(JOIN);
+        client.hear().await;
+        client.feed.up.send_replace(true);
+        assert!(client.hear().await.contains("Replication connection established"));
+
+        let mut client = Client::new(1000, false);
+        client.say(JOIN);
+        client.hear().await;
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_secs(25)).await;
+            client.say(r#"[null,"3","phoenix","heartbeat",{}]"#);
+            client.hear().await;
+        }
+        assert!(client.hear().await.contains("was not established in time"));
+    }
+
+    /// The database's broadcasts may come long after they were committed, when there are many.
+    #[tokio::test(start_paused = true)]
+    async fn tells_nothing_from_before_the_past_it_told() {
+        let (outbox, _inbox) = Outbox::new(Protocol::V2, 1000, CancellationToken::new());
+        let mut session = Session::new(connection(Arc::new(outbox)), Instant::now());
+        for (name, past) in [("a", Snapshot::read("5:9:5")), ("b", None)] {
+            let topic = format!("realtime:{name}");
+            let join = format!(r#"["1","1","{topic}","phx_join",{{"config":{{}}}}]"#);
+            assert!(session.hear(&Message::Text(join.into()), Instant::now()).await);
+            session.channels.get_mut(&topic).unwrap().past = past;
+        }
+        let member = |topic: &str| session.channels[topic].member;
+        let (a, b) = (member("realtime:a"), member("realtime:b"));
+        let sources = [Some((a, 4)), Some((a, 5)), Some((a, 8)), Some((a, 9)), Some((b, 4)), None];
+        let queued = sources.iter().enumerate().map(|(at, source)| Queued {
+            message: Message::Text(at.to_string().into()),
+            source: *source,
+        });
+        let told = session.untold(queued.collect());
+        assert_eq!(told.iter().map(Message::to_string).collect::<Vec<_>>(), ["1", "3", "4", "5"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tells_no_past_that_may_not_reach_the_present() {
+        let (outbox, _inbox) = Outbox::new(Protocol::V2, 1000, CancellationToken::new());
+        let missed = connection(Arc::new(outbox)).missed(&a(), &json!({})).await;
+        assert!(missed.err().unwrap().contains("unable to replay"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn forgives_presence_changes_after_a_while() {
         let mut client = Client::new(1000, false);
         client.join().await;
@@ -556,7 +893,7 @@ mod tests {
         client.say(r#"["1","1","realtime:a","phx_join",{"config":{}}]"#);
         tokio::time::sleep(Duration::from_secs(1)).await;
         for _ in 0..100 {
-            client.hub.broadcast("realtime:a", None, &Payload::Json("{}"));
+            client.hub.broadcast(&a(), None, &Payload::Json("{}"));
         }
         let since = Instant::now();
         client.served.await.unwrap();
@@ -568,7 +905,7 @@ mod tests {
         for _ in 0..50 {
             let mut client = Client::new(1000, false);
             client.join().await;
-            client.hub.broadcast("realtime:a", None, &Payload::Json(r#"{"n":1}"#));
+            client.hub.broadcast(&a(), None, &Payload::Json(r#"{"n":1}"#));
             client.say(r#"[null,"2","phoenix","heartbeat",{}]"#);
             assert!(client.hear().await.contains(r#"{"n":1}"#));
         }
@@ -579,7 +916,7 @@ mod tests {
         let mut client = Client::new(1000, false);
         client.join().await;
         for _ in 0..100 {
-            client.hub.broadcast("realtime:a", None, &Payload::Json("{}"));
+            client.hub.broadcast(&a(), None, &Payload::Json("{}"));
         }
         assert_eq!(client.hear().await, "1008 Too slow to take its messages");
 

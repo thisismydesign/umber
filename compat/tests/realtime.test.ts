@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { type RealtimeChannel, createClient } from "@supabase/supabase-js";
 import {
   PUBLISHABLE_KEY,
   SECRET_KEY,
   URL_,
+  admin,
   client,
   http,
   newUser,
@@ -28,9 +29,15 @@ after(async () => {
 const anyRoom = () => `room-${randomUUID()}`;
 const joined = (channel: RealtimeChannel) =>
   new Promise<RealtimeChannel>((done, fail) => {
+    let first = true;
     channel.subscribe((status, error) => {
       if (status === "SUBSCRIBED") done(channel);
-      if (status === "CHANNEL_ERROR") fail(error);
+      if (status === "CHANNEL_ERROR" && first) {
+        // It would try again, and the reference makes the whole socket wait for each refusal.
+        void channel.unsubscribe();
+        fail(error);
+      }
+      first = false;
     });
   });
 
@@ -248,12 +255,150 @@ describe("the protocol", () => {
 
 const ok = (response: object) => ({ status: "ok", response });
 
+describe("private channels", () => {
+  const topic = (may: string) => `may:${may}:${randomUUID()}`;
+  type Config = NonNullable<Parameters<typeof admin.channel>[1]>["config"];
+  /** Joined, and sure to be told what the database says from here on. */
+  const ready = async (db: typeof admin, name: string, config: Config = {}) => {
+    const { put, next } = mailbox<any>();
+    const system = mailbox<any>();
+    const broadcast = { ...config.broadcast, replication_ready: true };
+    const channel = db.channel(name, { config: { private: true, ...config, broadcast } });
+    channel.on("broadcast", { event: "*" }, put).on("system", {}, system.put);
+    await joined(channel);
+    assert.equal((await system.next()).message, "Replication connection established");
+    return { channel, next };
+  };
+  let db: typeof admin;
+  let me: string;
+  before(async () => {
+    ({ db, id: me } = await newUser());
+    clients.push(db, admin);
+  });
+
+  test("let in who the policies let in", async () => {
+    const refused = /You do not have permissions to read/;
+    const join = (client: typeof db, name: string, config: Config = {}) =>
+      joined(client.channel(name, { config: { private: true, ...config } }));
+    await join(db, topic("b"));
+    await join(db, topic("p"), { presence: { enabled: true } });
+    await assert.rejects(join(db, topic("p")), refused);
+    await assert.rejects(join(db, topic("BP")), refused);
+    await assert.rejects(join(online(), topic("b")), refused);
+    await join(db, `own:${me}`);
+    await assert.rejects(join(db, `own:${randomUUID()}`), refused);
+  });
+
+  test("let speak who the policies let speak", async () => {
+    const [quiet, loud] = [topic("bp"), topic("bBpP")];
+    const config = { private: true, broadcast: { ack: true }, presence: { key: "me" } };
+    const send = { type: "broadcast", event: "e", payload: { n: 1 } } as const;
+    const muted = await joined(db.channel(quiet, { config }));
+    assert.deepEqual([await muted.send(send), await muted.track({})], ["error", "error"]);
+    const other = await ready(admin, loud);
+    const channel = await joined(db.channel(loud, { config }));
+    assert.deepEqual([await channel.send(send), await channel.track({})], ["ok", "ok"]);
+    assert.deepEqual((await other.next()).payload, { n: 1 });
+    // The same name without the policies is another channel.
+    const open = online().channel(loud);
+    await joined(open);
+    await open.send(send);
+    await channel.send({ ...send, event: "after" });
+    assert.equal((await other.next()).event, "after");
+
+    await assert.rejects(muted.httpSend("h", {}), /Unauthorized/);
+    assert.deepEqual(await channel.httpSend("h", {}), { success: true });
+    assert.equal((await other.next()).event, "h");
+    const messages = [quiet, loud].map((topic) => {
+      return { topic, event: "both", payload: {}, private: true };
+    });
+    const token = (await db.auth.getSession()).data.session!.access_token;
+    const sent = await http("/realtime/v1/api/broadcast", { token, json: { messages } });
+    assert.equal(sent.status, 202);
+    assert.equal((await other.next()).event, "both");
+  });
+
+  test("tell of what the database does", async () => {
+    const name = topic("b");
+    const { next } = await ready(db, name);
+    const note = async (change: PromiseLike<{ error: unknown }>) => {
+      assert.equal((await change).error, null);
+      const { event, payload, meta } = await next();
+      assert.equal(payload.id, meta.id);
+      return { event, ...payload, id: undefined };
+    };
+    const notes = () => admin.from("notes");
+    const [made, changed, removed] = [
+      await note(notes().insert({ topic: name, body: "a" })),
+      await note(notes().update({ body: "b" }).eq("topic", name)),
+      await note(notes().delete().eq("topic", name)),
+    ];
+    const table = { table: "notes", schema: "public", id: undefined };
+    const row = (body: string) => ({ id: made.record.id, topic: name, body });
+    const [a, b] = [row("a"), row("b")];
+    const change = (operation: string, old_record: unknown, record: unknown) => {
+      return { event: operation, operation, old_record, record, ...table };
+    };
+    assert.deepEqual(made, change("INSERT", null, a));
+    assert.deepEqual(changed, change("UPDATE", a, b));
+    assert.deepEqual(removed, change("DELETE", b, null));
+
+    const announce = (event: string, payload: unknown, secret = true) =>
+      admin.rpc("announce", { topic: name, event, payload, private: secret });
+    await announce("open", {}, false);
+    await announce("not an object", [1]);
+    await admin.rpc("announce_bytes", { topic: name, event: "bytes", payload: "\\x0007" });
+    const bytes = await next();
+    assert.deepEqual(
+      [bytes.event, new Uint8Array(bytes.payload)],
+      ["bytes", new Uint8Array([0, 7])],
+    );
+    await announce("own id", { id: 5 });
+    assert.deepEqual((await next()).payload, { id: 5 });
+  });
+
+  test("tell again what was said before", async () => {
+    const name = topic("b");
+    for (const n of [1, 2, 3]) {
+      const payload = { n };
+      await admin.rpc("announce", { topic: name, event: "e", payload, private: true });
+    }
+    const since = Date.now() - 60_000;
+    const replaying = (replay: object) =>
+      ready(db, name, { broadcast: { replay: replay as { since: number } } });
+    const { next, channel } = await replaying({ since, limit: 2 });
+    for (const n of [2, 3]) {
+      const { payload, meta } = await next();
+      assert.deepEqual([payload.n, meta.replayed], [n, true]);
+    }
+    // Nothing comes twice.
+    await admin.rpc("announce", { topic: name, event: "e", payload: { n: 4 }, private: true });
+    const { payload, meta } = await next();
+    assert.deepEqual([payload.n, meta.replayed], [4, undefined]);
+    await channel.unsubscribe();
+    await assert.rejects(replaying({ since: "yesterday" }), /Replay params are not valid/);
+  });
+
+  test("shut out whom a new token no longer lets in", async () => {
+    const other = await newUser();
+    const token = (await db.auth.getSession()).data.session!.access_token;
+    const { say, next, socket } = await raw();
+    const mine = `realtime:own:${me}`;
+    say("1", "1", mine, "phx_join", { config: { private: true }, access_token: token });
+    assert.equal((await next())[4].status, "ok");
+    say("1", "2", mine, "access_token", { access_token: other.session.access_token });
+    const system = await next();
+    assert.match(system[4].message, /You do not have permissions to read/);
+    assert.equal((await next())[3], "phx_close");
+    socket.close();
+    await other.db.realtime.disconnect();
+  });
+});
+
 test("says what it does not do", { skip: onSupabase }, async () => {
   const anything = { event: "*", schema: "public" } as const;
   const watching = online()
     .channel(anyRoom())
     .on("postgres_changes", anything, () => {});
-  const secret = online().channel(anyRoom(), { config: { private: true } });
-  for (const channel of [watching, secret]) await assert.rejects(joined(channel), /not supported/);
-  await assert.rejects(secret.httpSend("x", {}), /not supported/);
+  await assert.rejects(joined(watching), /not supported/);
 });

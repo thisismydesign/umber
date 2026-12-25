@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import { crc32, deflateSync } from "node:zlib";
+import { createClient } from "@supabase/supabase-js";
 import sharp from "sharp";
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 import { format, resolveConfig } from "prettier";
@@ -301,13 +302,62 @@ test("shows what is next on every list, in one request", async () => {
   await task(ada, "Book a train").waitFor();
 });
 
+/** Somebody at the channels without the page. */
+async function listener(name: string) {
+  const db = createClient(stack.url, stack.publishableKey, { auth: { persistSession: false } });
+  const user = { email: `${name}@example.test`, password: "a long password" };
+  if ((await db.auth.signInWithPassword(user)).error) {
+    assert.equal((await db.auth.signUp(user)).error, null);
+  }
+  const heard: string[] = [];
+  const join = (room: string) =>
+    new Promise<void>((done, fail) => {
+      const channel = db.channel(room, { config: { private: true } });
+      channel.on("broadcast", { event: "*" }, ({ event }) => void heard.push(event));
+      channel.subscribe((status, error) => {
+        if (status === "SUBSCRIBED") done();
+        if (status !== "CHANNEL_ERROR") return;
+        void channel.unsubscribe();
+        fail(error);
+      });
+    });
+  return { join, heard, leave: () => db.realtime.disconnect() };
+}
+
 test("puts somebody out for good", async () => {
+  const admin = createClient(stack.url, stack.secretKey, { auth: { persistSession: false } });
+  const room = async () =>
+    `list:${(await admin.from("lists").select("room").eq("name", "Trip to Rome").single()).data!.room}`;
+  const refused = /You do not have permissions to read/;
+  const [inside, outside] = [await listener("bo"), await listener("eve")];
+  const old = await room();
+  await inside.join(old);
+  await assert.rejects(outside.join(old), refused);
+
   const invitation = await copied(ada, "Invite");
+  // Bo's page is told of the new invitation and of the removal, at once, and must find out though it cannot look yet.
+  const lists = "**/rest/v1/lists?*";
+  await bo.route(lists, (route) => route.fulfill({ status: 500, json: {} }), { times: 2 });
   await ada.getByRole("button", { name: "Remove Bo" }).click();
   await bo.getByRole("heading", { name: "Start a list" }).waitFor();
+  problems.splice(0, problems.length, ...problems.filter((line) => !/ 500 .*lists/.test(line)));
   await bo.goto(invitation);
   await bo.getByText("no longer good").waitFor();
   assert.equal(await bo.locator("nav .list").count(), 0);
+  // Still in the old channel, under a token good for an hour, but nothing is said there any more.
+  await ada.getByRole("button", { name: "Remove Bo" }).waitFor({ state: "detached" });
+  await ada.locator(".people .avatar:not(.away)").waitFor();
+  assert.deepEqual([...new Set(inside.heard.splice(0))], ["changed"]);
+  await ada.getByLabel("New task").fill("Buy sun cream");
+  await ada.getByRole("button", { name: "Add", exact: true }).click();
+  await task(ada, "Buy sun cream").waitFor();
+  assert.notEqual(await room(), old);
+  await assert.rejects(inside.join(await room()), refused);
+  assert.deepEqual(inside.heard, []);
+  await Promise.all([inside.leave(), outside.leave()]);
+  await admin.from("tasks").delete().eq("title", "Buy sun cream");
+  await task(ada, "Buy sun cream").waitFor({ state: "detached" });
+
   // What Bo said is still there to read.
   await ada.getByRole("button", { name: MARKUP }).click();
   await ada.getByText("One bag each?").waitFor();

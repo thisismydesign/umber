@@ -167,6 +167,46 @@ async fn gives_a_guest_what_is_on_their_own_lists_and_no_more() {
     assert_eq!(reach(&app, guest, "GET", "members", json!({})).await, 2);
 }
 
+/// Whether the caller may say something to a list's members.
+async fn speak(app: &App, token: &str, room: &Value) -> StatusCode {
+    let topic = format!("list:{}", room.as_str().unwrap());
+    let path = format!("/realtime/v1/api/broadcast/{topic}/events/typing?private=true");
+    app.call("POST", &path).token(token).json(json!({})).send().await.status
+}
+
+#[tokio::test]
+async fn keeps_a_lists_channel_to_its_members() {
+    let app = huddle().await;
+    let ((_, ada), (bo_id, bo)) = (app.user().await, app.user().await);
+    let list = new_list(&app, &ada).await;
+    let old = &list["room"];
+    assert_eq!(speak(&app, &bo, old).await, StatusCode::FORBIDDEN);
+    let code = json!({ "code": list["invite_code"] });
+    assert_eq!(reach(&app, &bo, "POST", "rpc/join_list", code).await, 1);
+    assert_eq!(speak(&app, &bo, old).await, StatusCode::ACCEPTED);
+    let bo_out = format!("members?user_id=eq.{bo_id}");
+    assert_eq!(reach(&app, &ada, "DELETE", &bo_out, json!({})).await, 1);
+    // Bo may still be in the old room, so nobody else is.
+    let new = app.database.scalar("select room from public.lists").await;
+    for (token, room, expected) in [
+        (&bo, old, StatusCode::FORBIDDEN),
+        (&bo, &new, StatusCode::FORBIDDEN),
+        (&ada, old, StatusCode::FORBIDDEN),
+        (&ada, &new, StatusCode::ACCEPTED),
+    ] {
+        assert_eq!(speak(&app, token, room).await, expected);
+    }
+    // Every change is told to whoever is in the room, by the database.
+    let heard = "select count(*) from realtime.messages where event = 'changed' and private
+        and topic = 'list:' || (select room from public.lists)";
+    let task = json!({ "list_id": list["id"], "title": "Pack" });
+    assert_eq!(reach(&app, &ada, "POST", "tasks", task).await, 1);
+    let remark = "insert into public.comments (task_id, author, body) select id, created_by, 'x' from public.tasks";
+    app.database.run(remark).await;
+    app.database.run("update public.lists set name = 'Home'; delete from public.tasks").await;
+    assert_eq!(app.database.scalar(heard).await, json!(4));
+}
+
 #[tokio::test]
 async fn shows_nothing_to_a_session_without_the_factor_its_user_has() {
     let app = huddle().await;
@@ -199,6 +239,8 @@ async fn shows_nothing_to_a_session_without_the_factor_its_user_has() {
             assert_eq!(reach(&app, token, "POST", "rpc/join_list", code).await, rows);
             let expected = if rows == 0 { StatusCode::BAD_REQUEST } else { StatusCode::OK };
             assert_eq!(put(token).await, expected);
+            let expected = if rows == 0 { StatusCode::FORBIDDEN } else { StatusCode::ACCEPTED };
+            assert_eq!(speak(&app, token, &list["room"]).await, expected);
         }
     }
     let renew = app.call("POST", "/rest/v1/rpc/renew_links").token(&ada);

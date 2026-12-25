@@ -71,6 +71,7 @@ const settle = (value: any): any => {
     value = value.filter((each) => !String(each?.name).startsWith("postgres_fdw."));
   // It looks up an index's columns by their numbers in the table, and so leaves most indexes out.
   if (value?.index_attributes) value = { ...value, index_attributes: undefined };
+  if (value?.events) value = { ...value, events: value.events.toSorted() };
   if (Array.isArray(value)) {
     const items = value.map(settle);
     if (!items.some((item) => item && typeof item === "object")) return items;

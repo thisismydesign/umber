@@ -227,6 +227,18 @@ describe("administration", () => {
     }
   });
 
+  test("shows a trigger on new users what they came with", async () => {
+    const made = await admin.auth.admin.createUser({
+      email: anyEmail(),
+      user_metadata: { name: "Ada" },
+      app_metadata: { plan: "pro" },
+    });
+    const seen = await admin.from("arrivals").select().eq("id", made.data.user!.id).single();
+    assert.deepEqual(seen.data.user_metadata, { name: "Ada" });
+    // These come after the row, on Supabase too.
+    assert.deepEqual(seen.data.app_metadata, { provider: "email", providers: ["email"] });
+  });
+
   test("creates, reads, changes and deletes users", async () => {
     const email = anyEmail();
     const made = await admin.auth.admin.createUser({

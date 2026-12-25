@@ -75,6 +75,19 @@ create function public.put_items(list uuid, entries jsonb) returns void
 language sql
 as $$ insert into public.items (list_id, data) select list, e from jsonb_array_elements(entries) e $$;
 
+-- What an application's trigger sees of somebody new.
+create table public.arrivals (id uuid primary key, app_metadata jsonb, user_metadata jsonb);
+alter table public.arrivals enable row level security;
+grant select on public.arrivals to service_role;
+create function public.note_arrival() returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  insert into public.arrivals values (new.id, new.raw_app_meta_data, new.raw_user_meta_data);
+  return new;
+end $$;
+create trigger note_arrival after insert on auth.users for each row execute function public.note_arrival();
+
 revoke all on all functions in schema public from public, anon, authenticated;
 grant execute on function public.shared_list(text), public.whoami(), public.add(integer, integer), public.refuse(text)
   to anon, authenticated, service_role;

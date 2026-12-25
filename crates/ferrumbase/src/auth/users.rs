@@ -184,13 +184,14 @@ impl NewUser<'_> {
                raw_app_meta_data, raw_user_meta_data, created_at, updated_at, confirmation_token,
                recovery_token, email_change_token_new, email_change)
              values ($1, $2, 'authenticated', $3, $4, $5,
-               '{\"provider\": \"email\", \"providers\": [\"email\"]}', '{}', now(), now(), '', '', '', '')",
+               '{\"provider\": \"email\", \"providers\": [\"email\"]}', coalesce($6, '{}'), now(), now(), '', '', '', '')",
         )
         .bind(INSTANCE)
         .bind(id)
         .bind(self.role.unwrap_or("authenticated"))
         .bind(self.email)
         .bind(self.password_hash.unwrap_or_default())
+        .bind(self.user_metadata.map(sqlx::types::Json))
         .execute(&mut *db)
         .await?;
         sqlx::query(

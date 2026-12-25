@@ -209,5 +209,8 @@ async fn takes_what_people_may_write_but_not_read() {
     ] {
         assert_eq!(leave(wish).await, expected, "{wish}");
     }
-    assert_eq!(app.database.scalar("select count(*) from public.suggestions").await, 1);
+    let call = app.call("POST", "/rest/v1/suggestions").key(PUBLISHABLE_KEY);
+    let left = call.header("accept", "text/csv").json(json!({ "body": "Less tea" })).send().await;
+    assert_eq!((left.status, left.bytes.len()), (StatusCode::CREATED, 0));
+    assert_eq!(app.database.scalar("select count(*) from public.suggestions").await, 2);
 }

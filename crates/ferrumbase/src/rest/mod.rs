@@ -149,7 +149,7 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
     }
     let snapshot = Snapshot { rest, schema, only_inserts: only_inserts(&request) };
     let mut response = postrust_engine::handle(&snapshot, request).await;
-    if as_csv && response.status().is_success() {
+    if as_csv && response.status().is_success() && !response.body().is_empty() {
         let Some(rows) = csv::from_json(response.body()) else {
             let body = json!({
                 "code": "PGRST107", "details": null, "hint": null,
@@ -178,8 +178,8 @@ fn only_inserts(request: &Request) -> bool {
     let wishes = request.headers().get_all("prefer").iter().filter_map(|wish| wish.to_str().ok());
     let mut wishes = wishes.flat_map(|wishes| wishes.split(',')).map(str::trim);
     let plain = |wish: &str| match wish.split_once('=') {
-        Some(("return", what)) => what == "minimal",
-        Some(("resolution", _)) => false,
+        Some(("return", what)) => !matches!(what, "representation" | "headers-only"),
+        Some(("resolution", what)) => !matches!(what, "merge-duplicates" | "ignore-duplicates"),
         _ => true,
     };
     request.method() == Method::POST

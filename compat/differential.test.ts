@@ -261,6 +261,7 @@ compare("writes", [
   { path: "/keepers?on_conflict=id", body: { id: 52 } },
   { path: "/keepers", body: [{ id: 53 }, { id: 54 }], headers: { Prefer: "count=exact" } },
   { path: "/keepers", body: { id: 55 }, headers: { Prefer: "return=minimal, missing=default" } },
+  { path: "/keepers", body: { id: 56 }, headers: { Accept: "text/csv" } },
   { path: "/keepers?id=gte.50", method: "DELETE" },
   { path: "/keepers", body: { id: 11 }, headers: { Prefer: "return=headers-only" } },
   {

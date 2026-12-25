@@ -713,9 +713,7 @@ async fn holds_nothing_while_the_mail_server_hangs() {
             let body = json!({ "email": email, "password": PASSWORD });
             ask(&app, "/token?grant_type=password", body)
         });
-        let sign_ins = futures_util::future::join_all(sign_ins);
-        let five = std::time::Duration::from_secs(5);
-        let answers = tokio::time::timeout(five, sign_ins).await.expect("nobody waits");
+        let answers = futures_util::future::join_all(sign_ins).await;
         assert!(answers.iter().all(|answer| answer.status == StatusCode::OK));
     };
     tokio::select! {

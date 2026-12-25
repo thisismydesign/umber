@@ -3,7 +3,7 @@ project_id = "ferrumbase-reference"
 
 [api]
 port = 26421
-schemas = ["public"]
+schemas = ["public", "graphql_public"]
 extra_search_path = ["public", "extensions"]
 max_rows = 1000
 # As Ferrumbase does: a role reaches only what a migration grants it.
@@ -18,7 +18,7 @@ major_version = 17
 enabled = false
 
 [realtime]
-enabled = false
+enabled = true
 
 [studio]
 enabled = false
@@ -30,10 +30,18 @@ enabled = false
 enabled = false
 
 [edge_runtime]
-enabled = false
+enabled = true
+policy = "per_worker"
+inspector_port = 26483
 
 [storage]
 file_size_limit = "50MiB"
+
+[storage.image_transformation]
+enabled = true
+
+[storage.s3_protocol]
+enabled = true
 
 [auth]
 site_url = "http://localhost:3000"

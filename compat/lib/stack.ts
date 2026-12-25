@@ -62,7 +62,7 @@ export async function start(backend: Backend, options: Options = {}): Promise<St
 async function startReference(): Promise<Stack> {
   const cli = (...args: string[]) =>
     run("supabase", [...args, "--workdir", "compat"], { cwd: ROOT, maxBuffer: 1 << 26 });
-  await cli("start", "-x", "studio,imgproxy,postgres-meta,logflare,vector,supavisor,mailpit");
+  await cli("start", "-x", "studio,logflare,vector,supavisor,mailpit");
   const { stdout } = await cli("status", "-o", "json");
   const status = JSON.parse(stdout) as Record<string, string>;
   return {

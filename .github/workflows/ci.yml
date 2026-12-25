@@ -70,7 +70,7 @@ jobs:
       # GHCR throttles pulls now and then; images pulled before that stay, so a retry finishes the rest.
       - run: |
           for attempt in 1 2 3; do
-            supabase start --workdir compat -x studio,imgproxy,postgres-meta,logflare,vector,supavisor,mailpit && exit 0
+            supabase start --workdir compat -x studio,logflare,vector,supavisor,mailpit && exit 0
             sleep $((attempt * 30))
           done
           exit 1

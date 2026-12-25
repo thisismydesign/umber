@@ -28,7 +28,10 @@ async fn mounts_an_applications_handlers() {
                     )
             })
             .function("members", Access::Session, |_| {
-                Router::new().route("/", get(|| async { "in" }))
+                let whose = |caller: axum::Extension<Caller>| async move {
+                    caller.user_id().unwrap_or("nobody").to_owned()
+                };
+                Router::new().route("/", get(whose))
             })
         },
     )
@@ -48,9 +51,11 @@ async fn mounts_an_applications_handlers() {
     assert_eq!(text("/functions/v1").await.0, StatusCode::NOT_FOUND);
 
     assert_eq!(text("/functions/v1/members").await.0, StatusCode::UNAUTHORIZED);
-    let token = sign(json!({ "role": "authenticated" }));
-    let member = app.call("GET", "/functions/v1/members").token(&token).send().await;
-    assert_eq!(member.bytes, b"in");
+    let whose = async |claims: Value| {
+        app.call("GET", "/functions/v1/members").token(&sign(claims)).send().await.bytes
+    };
+    assert_eq!(whose(json!({ "sub": "ada", "role": "authenticated" })).await, b"ada");
+    assert_eq!(whose(json!({ "role": "anon" })).await, b"nobody");
 }
 
 #[tokio::test]

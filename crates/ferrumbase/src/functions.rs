@@ -11,6 +11,7 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
+use crate::db::Caller;
 use crate::jwt::Jwt;
 use crate::proxy::Proxy;
 
@@ -19,7 +20,8 @@ use crate::proxy::Proxy;
 pub enum Access {
     /// Anyone; the handler checks its own credentials, such as an agent's key.
     Public,
-    /// Callers with a session, as Supabase's `verify_jwt` has it.
+    /// Callers with a token of this project's, as Supabase's `verify_jwt` has it. Handlers find out whose from
+    /// `Extension<Caller>`; a legacy API key is such a token too, and has no user.
     Session,
 }
 
@@ -75,15 +77,16 @@ async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
-async fn require_session(State(jwt): State<Jwt>, request: Request, next: Next) -> Response {
-    let session = request
+async fn require_session(State(jwt): State<Jwt>, mut request: Request, next: Next) -> Response {
+    let claims = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
         .and_then(|token| jwt.verify::<Value>(token).ok());
-    if session.is_none() {
+    let Some(claims) = claims else {
         let body = json!({ "code": 401, "message": "Invalid JWT" });
         return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
-    }
+    };
+    request.extensions_mut().insert(Caller::from_claims(claims));
     next.run(request).await
 }

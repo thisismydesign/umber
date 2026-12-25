@@ -65,6 +65,10 @@ fn reads_every_variable() {
         ("FERRUMBASE_ENABLE_ANONYMOUS", "true"),
         ("FERRUMBASE_ANONYMOUS_RATE_LIMIT", "11"),
         ("FERRUMBASE_SECURE_PASSWORD_CHANGE", "true"),
+        ("FERRUMBASE_MFA_TOTP_ENROLL", "false"),
+        ("FERRUMBASE_MFA_TOTP_VERIFY", "false"),
+        ("FERRUMBASE_MFA_MAX_FACTORS", "2"),
+        ("FERRUMBASE_ENCRYPTION_KEYS", "a=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8,"),
     ])
     .ok()
     .unwrap();
@@ -88,6 +92,8 @@ fn reads_every_variable() {
     assert_eq!(config.realtime_max_message_size, 10);
     assert_eq!((config.otp_length, config.anonymous_rate_limit), (8, 11));
     assert!(config.enable_anonymous && config.secure_password_change);
+    assert!(!config.mfa_totp_enroll && !config.mfa_totp_verify);
+    assert_eq!(config.mfa_max_factors, 2);
     assert!(config.mail.is_none());
 }
 
@@ -149,6 +155,12 @@ fn says_what_is_wrong_with_a_value() {
         ("FERRUMBASE_MAX_ROWS", "many", "invalid digit"),
         ("FERRUMBASE_ENABLE_SIGNUP", "yes", "`true` or `false`"),
         ("FERRUMBASE_OTP_LENGTH", "4", "want 6 to 10"),
+        (
+            "FERRUMBASE_ENCRYPTION_KEYS",
+            "AAEC",
+            "entry 1: want id=key, the key 32 bytes in base64url",
+        ),
+        ("FERRUMBASE_ENCRYPTION_KEYS", "a=AAEC", "entry 1: want id=key"),
         ("FERRUMBASE_SMTP_URL", "smtp://smtp.example", "FERRUMBASE_MAIL_FROM is required"),
         ("FERRUMBASE_MAIL_AUTOCONFIRM", "false", "needs FERRUMBASE_SMTP_URL"),
     ] {
@@ -174,5 +186,20 @@ fn says_what_is_wrong_with_how_mail_is_sent() {
     ] {
         let error = error(&[SMTP, FROM, (name, value)]);
         assert!(error.contains(message), "{name}={value}: {error}");
+    }
+}
+
+#[test]
+fn keeps_keys_out_of_what_it_says() {
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    for (keys, message) in [
+        (format!("{KEY}="), "entry 1: want id=key"),
+        // As GoTrue writes them.
+        (format!("a={KEY},b:{KEY}="), "entry 2: want id=key"),
+        (format!("a:{KEY}"), "entry 1: want id=key"),
+        (format!("a={KEY},a={KEY}"), "entry 2 has the id of another"),
+    ] {
+        let error = error(&[("FERRUMBASE_ENCRYPTION_KEYS", &keys)]);
+        assert!(error.contains(message) && !error.contains(KEY), "{error}");
     }
 }

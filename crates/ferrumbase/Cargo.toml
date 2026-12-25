@@ -30,7 +30,9 @@ percent-encoding.workspace = true
 postrust-auth.workspace = true
 postrust-core.workspace = true
 postrust-engine.workspace = true
+qrcodegen.workspace = true
 rand.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -53,6 +55,7 @@ futures-util.workspace = true
 image = { workspace = true, features = ["webp"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect"] }
 
 [lints]

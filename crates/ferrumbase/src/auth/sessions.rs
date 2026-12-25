@@ -21,6 +21,9 @@ use crate::gateway::ClientAddr;
 const PASSWORD: &str = "password";
 const ANONYMOUS: &str = "anonymous";
 pub const OTP: &str = "otp";
+pub const TOTP: &str = "totp";
+/// Those that count as a second factor.
+const SECOND: [&str; 4] = [TOTP, "mfa/phone", "mfa/webauthn", "mfa/recovery_code"];
 
 /// Who opened it, for the record.
 #[derive(Default)]
@@ -76,7 +79,7 @@ impl Auth {
         self.issue(db, user, session, token).await
     }
 
-    async fn issue(
+    pub async fn issue(
         &self,
         db: &mut PgConnection,
         user: User,
@@ -90,6 +93,7 @@ impl Auth {
         .bind(session)
         .fetch_all(db)
         .await?;
+        let second = methods.iter().any(|(method, _)| SECOND.contains(&method.as_str()));
         let amr = methods
             .iter()
             .map(|(method, at)| json!({ "method": method, "timestamp": at.timestamp() }));
@@ -106,7 +110,7 @@ impl Auth {
             "app_metadata": user.app_metadata,
             "user_metadata": user.user_metadata,
             "role": user.role,
-            "aal": "aal1",
+            "aal": if second { "aal2" } else { "aal1" },
             "amr": amr.collect::<Vec<_>>(),
             "session_id": session,
             "is_anonymous": user.is_anonymous,
@@ -126,6 +130,16 @@ impl Auth {
         .into_response()
     }
 
+    /// GoTrue may have sealed it.
+    fn hash_of(&self, user: &User) -> Option<String> {
+        let stored = user.encrypted_password.as_deref()?;
+        let opened = self.encryption_keys.open(user.id, stored);
+        if opened.is_none() {
+            tracing::error!(user = %user.id, "no key in FERRUMBASE_ENCRYPTION_KEYS opens this password");
+        }
+        opened.map(|(hash, _)| hash)
+    }
+
     async fn password_grant(&self, body: &Value, device: Device) -> Result<Response, AuthError> {
         let given = |field: &str| body[field].as_str().is_some_and(|value| !value.is_empty());
         if given("phone") {
@@ -142,8 +156,8 @@ impl Auth {
             let mut db = self.pool.acquire().await?;
             User::by_email(&mut db, &email).await?
         };
-        let hash = user.as_ref().and_then(|user| user.encrypted_password.as_deref());
-        let matches = self.passwords.matches(password, hash).await;
+        let hash = user.as_ref().and_then(|user| self.hash_of(user));
+        let matches = self.passwords.matches(password, hash.as_deref()).await;
         let user = user.filter(|_| matches).ok_or_else(AuthError::credentials)?;
         if user.email_confirmed_at.is_none() && !user.is_banned() {
             let status = StatusCode::BAD_REQUEST;
@@ -186,8 +200,10 @@ impl Auth {
         )
         .bind(token)
         .bind(f64::from(self.refresh_reuse_interval))
-        .fetch_one(&mut *tx)
-        .await?;
+        .fetch_optional(&mut *tx)
+        .await?
+        // A code from an authenticator replaced it while this one waited.
+        .ok_or_else(missing)?;
         let next = if revoked {
             let current: Option<(String, Option<String>)> = sqlx::query_as(
                 "select token, parent from auth.refresh_tokens
@@ -256,7 +272,7 @@ pub fn banned() -> AuthError {
 /// The length GoTrue checks for, in letters and digits that survive being read aloud.
 const TOKEN_LENGTH: usize = 12;
 
-async fn new_token(
+pub async fn new_token(
     db: &mut PgConnection,
     user: Uuid,
     session: Uuid,
@@ -280,10 +296,11 @@ async fn new_token(
     Ok(token)
 }
 
-/// Refuses a session of the user's that is over, or that a ban keeps from being used.
-pub async fn alive(db: &mut PgConnection, session: Uuid, user: Uuid) -> Result<(), AuthError> {
-    let barred: Option<bool> = sqlx::query_scalar(
-        "select coalesce(u.banned_until > now(), false)
+/// Refuses a session of the user's that is over, or that a ban keeps from being used; otherwise, whether it has used a
+/// second factor.
+pub async fn alive(db: &mut PgConnection, session: Uuid, user: Uuid) -> Result<bool, AuthError> {
+    let found: Option<(bool, bool)> = sqlx::query_as(
+        "select coalesce(u.banned_until > now(), false), coalesce(s.aal >= 'aal2', false)
          from auth.sessions s join auth.users u on u.id = s.user_id
          where s.id = $1 and u.id = $2 and coalesce(s.not_after > now(), true)",
     )
@@ -291,10 +308,21 @@ pub async fn alive(db: &mut PgConnection, session: Uuid, user: Uuid) -> Result<(
     .bind(user)
     .fetch_optional(db)
     .await?;
-    match barred.ok_or_else(AuthError::no_session)? {
-        true => Err(AuthError { status: StatusCode::FORBIDDEN, ..banned() }),
-        false => Ok(()),
+    match found.ok_or_else(AuthError::no_session)? {
+        (true, _) => Err(AuthError { status: StatusCode::FORBIDDEN, ..banned() }),
+        (false, aal2) => Ok(aal2),
     }
+}
+
+/// A session that has just ended has no claims left, and must not count as the owner's.
+pub async fn by_password(db: &mut PgConnection, session: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "select coalesce(bool_or(authentication_method = 'password'), true)
+         from auth.mfa_amr_claims where session_id = $1",
+    )
+    .bind(session)
+    .fetch_one(db)
+    .await
 }
 
 /// Ends a user's sessions; their tokens go with them, and codes that would open another.
@@ -440,10 +468,14 @@ pub async fn logout(
 ) -> Result<Response, AuthError> {
     let (user, session) = (signed_in.user.id, signed_in.session);
     let mut db = auth.pool.acquire().await?;
+    // Somebody with only the password would otherwise end whatever the owner opens, before they have given a code.
+    let low =
+        signed_in.user.has_factor() && !signed_in.aal2 && by_password(&mut db, session).await?;
     match query.scope.as_deref().unwrap_or("global") {
-        "global" => end(&mut db, user, None).await?,
+        "others" if low => {}
+        "global" if !low => end(&mut db, user, None).await?,
         "others" => end(&mut db, user, Some(session)).await?,
-        "local" => {
+        "global" | "local" => {
             sqlx::query("delete from auth.sessions where id = $1")
                 .bind(session)
                 .execute(&mut *db)
@@ -468,7 +500,7 @@ pub async fn update_self(
     ReturnTo(return_to): ReturnTo,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
-    let SignedIn { mut user, session } = signed_in;
+    let SignedIn { mut user, session, aal2 } = signed_in;
     let given = |field: &str| body[field].as_str().filter(|given| !given.is_empty());
     if given("phone").is_some_and(|phone| phone != user.phone) {
         return Err(AuthError::unsupported("Signing in by phone"));
@@ -483,6 +515,11 @@ pub async fn update_self(
         return Err(AuthError::unprocessable("validation_failed", message));
     }
     if password.is_some() || email.is_some() {
+        if user.has_factor() && !aal2 {
+            let message =
+                "AAL2 session is required to update email or password when MFA is enabled.";
+            return Err(AuthError::new(StatusCode::UNAUTHORIZED, "insufficient_aal", message));
+        }
         // The answers tell a right password from a wrong one, and who has an address.
         auth.limit(device.address)?;
     }
@@ -493,7 +530,7 @@ pub async fn update_self(
     let hash = match password {
         Some(password) => {
             auth.passwords.check(password)?;
-            if auth.passwords.matches(password, user.encrypted_password.as_deref()).await {
+            if auth.passwords.matches(password, auth.hash_of(&user).as_deref()).await {
                 let message = "New password should be different from the old password.";
                 return Err(AuthError::unprocessable("same_password", message));
             }

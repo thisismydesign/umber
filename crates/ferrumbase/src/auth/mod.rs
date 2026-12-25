@@ -1,14 +1,18 @@
 //! `/auth/v1`: accounts, sessions and one-time tokens, on the schema GoTrue made and can take back.
 
 mod error;
+mod factors;
+mod guesses;
 mod limiter;
 mod links;
 mod mail;
 mod passwords;
 mod pkce;
 mod requests;
+mod sealed;
 mod sessions;
 mod templates;
+mod totp;
 mod users;
 
 use std::sync::Arc;
@@ -20,7 +24,7 @@ use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -30,6 +34,7 @@ use crate::config::Config;
 use crate::gateway::ClientAddr;
 use crate::jwt::Jwt;
 use error::AuthError;
+use guesses::Guesses;
 use limiter::Limiter;
 pub use limiter::network;
 use mail::Mailer;
@@ -38,6 +43,7 @@ use sessions::Device;
 use users::User;
 
 pub use mail::Mail;
+pub use sealed::EncryptionKeys;
 
 /// How long attempts to sign in count against an address.
 const WINDOW: Duration = Duration::from_secs(300);
@@ -49,6 +55,8 @@ pub struct Auth {
     jwt: Jwt,
     passwords: Passwords,
     limiter: Limiter,
+    /// Codes from an authenticator.
+    guesses: Guesses,
     /// Guests an hour, by address.
     guests: Limiter,
     mailer: Option<Mailer>,
@@ -63,6 +71,10 @@ pub struct Auth {
     enable_signup: bool,
     enable_anonymous: bool,
     secure_password_change: bool,
+    totp_enroll: bool,
+    totp_verify: bool,
+    max_factors: u32,
+    encryption_keys: EncryptionKeys,
 }
 
 type Shared = State<Arc<Auth>>;
@@ -74,6 +86,7 @@ impl Auth {
             jwt,
             passwords: Passwords::new(config.min_password_length),
             limiter: Limiter::new(config.auth_rate_limit, WINDOW),
+            guesses: Guesses::new(),
             guests: Limiter::new(config.anonymous_rate_limit, HOUR),
             mailer: config.mail.clone().map(Mailer::new),
             issuer: format!("{}/auth/v1", config.public_url),
@@ -86,6 +99,10 @@ impl Auth {
             enable_signup: config.enable_signup,
             enable_anonymous: config.enable_anonymous,
             secure_password_change: config.secure_password_change,
+            totp_enroll: config.mfa_totp_enroll,
+            totp_verify: config.mfa_totp_verify,
+            max_factors: config.mfa_max_factors,
+            encryption_keys: config.encryption_keys.clone(),
         }
     }
 
@@ -115,12 +132,22 @@ impl Auth {
             )
             .route("/admin/users", get(users::list).post(users::create))
             .route("/admin/users/{id}", get(users::read).put(users::update).delete(users::delete))
-            .route("/admin/generate_link", post(links::generate));
+            .route("/admin/users/{id}/factors", get(factors::list))
+            .route(
+                "/admin/users/{id}/factors/{factor}",
+                delete(factors::delete)
+                    .put(async || AuthError::unsupported("Changing a second factor")),
+            )
+            .route("/admin/generate_link", post(links::generate))
+            .route("/factors", post(factors::enroll))
+            .route("/factors/{id}", delete(factors::unenroll))
+            .route("/factors/{id}/challenge", post(factors::challenge))
+            .route("/factors/{id}/verify", post(factors::verify));
         for path in ["/authorize", "/callback", "/user/identities/authorize"] {
             router = router.route(path, any(async || AuthError::unsupported("OAuth")));
         }
-        for path in ["/factors", "/factors/{*rest}"] {
-            router = router.route(path, any(async || AuthError::unsupported("MFA")));
+        for path in ["/factors/recovery-codes", "/factors/recovery-codes/{*rest}"] {
+            router = router.route(path, any(async || AuthError::unsupported("Recovery codes")));
         }
         for path in ["/sso", "/sso/{*rest}"] {
             router = router.route(path, any(async || AuthError::unsupported("SSO")));
@@ -135,11 +162,13 @@ impl Auth {
 
 /// Calls from this process carry no address, and are not guesses.
 fn within(limiter: &Limiter, address: Option<ClientAddr>) -> Result<(), AuthError> {
-    if address.is_none_or(|address| limiter.allows(address.0, Instant::now())) {
-        return Ok(());
-    }
+    let allowed = address.is_none_or(|from| limiter.allows(network(from.0), Instant::now()));
+    allowed.then_some(()).ok_or_else(too_often)
+}
+
+fn too_often() -> AuthError {
     let status = StatusCode::TOO_MANY_REQUESTS;
-    Err(AuthError::new(status, "over_request_rate_limit", "Request rate limit reached"))
+    AuthError::new(status, "over_request_rate_limit", "Request rate limit reached")
 }
 
 async fn health() -> Json<Value> {
@@ -213,6 +242,8 @@ impl FromRequestParts<Arc<Auth>> for Admin {
 struct SignedIn {
     user: User,
     session: Uuid,
+    /// Both the session and the token have used a second factor.
+    aal2: bool,
 }
 
 impl FromRequestParts<Arc<Auth>> for SignedIn {
@@ -227,9 +258,10 @@ impl FromRequestParts<Arc<Auth>> for SignedIn {
         })?;
         let session = id("session_id").ok_or_else(AuthError::no_session)?;
         let mut db = auth.pool.acquire().await?;
-        sessions::alive(&mut db, session, user).await?;
+        // Verifying a code raises the session, but not a copy of its token from before.
+        let aal2 = sessions::alive(&mut db, session, user).await? && claims["aal"] == "aal2";
         let user = User::by_id(&mut db, user).await?.ok_or_else(AuthError::no_session)?;
-        Ok(Self { user, session })
+        Ok(Self { user, session, aal2 })
     }
 }
 

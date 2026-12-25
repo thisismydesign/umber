@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
+import { Authenticator } from "./lib/authenticator.ts";
 import { startMail } from "./lib/mail.ts";
 import { type Options, type Stack, freePort, start } from "./lib/stack.ts";
 
@@ -284,6 +285,71 @@ test("lets a guest follow an invitation, and stay", async () => {
   await di.getByRole("button", { name: "Sign in" }).click();
   await task(di, "Learn some Italian").waitFor();
   await di.locator('.people .avatar[title="Di"]').waitFor();
+});
+
+test("asks whoever has an authenticator for its code", async () => {
+  const flo = await visit("Flo");
+  await signUp(flo, "Flo");
+  await flo.getByLabel("New list").fill("Birthday");
+  await flo.getByRole("button", { name: "Add list" }).click();
+  await flo.getByRole("heading", { name: "Birthday" }).waitFor();
+  const phone = await visit("Flo's phone");
+  await phone.getByLabel("Email").fill("flo@example.test");
+  await phone.getByLabel("Password").fill("a long password");
+  await phone.getByRole("button", { name: "Sign in" }).click();
+  await phone.getByRole("heading", { name: "Birthday" }).waitFor();
+  await flo.getByRole("button", { name: "Account" }).click();
+  await flo.getByRole("button", { name: "Set one up" }).click();
+  const picture = flo.getByAltText("QR code");
+  await picture.waitFor();
+  assert.ok(await picture.evaluate((image: HTMLImageElement) => image.decode().then(() => image.naturalWidth > 100))); // prettier-ignore
+  const app = new Authenticator((await flo.locator(".secret").textContent())!);
+  await flo.getByLabel("Code").fill(await app.code());
+  await shot(flo, "authenticator");
+  await flo.getByRole("button", { name: "Turn it on" }).click();
+  await flo.getByText("signing in takes a code").waitFor();
+  // Its session has ended, and it says so rather than show nothing.
+  assert.deepEqual(problems.splice(0), []);
+  await phone.reload();
+  await phone.getByRole("button", { name: "Sign in" }).waitFor();
+  await phone.context().close();
+  assert.deepEqual(
+    problems.splice(0).filter((line) => !line.includes("status of 403")),
+    [],
+  );
+
+  const signIn = async () => {
+    await flo.getByRole("button", { name: "Sign out" }).click();
+    await flo.getByLabel("Email").fill("flo@example.test");
+    await flo.getByLabel("Password").fill("a long password");
+    await flo.getByRole("button", { name: "Sign in" }).click();
+  };
+  await signIn();
+  await flo.getByText("Your authenticator shows a code.").waitFor();
+  await shot(flo, "code");
+  assert.equal(await flo.locator("nav").count(), 0);
+  assert.deepEqual(problems.splice(0), []);
+  await flo.getByLabel("Code").fill(app.wrong());
+  await flo.getByRole("button", { name: "Go on" }).click();
+  await flo.getByText("Invalid TOTP code entered").waitFor();
+  const [refusal, ...others] = problems.splice(0);
+  assert.match(refusal, /status of 422/);
+  assert.deepEqual(
+    others.filter((line) => !line.includes("Invalid TOTP code")),
+    [],
+  );
+  await flo.getByLabel("Code").fill(await app.code());
+  await flo.getByRole("button", { name: "Go on" }).click();
+  await flo.getByRole("heading", { name: "Birthday" }).waitFor();
+
+  await flo.getByRole("button", { name: "Account" }).click();
+  const off = flo.getByRole("button", { name: "Turn it off" });
+  await off.waitFor();
+  await shot(flo, "account");
+  await off.click();
+  await flo.getByText("takes your password alone").waitFor();
+  await signIn();
+  await flo.getByRole("heading", { name: "Birthday" }).waitFor();
 });
 
 test("lets somebody in by mail alone", async () => {

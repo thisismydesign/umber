@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::http::Uri;
 use url::Url;
 
-use crate::auth::Mail;
+use crate::auth::{EncryptionKeys, Mail};
 use crate::functions::EdgeFunctions;
 
 /// Who answers a service's requests.
@@ -63,6 +63,14 @@ pub struct Config {
     pub anonymous_rate_limit: u32,
     /// Changing a password from a session older than a day takes a code from the mail.
     pub secure_password_change: bool,
+    /// People may add an authenticator app as a second factor.
+    pub mfa_totp_enroll: bool,
+    /// They may use the ones they have.
+    pub mfa_totp_verify: bool,
+    /// Second factors per person.
+    pub mfa_max_factors: u32,
+    /// Seal the secrets of second factors in the database.
+    pub encryption_keys: EncryptionKeys,
     /// Nothing is sent without it.
     pub mail: Option<Mail>,
     /// Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per client address in five minutes; 0 is no limit.
@@ -126,6 +134,10 @@ impl Config {
             enable_anonymous: false,
             anonymous_rate_limit: 30,
             secure_password_change: false,
+            mfa_totp_enroll: true,
+            mfa_totp_verify: true,
+            mfa_max_factors: 10,
+            encryption_keys: EncryptionKeys::default(),
             mail: None,
             auth_rate_limit: 30,
             trust_forwarded_for: false,
@@ -234,6 +246,9 @@ impl Config {
             "FERRUMBASE_ENABLE_ANONYMOUS" => enable_anonymous,
             "FERRUMBASE_ANONYMOUS_RATE_LIMIT" => anonymous_rate_limit,
             "FERRUMBASE_SECURE_PASSWORD_CHANGE" => secure_password_change,
+            "FERRUMBASE_MFA_TOTP_ENROLL" => mfa_totp_enroll,
+            "FERRUMBASE_MFA_TOTP_VERIFY" => mfa_totp_verify,
+            "FERRUMBASE_MFA_MAX_FACTORS" => mfa_max_factors,
             "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
             "FERRUMBASE_TRUST_FORWARDED_FOR" => trust_forwarded_for,
             "FERRUMBASE_FILE_SIZE_LIMIT" => file_size_limit,
@@ -244,6 +259,9 @@ impl Config {
         if let Some(value) = var("FERRUMBASE_MAX_ROWS") {
             let rows = parse("FERRUMBASE_MAX_ROWS", &value)?;
             config.max_rows = (rows > 0).then_some(rows);
+        }
+        if let Some(value) = var("FERRUMBASE_ENCRYPTION_KEYS") {
+            config.encryption_keys = EncryptionKeys::parse(&value)?;
         }
         config.mail = mail(&var)?;
         config.check()?;

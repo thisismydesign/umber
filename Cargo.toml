@@ -36,7 +36,9 @@ percent-encoding = "2"
 postrust-auth = "=4.0.0"
 postrust-core = { version = "=4.0.0", features = ["compat-key-order"] }
 postrust-engine = "=4.0.0"
+qrcodegen = "1"
 rand = "0.10"
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"

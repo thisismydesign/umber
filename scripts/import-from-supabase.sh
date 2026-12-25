@@ -38,7 +38,7 @@ columns() {
   # Rows arrive as they were: no trigger runs, and keys are checked by having been valid.
   echo "set local session_replication_role = replica;"
   echo "delete from storage.objects; delete from storage.buckets;"
-  for table in auth.users auth.identities auth.sessions auth.mfa_amr_claims auth.refresh_tokens \
+  for table in auth.users auth.identities auth.mfa_factors auth.sessions auth.mfa_amr_claims auth.refresh_tokens \
     storage.buckets storage.objects; do
     names=$(columns "$table")
     source -c "\\copy (select $names from $table) to '$work/$table'"

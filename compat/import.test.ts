@@ -8,12 +8,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { createClient } from "@supabase/supabase-js";
+import pg from "pg";
+import { Authenticator } from "./lib/authenticator.ts";
 import { type Stack, start } from "./lib/stack.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const options = { auth: { persistSession: false, autoRefreshToken: false } };
 const email = "ada@example.test";
 const password = "a long password";
+const secret = "JBSWY3DPEHPK3PXP";
 const PNG = new Blob(["png"], { type: "image/png" });
 const files = mkdtempSync(join(tmpdir(), "ferrumbase-import-"));
 const stacks: Stack[] = [];
@@ -39,6 +42,16 @@ test("users, sessions, rows, files and links come along", async () => {
   const path = `${made.data.user!.id}/deep/kept.png`;
   await db.storage.from("images").upload(path, PNG, { cacheControl: "60" });
   const link = (await db.storage.from("images").createSignedUrl(path, 600)).data!.signedUrl;
+
+  // The stack comes with authenticators switched off, so this one was set up before.
+  const database = new pg.Client(supabase.databaseUrl);
+  await database.connect();
+  await database.query(
+    `insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret)
+     values (gen_random_uuid(), $1, 'totp', 'verified', now(), now(), $2)`,
+    [made.data.user!.id, secret],
+  );
+  await database.end();
 
   const ours = await start("native");
   stacks.push(ours);
@@ -71,4 +84,12 @@ test("users, sessions, rows, files and links come along", async () => {
   );
   assert.equal(refreshed.error, null);
   assert.equal((await fetch(link.replace(supabase.url, ours.url))).status, 200);
+
+  // Last, since using it ends the sessions that have not.
+  const level = await moved.auth.mfa.getAuthenticatorAssuranceLevel();
+  assert.equal(level.data?.nextLevel, "aal2");
+  const [factor] = signedIn.data.user!.factors!;
+  const code = await new Authenticator(secret).code();
+  const raised = await moved.auth.mfa.challengeAndVerify({ factorId: factor.id, code });
+  assert.equal(raised.error, null);
 });

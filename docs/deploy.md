@@ -96,6 +96,10 @@ WantedBy=multi-user.target
 | `FERRUMBASE_ENABLE_ANONYMOUS` | `false` | Guests: accounts without an address, `is_anonymous` in their token. Needs `FERRUMBASE_ENABLE_SIGNUP`. They have the role `authenticated`, so policies that mean members only must say so |
 | `FERRUMBASE_ANONYMOUS_RATE_LIMIT` | `30` | Guests an hour per address; `0` is no limit |
 | `FERRUMBASE_SECURE_PASSWORD_CHANGE` | `false` | Changing a password from a session older than a day takes a code from the mail |
+| `FERRUMBASE_MFA_TOTP_ENROLL` | `true` | People may add an authenticator app as a second factor. What a session without it may do is for policies to say: `auth.jwt() ->> 'aal'` is `aal2` with it |
+| `FERRUMBASE_MFA_TOTP_VERIFY` | `true` | They may use the ones they have |
+| `FERRUMBASE_MFA_MAX_FACTORS` | `10` | Second factors per person |
+| `FERRUMBASE_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators in the database; see [Keys](#keys) |
 | `FERRUMBASE_SMTP_URL` | | Sends mail: `smtps://user:password@host`, or `smtp://` for STARTTLS, which is then required; `?tls=none` goes without. Percent-encode the user and password. TLS needs the system's CA certificates, which `postgres:17` does not have |
 | `FERRUMBASE_MAIL_FROM` | required with it | `Name <address>` |
 | `FERRUMBASE_MAIL_AUTOCONFIRM` | `false` | Addresses count as confirmed at sign-up, without a mail |
@@ -135,6 +139,7 @@ Set `FERRUMBASE_FUNCTIONS_DIR`; `config.toml` is read from beside it. A function
 
 - To rotate an API key, add the new one to the list, move clients over, remove the old one.
 - To rotate the JWT secret, move it to `FERRUMBASE_PREVIOUS_JWT_SECRETS` and set a new one. Sessions and storage links signed before stay valid until they expire; then drop it.
+- `FERRUMBASE_ENCRYPTION_KEYS` keeps the secrets of authenticators from whoever gets hold of the database or a backup. A key is 32 random bytes: `openssl rand -base64 32 | tr '+/' '-_' | tr -d =`, under an id of your choice. The first in the list seals, all of them open, and a secret sealed with another is sealed anew when it is next used. Without its key an authenticator is lost, so keep the keys, but not with the backup. They are GoTrue's `GOTRUE_SECURITY_DB_ENCRYPTION_…` keys.
 
 ## Backup, restart, rollback
 
@@ -150,7 +155,7 @@ Set `FERRUMBASE_FUNCTIONS_DIR`; `config.toml` is read from beside it. A function
 2. Stop writes to the old one, and run the script; its head lists the variables.
 3. Give the server Supabase's JWT secret and the same API keys, so that storage links already out keep working and clients change only the URL, or nothing if the address moves too.
 
-What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour. Refresh tokens carry over. Passwords do too, unless they were imported as Argon2 or scrypt.
+What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour. Refresh tokens carry over. Passwords do too, unless they were imported as Argon2 or scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Whoever has only a phone or a security key as a second factor needs an administrator to remove it.
 
 To go back, point clients at the old address again; what was written since stays behind. Until then nothing there has changed.
 

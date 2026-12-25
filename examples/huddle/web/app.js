@@ -405,8 +405,9 @@ function sidebar() {
     h("h1", {}, "Huddle"),
     lists,
     form,
-    state.me.is_anonymous &&
-      h("button", { className: "quiet", onclick: keep }, "Keep this account"),
+    state.me.is_anonymous
+      ? h("button", { className: "quiet", onclick: keep }, "Keep this account")
+      : h("button", { className: "quiet", onclick: () => account().catch(() => {}) }, "Account"),
     h("button", { className: "quiet", onclick: () => db.auth.signOut() }, "Sign out"),
   );
 }
@@ -448,6 +449,112 @@ function keep() {
   };
   $("task").replaceChildren(form);
   $("task").showModal();
+}
+
+const codeField = () =>
+  h("input", {
+    name: "code",
+    label: "Code",
+    inputMode: "numeric",
+    autocomplete: "one-time-code",
+    maxLength: 6,
+    required: true,
+  });
+const authenticator = (user) =>
+  user.factors?.find((factor) => factor.factor_type === "totp" && factor.status === "verified");
+
+/** Where somebody turns their authenticator on, and off again. */
+async function account() {
+  const { user } = await ok(db.auth.getUser());
+  const factor = authenticator(user);
+  const close = h(
+    "button",
+    { type: "button", className: "quiet", onclick: () => $("task").close() },
+    "Close",
+  );
+  const form = h("form", { method: "dialog" }, h("h2", {}, "Account"), h("p", {}, user.email));
+  if (factor) {
+    const off = async () => {
+      await ok(db.auth.mfa.unenroll({ factorId: factor.id }));
+      await ok(db.auth.refreshSession());
+      $("task").close();
+      toast("Signing in takes your password alone.");
+    };
+    form.append(
+      h("p", {}, "Signing in takes a code from your authenticator."),
+      h(
+        "div",
+        { className: "row" },
+        h(
+          "button",
+          { type: "button", className: "quiet danger", onclick: () => off().catch(() => {}) },
+          "Turn it off",
+        ),
+        close,
+      ),
+    );
+  } else {
+    const on = async () => {
+      const name = new Date().toISOString();
+      const { id, totp } = await ok(
+        db.auth.mfa.enroll({ factorType: "totp", friendlyName: name, issuer: "Huddle" }),
+      );
+      form.replaceChildren(
+        h("h2", {}, "Your authenticator"),
+        h("p", {}, "Scan this with the app, or type the letters into it."),
+        h("img", { src: totp.qr_code, alt: "QR code", className: "qr" }),
+        h("code", { className: "secret" }, totp.secret),
+        h("label", {}, "The code it shows", codeField()),
+        h("div", { className: "row" }, h("button", {}, "Turn it on"), close),
+      );
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const code = form.code.value.trim();
+        await ok(db.auth.mfa.challengeAndVerify({ factorId: id, code }));
+        $("task").close();
+        toast("From now on, signing in takes a code.");
+      };
+    };
+    form.append(
+      h("p", {}, "An authenticator app keeps others out who learn your password."),
+      h(
+        "div",
+        { className: "row" },
+        h("button", { type: "button", onclick: () => on().catch(() => {}) }, "Set one up"),
+        close,
+      ),
+    );
+  }
+  $("task").replaceChildren(form);
+  $("task").showModal();
+}
+
+/** What stands between the password and the lists of somebody with an authenticator. */
+function askForCode(user) {
+  const form = h(
+    "form",
+    { className: "card" },
+    h("h1", {}, "Huddle"),
+    h("p", {}, "Your authenticator shows a code."),
+    h("label", {}, "Code", codeField()),
+    h(
+      "div",
+      { className: "row" },
+      h("button", {}, "Go on"),
+      h(
+        "button",
+        { type: "button", className: "quiet", onclick: () => db.auth.signOut() },
+        "Sign out",
+      ),
+    ),
+  );
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const { id: factorId } = authenticator(user);
+    await ok(db.auth.mfa.challengeAndVerify({ factorId, code: form.code.value.trim() }));
+  };
+  $("app").replaceChildren(form);
+  form.code.focus();
 }
 
 const welcome = () =>
@@ -684,9 +791,12 @@ async function details(task) {
 // Starting
 
 let started;
-/** The client reports the same session more than once. */
+/** The client reports the same session more than once; a second factor makes it another. */
 async function start(session) {
-  const id = session?.user.id ?? null;
+  const { currentLevel, nextLevel } = await ok(
+    db.auth.mfa.getAuthenticatorAssuranceLevel(session?.access_token),
+  );
+  const id = session && `${session.user.id} ${currentLevel} ${nextLevel}`;
   if (id === started) return;
   started = id;
   state.me = session?.user ?? null;
@@ -694,6 +804,7 @@ async function start(session) {
     leave();
     return render();
   }
+  if (currentLevel !== nextLevel) return askForCode(state.me);
   const code =
     new URLSearchParams(location.hash.slice(1)).get("join") ?? localStorage.getItem("join");
   let joined = null;

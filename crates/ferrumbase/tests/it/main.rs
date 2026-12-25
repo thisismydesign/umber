@@ -4,6 +4,7 @@ mod auth;
 mod bootstrap;
 mod config;
 mod edge;
+mod factors;
 mod functions;
 mod gateway;
 mod images;

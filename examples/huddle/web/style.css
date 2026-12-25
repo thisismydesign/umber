@@ -323,3 +323,14 @@ button.bare {
   color: var(--soft);
   font-size: 0.85rem;
 }
+.qr {
+  display: block;
+  width: 12rem;
+  margin: 0 auto 0.75rem;
+}
+.secret {
+  display: block;
+  margin-bottom: 0.75rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}

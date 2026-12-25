@@ -16,7 +16,9 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Changing one's address, with the old one's agreement or without; `reauthenticate` before changing a password | with `FERRUMBASE_SMTP_URL`, else `501` |
 | PKCE for every link that is mailed; `exchangeCodeForSession` | yes |
 | Guests: `signInAnonymously`, and keeping the account with `updateUser` | off unless `FERRUMBASE_ENABLE_ANONYMOUS`; never deleted by themselves |
-| SMS and phone, OAuth, SSO, MFA, passkeys, soft deletion | `501` |
+| Second factor: authenticator apps (TOTP) to enroll, challenge, verify and unenroll; `aal` and `amr` in the token; administration | yes |
+| Phones, security keys and recovery codes as a second factor | `501` |
+| SMS and phone, OAuth, SSO, passkeys, soft deletion | `501` |
 
 ## REST
 
@@ -117,6 +119,11 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - A change of address takes both agreements also when addresses confirm themselves, unless `FERRUMBASE_MAIL_DOUBLE_CONFIRM` is off; GoTrue then takes either one.
 - A PKCE code lasts five minutes from when its link is opened. GoTrue counts from when the link was asked for, except to sign in, so a sign-up confirmed later brings a code that no longer works.
 - `hashed_token` of an `email_change_new` link opens that link's token; GoTrue's opens nothing.
+- A code from an authenticator works once, and ends those before it; GoTrue takes it again as long as it is shown. Ten wrong ones from one session in five minutes are too many; for one person, from anywhere, a hundred a day are free and the rest are looked at one every thirty seconds. That leaves whoever has the password under 1% a day to guess one. Sessions opened by password and those opened by mail are counted apart, so that nobody uses up the owner's way in without their mailbox. Without `FERRUMBASE_SMTP_URL` that way is a link an administrator makes with `generateLink`. GoTrue counts by address alone: 15 a minute, over 6% a day for each address.
+- Once a session has used a second factor, its tokens from before do not rise with it: refresh tokens are unknown, and access tokens still count as `aal1` where a factor is asked for. With GoTrue a copy of either can change the password and remove the factor.
+- Somebody with a second factor who came in by password and has not used it ends only their own session when signing out, whatever the scope. GoTrue lets the password alone end every other one.
+- The authenticator's QR code is drawn coarser, as one shape; its address is the same.
+- With `FERRUMBASE_ENCRYPTION_KEYS`, the secrets of authenticators are sealed the way GoTrue seals them. Password hashes GoTrue sealed are read; those written here are not sealed.
 - Auth keeps no audit log.
 - Realtime runs in one process: two servers on a database do not share channels.
 - Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind.
@@ -140,4 +147,4 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 
 ## Out of scope
 
-Studio, GraphQL, OAuth, MFA, sending SMS.
+Studio, GraphQL, OAuth, sending SMS.

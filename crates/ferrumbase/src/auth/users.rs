@@ -52,6 +52,9 @@ pub struct User {
     pub user_metadata: Value,
     #[sqlx(skip)]
     pub identities: Option<Value>,
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factors: Option<Value>,
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,6 +84,12 @@ impl User {
         self.banned_until.is_some_and(|until| until > Utc::now())
     }
 
+    /// Whether they have a second factor that works.
+    pub fn has_factor(&self) -> bool {
+        let factors = self.factors.as_ref().and_then(Value::as_array).into_iter().flatten();
+        factors.into_iter().any(|factor| factor["status"] == "verified")
+    }
+
     pub async fn by_id(db: &mut PgConnection, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
         let user = sqlx::query_as(select!("where id = $1 and deleted_at is null"));
         let user = user.bind(id).fetch_optional(&mut *db).await?;
@@ -96,12 +105,18 @@ impl User {
 
     async fn whole(db: &mut PgConnection, user: Option<Self>) -> Result<Option<Self>, sqlx::Error> {
         let Some(mut user) = user else { return Ok(None) };
-        user.identities = sqlx::query_scalar(
-            "select coalesce(jsonb_agg(jsonb_build_object(
+        (user.identities, user.factors) = sqlx::query_as(
+            "select (select coalesce(jsonb_agg(jsonb_build_object(
                'identity_id', id, 'id', provider_id, 'user_id', user_id, 'identity_data', identity_data,
                'provider', provider, 'last_sign_in_at', last_sign_in_at, 'created_at', created_at,
                'updated_at', updated_at, 'email', email) order by created_at), '[]')
-             from auth.identities where user_id = $1",
+             from auth.identities where user_id = $1),
+             (select jsonb_agg(jsonb_build_object(
+               'id', id, 'status', status, 'factor_type', factor_type, 'phone', coalesce(phone, ''),
+               'last_challenged_at', last_challenged_at, 'created_at', created_at, 'updated_at', updated_at)
+               || case when coalesce(friendly_name, '') = '' then '{}' else jsonb_build_object('friendly_name', friendly_name) end
+               order by created_at)
+             from auth.mfa_factors where user_id = $1)",
         )
         .bind(user.id)
         .fetch_one(db)
@@ -510,7 +525,7 @@ async fn set_ban(
     Ok(())
 }
 
-fn id(text: &str) -> Result<Uuid, AuthError> {
+pub fn id(text: &str) -> Result<Uuid, AuthError> {
     text.parse().map_err(|_| {
         AuthError::new(StatusCode::NOT_FOUND, "validation_failed", "user_id must be an UUID")
     })

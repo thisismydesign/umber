@@ -11,6 +11,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button
 | Feature                   | Where it is used                                                                                                                             |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | Auth                      | Accounts and sessions; guests, who see no more than their own lists and may keep their account by giving an address                          |
+| Second factor             | "Account" turns an authenticator app on and off; with one, signing in takes its code, and policies on `aal` keep everything shut until then  |
 | Mail                      | With `FERRUMBASE_SMTP_URL` and `FERRUMBASE_MAIL_FROM` set, an address is confirmed by mail, and "Mail me a link" signs in without a password |
 | Row security              | A list and all on it, for its members only; its owner removes them, and their links with them: `migrations/`                                 |
 | REST                      | Tasks with who they are for and a count of comments, a computed `progress`, full-text search, CSV                                            |
@@ -20,4 +21,4 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button
 | Edge Functions            | "Digest", a list's open tasks as text for a chat: `supabase/functions/digest`, TypeScript as Supabase runs it                                |
 | Handlers in Rust          | The calendar feed: `src/lib.rs`                                                                                                              |
 
-`pnpm run compat:huddle` has two people use it in a browser, a third come in by mail, and guests who stay.
+`pnpm run compat:huddle` has two people use it in a browser, a third come in by mail, guests who stay, and somebody with an authenticator.

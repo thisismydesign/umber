@@ -3,7 +3,7 @@ use std::path::Path;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use ferrumbase::{Config, Ferrumbase};
-use ferrumbase_testing::{App, PUBLISHABLE_KEY, answer, config};
+use ferrumbase_testing::{App, PUBLISHABLE_KEY, answer, config, sign};
 use serde_json::{Value, json};
 
 async fn huddle() -> App {
@@ -163,6 +163,46 @@ async fn gives_a_guest_what_is_on_their_own_lists_and_no_more() {
     reach(&app, guest, "POST", "rpc/remove_member", put_out).await;
     assert_eq!(reach(&app, guest, "DELETE", &everything, json!({})).await, 0);
     assert_eq!(reach(&app, guest, "GET", "members", json!({})).await, 2);
+}
+
+#[tokio::test]
+async fn shows_nothing_to_a_session_without_the_factor_its_user_has() {
+    let app = huddle().await;
+    let (id, ada) = app.user().await;
+    let list = new_list(&app, &ada).await;
+    let task = json!({ "list_id": list["id"], "title": "Pack" });
+    assert_eq!(reach(&app, &ada, "POST", "tasks", task.clone()).await, 1);
+    let photo = format!("/storage/v1/object/photos/{}/a.png", list["id"].as_str().unwrap());
+    let put = async |token: &str| {
+        let call = app.call("POST", &photo).token(token).header("content-type", "image/png");
+        call.header("x-upsert", "true").body("png").send().await.status
+    };
+    let used = sign(json!({ "sub": id, "role": "authenticated", "aal": "aal2" }));
+    for (status, without) in [("unverified", 1), ("verified", 0)] {
+        let factor = format!(
+            "insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at)
+             values (gen_random_uuid(), '{id}', 'totp', '{status}', now(), now())"
+        );
+        app.database.run(&factor).await;
+        for (token, rows) in [(&ada, without), (&used, 1)] {
+            for table in ["profiles", "lists", "members", "tasks"] {
+                assert!(reach(&app, token, "GET", table, json!({})).await >= rows, "{table}");
+                if rows == 0 {
+                    assert_eq!(reach(&app, token, "GET", table, json!({})).await, 0, "{table}");
+                }
+            }
+            assert_eq!(reach(&app, token, "POST", "tasks", task.clone()).await, rows);
+            assert_eq!(reach(&app, token, "POST", "lists", json!({ "name": "New" })).await, rows);
+            let code = json!({ "code": list["invite_code"] });
+            assert_eq!(reach(&app, token, "POST", "rpc/join_list", code).await, rows);
+            let expected = if rows == 0 { StatusCode::BAD_REQUEST } else { StatusCode::OK };
+            assert_eq!(put(token).await, expected);
+        }
+    }
+    let renew = app.call("POST", "/rest/v1/rpc/renew_links").token(&ada);
+    renew.json(json!({ "list": list["id"] })).send().await;
+    let code = app.database.scalar("select invite_code from public.lists where name like 'Trip%'");
+    assert_eq!(code.await, list["invite_code"]);
 }
 
 #[tokio::test]

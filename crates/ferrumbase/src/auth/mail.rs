@@ -1,7 +1,6 @@
 //! What Auth sends, and through which server.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -182,7 +181,7 @@ fn unreadable(path: &Path, problem: &dyn std::fmt::Display) -> ConfigError {
 
 pub struct Mailer {
     pub mail: Mail,
-    sent: Limiter,
+    sent: Limiter<()>,
     /// Mail servers take only so many at once; the rest wait here, holding nothing.
     lines: Semaphore,
     /// Whose mail is on its way.
@@ -341,7 +340,7 @@ impl Auth {
         let mailer = self.mailer()?;
         mailer.pace(user, kind)?;
         // One counter for everyone.
-        if !mailer.sent.allows(IpAddr::V4(Ipv4Addr::UNSPECIFIED), Instant::now()) {
+        if !mailer.sent.allows((), Instant::now()) {
             return Err(too_many("email rate limit exceeded"));
         }
         let recipients = match kind.token == EMAIL_CHANGE.token {

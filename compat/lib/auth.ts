@@ -18,6 +18,8 @@ export type AuthSettings = {
   anonymous?: boolean;
   /** Old sessions need a code from the mail to change a password. */
   securePasswordChange?: boolean;
+  /** Both allowed unless told otherwise. */
+  totp?: { enroll: boolean; verify: boolean };
   mail?: {
     autoconfirm?: boolean;
     /** Seconds between two mails to one user. */
@@ -36,13 +38,15 @@ export type AuthSettings = {
 type Services = { mail: MailServer; directory: string; pages: string };
 
 function ferrumbase(
-  { signup, mail, anonymous, securePasswordChange, ...own }: AuthSettings,
+  { signup, mail, anonymous, securePasswordChange, totp, ...own }: AuthSettings,
   at: Services,
 ) {
   const env: Record<string, string> = {
     FERRUMBASE_ENABLE_SIGNUP: String(signup ?? false),
     FERRUMBASE_ENABLE_ANONYMOUS: String(anonymous ?? false),
     FERRUMBASE_SECURE_PASSWORD_CHANGE: String(securePasswordChange ?? false),
+    FERRUMBASE_MFA_TOTP_ENROLL: String(totp?.enroll ?? true),
+    FERRUMBASE_MFA_TOTP_VERIFY: String(totp?.verify ?? true),
   };
   if (mail) {
     env.FERRUMBASE_SMTP_URL = `smtp://127.0.0.1:${at.mail.port}?tls=none`;
@@ -57,13 +61,15 @@ function ferrumbase(
 }
 
 function gotrue(
-  { signup, mail, anonymous, securePasswordChange, ...own }: AuthSettings,
+  { signup, mail, anonymous, securePasswordChange, totp, ...own }: AuthSettings,
   at: Services,
 ) {
   const env: Record<string, string> = {
     GOTRUE_DISABLE_SIGNUP: String(!signup),
     GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: String(anonymous ?? false),
     GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION: String(securePasswordChange ?? false),
+    GOTRUE_MFA_TOTP_ENROLL_ENABLED: String(totp?.enroll ?? true),
+    GOTRUE_MFA_TOTP_VERIFY_ENABLED: String(totp?.verify ?? true),
   };
   if (mail) {
     env.GOTRUE_SMTP_HOST = "127.0.0.1";

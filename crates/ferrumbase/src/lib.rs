@@ -180,13 +180,14 @@ impl Ferrumbase {
     /// Serves until the process is asked to stop, then finishes the requests under way, as far as
     /// [`Config::shutdown_grace`] allows.
     pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
+        let stopped = stopped();
         let connections = self.connections.clone();
         let edge = self.functions.edge.clone();
         let sockets = connections.clone();
         let (asked, stopping) = tokio::sync::oneshot::channel();
         let grace = Duration::from_secs(self.shutdown_grace.into());
         let stop = async move {
-            stopped().await;
+            stopped.await;
             let deadline = Instant::now() + grace;
             // Functions first, since what they are doing may need the rest of this server. The rest needs some time after.
             if let Some(edge) = edge {
@@ -233,12 +234,15 @@ async fn no_route() -> Response {
     (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
-/// Ctrl-C, or what a service manager sends.
-async fn stopped() {
+/// Ctrl-C, or what a service manager sends, from the moment this is called.
+fn stopped() -> impl Future<Output = ()> {
     use tokio::signal::unix::{SignalKind, signal};
-    let mut terminate = signal(SignalKind::terminate()).expect("the runtime handles signals");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminate.recv() => {}
+    let of = |kind| signal(kind).expect("the runtime handles signals");
+    let (mut interrupt, mut terminate) = (of(SignalKind::interrupt()), of(SignalKind::terminate()));
+    async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
     }
 }

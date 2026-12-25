@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "examples/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -62,6 +63,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
 webp = { version = "0.3", default-features = false }
+
+# With what they get wrong put right, and marked; docs/technical.md says what.
+[patch.crates-io]
+postrust-core = { path = "vendor/postrust-core" }
+postrust-engine = { path = "vendor/postrust-engine" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

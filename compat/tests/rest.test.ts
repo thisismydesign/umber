@@ -272,6 +272,46 @@ describe("writing", () => {
     assert.deepEqual([schema.status, schema.body.code], [406, "PGRST106"]);
   });
 
+  test("changes and removes rows by a word from a list, a time or a list", async () => {
+    const lists = user.db.from("lists");
+    const title = randomUUID();
+    const rows = [
+      { title, mood: "happy", tags: ["a"] },
+      { title, mood: "sad", tags: ["b"] },
+      { title, mood: null, tags: [] },
+    ];
+    const made = await lists.insert(rows).select("id,created_at");
+    const mine = () => user.db.from("lists");
+    const at = made.data![0].created_at;
+    const titles = async (change: PromiseLike<{ data: unknown; error: unknown }>) => {
+      const { data, error } = await change;
+      assert.equal(error, null);
+      return (data as unknown[]).length;
+    };
+    const pinned = { pinned: true };
+    assert.equal(
+      await titles(mine().update(pinned).eq("title", title).eq("mood", "sad").select()),
+      1,
+    );
+    assert.equal(
+      await titles(mine().update(pinned).eq("title", title).in("mood", ["sad", "happy"]).select()),
+      2,
+    );
+    assert.equal(
+      await titles(mine().update(pinned).eq("title", title).eq("tags", "{a}").select()),
+      1,
+    );
+    assert.equal(
+      await titles(mine().update(pinned).eq("title", title).gte("created_at", at).select()),
+      3,
+    );
+    assert.equal(await titles(mine().delete().eq("title", title).lt("created_at", at).select()), 0);
+    assert.equal(
+      await titles(mine().delete().eq("title", title).lte("created_at", at).select()),
+      3,
+    );
+  });
+
   test("refuses to change every row at once", async () => {
     for (const [method, verb] of [
       ["DELETE", "DELETE"],

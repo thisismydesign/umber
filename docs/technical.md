@@ -43,6 +43,13 @@ client ── /auth/v1 ──────┐
   - *Compatibility* — its own replay of PostgREST's suite agrees on 99%. `compat/differential.test.ts` checks what matters here against PostgREST 16.5; what it found is adapted in `rest/mod.rs` or listed in `docs/compatibility.md`.
   - *Missing* — PostgREST's OpenAPI document, which `rest/openapi.rs` makes, equal to the original for the schema in `compat/zoo`.
   - *Security* — role and claims are set per transaction, values are bound. `like` patterns and JSON keys are quoted into the statement instead; the escaping was read, and the differential test tries to break it. No `unsafe`.
+  - *Patched* — `vendor/` has the two crates as published, with what they get wrong and a host cannot put right mended where it goes wrong. Each place says `Ferrumbase:`. `git diff --no-index` against the registry's copy shows all of it:
+    - a filter on a write is read as its column's type, as on a read; times, enums, lists and floats found nothing before;
+    - a plain insert returns no key, which would take the right to read;
+    - where an embedded resource narrows or orders the rows, order and page are taken after that, of what tables, functions and writes return; the order was PostgreSQL's to lose before, and pages came out wrong;
+    - `time with time zone` and `real` are written by PostgreSQL; the one came back as null, the other with digits it does not have;
+    - a write whose `select` names what is related is carried out also where the rows are not asked for.
+    A release that has these ends the copy; a new version is copied and patched again.
   - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly. `FERRUMBASE_REST_URL` puts PostgREST back without another change.
   - *Footprint* — 1.8 MB of binary.
 

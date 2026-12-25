@@ -214,3 +214,32 @@ async fn takes_what_people_may_write_but_not_read() {
     assert_eq!((left.status, left.bytes.len()), (StatusCode::CREATED, 0));
     assert_eq!(app.database.scalar("select count(*) from public.suggestions").await, 2);
 }
+
+#[tokio::test]
+async fn finds_rows_to_change_by_a_column_of_any_kind() {
+    let app = zoo(|_| {}).await;
+    for filter in [
+        "at=eq.2026-01-03T10:00:00Z",
+        "mood=eq.happy&id=eq.2",
+        "tags=eq.%7Bt2%7D",
+        "ratio=eq.3",
+        "hour=eq.10:02",
+    ] {
+        let call = app.call("PATCH", &format!("/rest/v1/typed?{filter}")).key(SECRET_KEY);
+        let call = call.header("prefer", "return=representation").json(json!({ "price": 0 }));
+        assert_eq!(call.send().await.json()[0]["id"], 2, "{filter}");
+    }
+}
+
+#[tokio::test]
+async fn orders_by_names_in_quotes() {
+    let app = zoo(|_| {}).await;
+    let first = async |order: &str| {
+        get(&app, &format!("/typed?select=id&limit=1&order={order}")).await.json()[0]["id"].clone()
+    };
+    assert_eq!(first("%22order%22").await, 9);
+    assert_eq!(first("%22order%22.desc,%22id%22").await, 1);
+    for odd in ["%22a,b%22", "%22order", "id%22x%22", "%22id%22d", "%22doc-%3En%22"] {
+        assert_eq!(first(odd).await, Value::Null, "{odd}");
+    }
+}

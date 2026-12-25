@@ -74,6 +74,21 @@ create table public.notes (
 );
 create table public.nothing_unique (a integer, b text);
 create table public.underscored (_id integer primary key, _data jsonb, plain text);
+-- A column of each kind that a filter has to be read as.
+create domain public.label as text;
+create table public.typed (
+  id integer primary key,
+  at timestamptz, stamp timestamp, hour time, zoned timetz, day date, span interval,
+  mood public.mood, moods public.mood[], label public.label, name varchar(10), code char(3),
+  ratio double precision, small real, price numeric(10,2), big bigint, tame boolean,
+  bits bit(5), more_bits varbit, raw bytea, key uuid, home inet, tags text[], counts integer[],
+  stay tstzrange, doc jsonb, "order" integer
+);
+-- Some of its columns may be read, and one is of a kind few programs know.
+create table public.parcels (
+  id integer primary key, keeper_id smallint references public.keepers (id),
+  open text, shut text, spans int4multirange, weight real
+);
 create table public.hidden (id integer primary key);
 create table public.read_only (id integer primary key);
 
@@ -134,6 +149,8 @@ create procedure public.tidy(days integer) language sql as $$ select 1 $$;
 grant select, insert, update, delete on all tables in schema public to anon, authenticated, service_role;
 grant usage on all sequences in schema public to anon, authenticated, service_role;
 revoke all on public.hidden from anon, authenticated, service_role;
+revoke select on public.parcels from anon, authenticated, service_role;
+grant select (id, keeper_id, open, spans, weight) on public.parcels to anon, authenticated, service_role;
 revoke insert, update, delete on public.read_only from anon, authenticated, service_role;
 
 insert into public.keepers (id, name) values (1, 'Ada'), (2, 'Bob'), (3, 'Eve');
@@ -148,5 +165,15 @@ insert into public.visits values (1, '2026-01-01', 5), (1, '2026-01-02', 7), (2,
 insert into public.notes values (1, '2026-01-01', 1, 'sunny'), (1, '2026-01-01', 2, 'busy');
 insert into public.nothing_unique values (1, 'x'), (1, 'x'), (2, null);
 insert into public.read_only values (1);
+insert into public.parcels
+  select n, nullif(n % 4, 0), 'o' || n % 3, 's' || n, int4multirange(int4range(9 - n, 10)), n * 1.1 from generate_series(1, 8) n;
+insert into public.typed
+  select n, '2026-01-01 10:00+00'::timestamptz + n * interval '1 day', '2026-01-01 10:00'::timestamp + n * interval '1 day',
+    time '10:00' + n * interval '1 minute', timetz '10:00+02', date '2026-01-01' + n, n * interval '1 day',
+    (array['happy', 'sad'])[n % 2 + 1]::public.mood, array['happy']::public.mood[], 'l' || n, 'n' || n, 'c' || n,
+    n * 1.5, n * 0.5, n * 1.25, 9007199254740992 + n, n % 2 = 0, n::bit(5), n::bit(3)::varbit,
+    decode('0' || n, 'hex'), ('00000000-0000-4000-8000-00000000000' || n)::uuid, ('10.0.0.' || n)::inet,
+    array['t' || n], array[n, 1], tstzrange('2026-01-01', '2026-02-01'), jsonb_build_object('n', n), 10 - n
+  from generate_series(1, 9) n;
 insert into public.underscored values (1, '{"k": "a"}', 'x'), (2, '{"k": "b"}', 'y');
 refresh materialized view public.census;

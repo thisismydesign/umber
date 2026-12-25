@@ -151,7 +151,13 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - An upsert takes the right to read the primary key, also when `on_conflict` names other columns.
 - A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).
 - Of a function's rows, a filter on a column whose name begins with `_` is taken for an argument and does not filter.
+- `in` works on a column that holds a list, and quotes within a quoted value of `or` need no backslash; PostgREST refuses both.
+- Changing or removing rows with `limit` or `offset` cuts what is answered, not what is changed. A computed column neither filters a write nor comes within an embedded resource.
+- A filter on a type outside the search path, or whose name needs quotes (`"OrderStatus"`), and on `char(n)[]`, is refused. So are names in quotes that hold a comma, a point, a bracket or a quote in `order`.
 - A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
+- Refused where an embedded resource is involved: a key that is an enum, a `real` or a `timetz`; `or` over an embedded resource and a column together; the name of the key for something else, or the key cast (`id:mark`, `id::text`).
+- `!inner` with a page of its own keeps the rows whose page is empty.
+- JSON within CSV is written without spaces.
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token. Status and code agree.
 - GraphQL shows the schemas in `FERRUMBASE_SCHEMAS`, not those on a search path.
 - A GraphQL request is refused when it asks for too much: 10,000 fields, 500 collections and records, 1.6 MB of SQL, or so much of each as adds up to that, also by repeating fragments and variables. So is one with a query of more than 200 kB, more than 100,000 values, or 65,535 in one change, fragments that lead to others 100 times over, or an answer of more than 32 MB. Depth ends at 32 on both.

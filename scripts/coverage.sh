@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ignore='/\.cargo/|/tests/|/rustlib/|/ferrumbase-testing/|examples/minimal/|examples/.*/main\.rs'
+ignore='/\.cargo/|/vendor/|/tests/|/rustlib/|/ferrumbase-testing/|examples/minimal/|examples/.*/main\.rs'
 if [ "${1:-}" = --html ]; then
   exec cargo llvm-cov --workspace --no-default-ignore-filename-regex --ignore-filename-regex "$ignore" --html
 fi

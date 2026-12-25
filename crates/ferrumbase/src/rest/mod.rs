@@ -45,7 +45,6 @@ pub struct Rest {
 struct Snapshot {
     rest: Arc<Rest>,
     schema: Arc<Schema>,
-    only_inserts: bool,
 }
 
 impl postrust_engine::State for Snapshot {
@@ -60,7 +59,7 @@ impl postrust_engine::State for Snapshot {
     }
 
     async fn schema_cache(&self) -> &SchemaCache {
-        if self.only_inserts { &self.schema.keyless } else { &self.schema.cache }
+        &self.schema.cache
     }
 
     fn config(&self) -> &AppConfig {
@@ -162,7 +161,7 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
         let json = HeaderValue::from_static("application/json");
         request.headers_mut().insert(header::ACCEPT, json);
     }
-    let snapshot = Snapshot { rest, schema, only_inserts: only_inserts(&request) };
+    let snapshot = Snapshot { rest, schema };
     let mut response = postrust_engine::handle(&snapshot, request).await;
     if as_csv && response.status().is_success() && !response.body().is_empty() {
         let Some(rows) = csv::from_json(response.body()) else {
@@ -188,20 +187,6 @@ fn unreadable_select(uri: &Uri) -> Option<postrust_core::Error> {
     parse_select(&select).err()
 }
 
-/// Whether a request puts rows into a table and wants nothing back, nor to know which were there before.
-fn only_inserts(request: &Request) -> bool {
-    let wishes = request.headers().get_all("prefer").iter().filter_map(|wish| wish.to_str().ok());
-    let mut wishes = wishes.flat_map(|wishes| wishes.split(',')).map(str::trim);
-    let plain = |wish: &str| match wish.split_once('=') {
-        Some(("return", what)) => !matches!(what, "representation" | "headers-only"),
-        Some(("resolution", what)) => !matches!(what, "merge-duplicates" | "ignore-duplicates"),
-        _ => true,
-    };
-    request.method() == Method::POST
-        && !request.uri().path().starts_with("/rpc/")
-        && wishes.all(plain)
-}
-
 /// Whether a request's filters narrow the rows it is about, rather than what is embedded in them.
 pub fn restricts_rows(uri: &Uri) -> Option<bool> {
     let read = legible(uri);
@@ -213,16 +198,24 @@ pub fn restricts_rows(uri: &Uri) -> Option<bool> {
 
 /// The query as the engine can read it, if it is not already.
 ///
-/// It takes the quotes the JavaScript client puts around each name in `columns` for part of the name, and leaves out
+/// It takes the quotes the JavaScript client puts around each name in `columns`, and anybody may in `order`, for part of
+/// the name, and leaves out
 /// a filter on a column whose name begins with `_` without a word, unless that is quoted.
 fn legible(uri: &Uri) -> Option<Uri> {
     let query = uri.query().filter(|query| {
-        query.contains("columns=") || query.split('&').any(|pair| pair.starts_with('_'))
+        query.contains("columns=")
+            || query.contains("order=")
+            || query.split('&').any(|pair| pair.starts_with('_'))
     })?;
     let calls_function = uri.path().starts_with("/rpc/");
     let pairs = query.split('&').map(|pair| {
         if let Some(names) = pair.strip_prefix("columns=") {
             return format!("columns={}", without_quotes(names));
+        }
+        if let Some((of, terms)) = pair.split_once('=')
+            && (of == "order" || of.ends_with(".order"))
+        {
+            return format!("{of}={}", without_quotes_in_order(terms));
         }
         let end = pair.find(['=', '-', '%', '.']).unwrap_or(pair.len());
         match pair.starts_with('_') && !calls_function {
@@ -241,6 +234,29 @@ fn without_quotes(names: &str) -> String {
         utf8_percent_encode(inner.unwrap_or(name), NON_ALPHANUMERIC).to_string()
     });
     bare.collect::<Vec<_>>().join(",")
+}
+
+/// Of names that need none there: one with a comma, a point, a bracket or an arrow in it is left for the engine to
+/// refuse.
+fn without_quotes_in_order(terms: &str) -> String {
+    let terms = terms.replace('+', " ");
+    let terms = percent_decode_str(&terms).decode_utf8_lossy();
+    let mut bare = String::new();
+    let mut rest = &*terms;
+    while let Some((before, quoted)) = rest.split_once('"') {
+        let Some((name, after)) = quoted.split_once('"') else { break };
+        let alone = (before.is_empty() || before.ends_with([',', ' ', '(']))
+            && (after.is_empty()
+                || after.starts_with([',', '.', ' ', ')'])
+                || after.starts_with("->"));
+        let plain = !name.is_empty() && !name.contains([',', '.', '(', ')', ':', '\\']);
+        let bared = alone && plain && !name.contains("->") && name.trim() == name;
+        bare += before;
+        bare += &if bared { name.to_owned() } else { format!("\"{name}\"") };
+        rest = after;
+    }
+    bare += rest;
+    utf8_percent_encode(&bare, NON_ALPHANUMERIC).to_string()
 }
 
 /// The last differences between the engine's answers and PostgREST's.

@@ -245,6 +245,177 @@ compare("calls functions", [
 ]);
 
 const BACK = { Prefer: "return=representation" };
+const TYPED: [string, string, string][] = [
+  ["at", "2026-01-03T10:00:00Z", "2026-01-05"],
+  ["stamp", "2026-01-03T10:00:00", "2026-01-05"],
+  ["hour", "10:02", "10:04:00"],
+  ["zoned", "10:00+02", "11:00+02"],
+  ["day", "2026-01-03", "2026-01-05"],
+  ["span", "2 days", "P4D"],
+  ["mood", "happy", "sad"],
+  ["moods", "{happy}", "{sad}"],
+  ["label", "l2", "l4"],
+  ["name", "n2", "n4"],
+  ["code", "c2", "c4"],
+  ["ratio", "3", "6.0"],
+  ["small", "1", "2.5"],
+  ["price", "2.5", "5.00"],
+  ["big", "9007199254740994", "9007199254740996"],
+  ["tame", "true", "false"],
+  ["bits", "00010", "00100"],
+  ["more_bits", "010", "100"],
+  ["raw", "\\x02", "\\x04"],
+  ["key", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000004"],
+  ["home", "10.0.0.2", "10.0.0.4"],
+  ["tags", "{t2}", "{t4}"],
+  ["counts", "{2,1}", "{4,1}"],
+  ["stay", "[2026-01-01,2026-02-01)", "[2027-01-01,2027-02-01)"],
+  ["doc", "2", "[4]"],
+];
+compare(
+  "writes to rows found by a column of each kind",
+  TYPED.flatMap(([column, value, other]) => {
+    const [one, two] = [value, other].map(encodeURIComponent);
+    const path = `/typed?select=id,${column}&order=id`;
+    const change = { method: "PATCH", body: { price: 0 } };
+    return [
+      { path: `${path}&${column}=eq.${one}`, headers: BACK, ...change },
+      // PostgREST has no `in` for lists.
+      ...(value.startsWith("{") && column !== "doc"
+        ? []
+        : [{ path: `${path}&${column}=in.("${one}","${two}")`, headers: BACK, ...change }]),
+      { path: `${path}&${column}=neq.${one}&id=lt.4`, headers: BACK, ...change },
+      {
+        path: `${path}&or=(${column}.lt."${one}",${column}.gte."${two}")`,
+        headers: BACK,
+        ...change,
+      },
+      { path: `/typed?${column}=eq.${one}&id=eq.9`, method: "DELETE" },
+      { path: `/typed?${column}=eq.nonsense`, method: "DELETE" },
+      { path: `/typed?${column}=eq.${one}`, method: "PATCH", body: { [column]: value } },
+    ];
+  }),
+);
+const KEEPER = "animals!animals_keeper_id_fkey";
+compare("pages of what is narrowed or ordered by an embedded resource", [
+  ...[
+    "id",
+    "id.desc",
+    "name",
+    "name.desc,id",
+    "legs.desc,id",
+    "born.desc.nullslast,id",
+    "data->n.desc,id",
+  ].flatMap((order) =>
+    ["", "&limit=1", "&limit=1&offset=1", "&limit=2&offset=1"].map(
+      (page) =>
+        `/animals?select=name,keepers!animals_keeper_id_fkey!inner(name)&order=${order}${page}`,
+    ),
+  ),
+  `/keepers?select=id,${KEEPER}!inner(id)&order=id.desc&limit=1&offset=1`,
+  `/keepers?select=id,${KEEPER}!inner(id)&animals.legs=eq.4&order=id.desc`,
+  `/keepers?select=name,...${KEEPER}!inner(names:name)&order=id.desc`,
+  `/keepers?select=id,${KEEPER}(id)&animals=is.null&order=id&limit=1`,
+  `/keepers?select=id,${KEEPER}(id)&animals=not.is.null&order=id.desc&limit=1`,
+  "/animals?select=id,keepers!animals_keeper_id_fkey(name)&order=keepers(name).desc,id.desc&limit=2",
+  "/animals?select=id,keepers!animals_keeper_id_fkey(name)&order=legs,keepers(name),id&limit=2&offset=1",
+  {
+    path: "/animals?select=id,keepers!animals_keeper_id_fkey!inner(id)&order=id.desc&limit=1",
+    headers: { Prefer: "count=exact" },
+  },
+  // Without the right to read every column, and with one of a kind few programs know.
+  ...["id.desc", "open.desc,id", "spans,id", "weight.desc", "keepers(name),spans"].flatMap(
+    (order) => [
+      `/parcels?select=id,keepers!inner(name)&order=${order}&limit=3`,
+      `/parcels?select=open,keepers(name)&keepers=is.null&order=${order}`,
+      `/parcels?select=weight,spans,...keepers(name)&keepers=not.is.null&order=${order}&limit=2`,
+    ],
+  ),
+  "/parcels?select=id,keepers!inner(name)&order=shut",
+  // The same name twice.
+  ...["*,name", "*,id", "id,id", "id,x:name,x:legs", "id,weight::text,weight"].flatMap(
+    (columns) => [
+      `/animals?select=${columns},keepers!animals_keeper_id_fkey!inner(id)&order=id.desc`,
+      `/animals?select=${columns},keepers!animals_keeper_id_fkey(id)&order=id.desc`,
+    ],
+  ),
+  ...["id.desc", "name.desc,id", "keepers(name).desc,id"].map(
+    (order) =>
+      `/rpc/of_mood?wanted=happy&select=id,name,keepers!animals_keeper_id_fkey!inner(name)&order=${order}&limit=1`,
+  ),
+  {
+    path: "/rpc/of_mood?wanted=happy&select=id,keepers!animals_keeper_id_fkey!inner(id)&order=id.desc&limit=1",
+    headers: { Prefer: "count=exact" },
+  },
+  "/animals?select=id,full_name,keepers!animals_keeper_id_fkey!inner(id)&order=full_name.desc",
+  {
+    path: `/keepers?select=id,name,fed:${KEEPER}(),helped:animals!animals_deputy_fkey()&or=(fed.not.is.null,helped.not.is.null)&order=id.desc`,
+    headers: { Accept: "text/csv" },
+  },
+  {
+    path: "/animals?select=name,keepers!animals_keeper_id_fkey!inner(),legs&order=id.desc",
+    headers: { Accept: "text/csv" },
+  },
+]);
+compare("orders what a write returns", [
+  ...["id.desc", "name,id.desc", "full_name.desc", "keepers(name).desc,id.desc"].map((order) => ({
+    path: `/animals?id=lt.9&select=id,name,full_name,keepers!animals_keeper_id_fkey!inner(name)&order=${order}`,
+    method: "PATCH",
+    body: { legs: 4 },
+    headers: BACK,
+  })),
+  // The rows are not asked for, so neither is what is related.
+  { path: `/keepers?id=eq.1&select=id,${KEEPER}(id)`, method: "PATCH", body: { name: "Ada" } },
+  { path: `/keepers?select=id,${KEEPER}!inner(id)`, body: { id: 71 } },
+  { path: `/keepers?id=eq.71&select=id,${KEEPER}(id)&order=id`, method: "DELETE" },
+]);
+compare(
+  "writes that return what is related",
+  [KEEPER, `${KEEPER}!inner`, `kids:${KEEPER}`].flatMap((embed) => [
+    {
+      path: `/keepers?id=lt.3&select=id,${embed}(id,name)&order=id`,
+      method: "PATCH",
+      body: { name: "Same" },
+      headers: BACK,
+    },
+    {
+      path: "/animals?id=eq.1&select=id,keepers!animals_keeper_id_fkey(id,name)",
+      method: "PATCH",
+      body: { legs: 3 },
+      headers: BACK,
+    },
+    {
+      path: "/animals?id=eq.1&select=id,...keepers!animals_keeper_id_fkey(keeper:name)",
+      method: "PATCH",
+      body: { legs: 4 },
+      headers: BACK,
+    },
+    {
+      path: `/keepers?select=id,${embed}(id)`,
+      body: { id: 70 },
+      headers: BACK,
+    },
+    { path: `/keepers?id=eq.70&select=id,${embed}(id)`, method: "DELETE", headers: BACK },
+  ]),
+);
+compare("reads a column of each kind", [
+  "/typed?order=id",
+  ...TYPED.flatMap(([column]) => [
+    `/typed?select=id,${column}&order=${column},id`,
+    `/typed?select=${column}::text&order=id`,
+    `/typed?select=id&${column}=not.is.null&order=${column}.desc,id.desc&limit=3`,
+  ]),
+]);
+compare("orders by names in quotes", [
+  '/animals?select=id&order="odd Name",id',
+  '/animals?select=id&order="odd Name".desc.nullslast,"id".asc',
+  '/typed?select=id&order="order"',
+  '/typed?select=id&order="order".desc&limit=2',
+  '/typed?select=id&"order"=eq.3&order=id',
+  '/typed?select=id&order="doc"->n.desc',
+  '/animals?select=id,keepers!animals_keeper_id_fkey(name)&order=keepers("name").desc,"id"',
+  '/keepers?select=id,animals!keeper_id(id)&animals.order="odd Name",id.desc&order="id"',
+]);
 compare("writes", [
   {
     path: "/underscored?_id=eq.1&select=_id",

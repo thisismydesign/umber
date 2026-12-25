@@ -1969,8 +1969,6 @@ dependencies = [
 [[package]]
 name = "postrust-core"
 version = "4.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "006167fa6b720284fb3fa186d5a6243d18b033f368c9063103a00bf77f488941"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1994,8 +1992,6 @@ dependencies = [
 [[package]]
 name = "postrust-engine"
 version = "4.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5524bf19d9255872e421780134b52c40861da2acc9697f3b3d3a2b87b1851712"
 dependencies = [
  "bytes",
  "http",

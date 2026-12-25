@@ -63,6 +63,7 @@ fn reads_every_variable() {
         ("FERRUMBASE_PREVIOUS_JWT_SECRETS", "the-secret-before-this-one-was-as-long"),
         ("FERRUMBASE_SCHEMAS", "api,public"),
         ("FERRUMBASE_STORAGE_DIR", "/srv/files"),
+        ("FERRUMBASE_STUDIO", "true"),
         ("FERRUMBASE_META_DATABASE_URL", "postgres://owner:x@db/app"),
         ("FERRUMBASE_FUNCTIONS", "prices=http://127.0.0.1:9000/"),
         ("FERRUMBASE_AUTH_URL", "http://127.0.0.1:9999"),
@@ -106,6 +107,7 @@ fn reads_every_variable() {
     assert_eq!(config.previous_jwt_secrets.len(), 1);
     assert_eq!(config.schemas, ["api", "public"]);
     assert_eq!(config.storage_dir.to_str(), Some("/srv/files"));
+    assert!(config.studio);
     assert_eq!(config.meta_database_url.unwrap().username(), "owner");
     assert_eq!(config.function_upstreams["prices"], "http://127.0.0.1:9000");
     assert_eq!(config.auth, Backend::Proxy("http://127.0.0.1:9999".parse().unwrap()));

@@ -11,7 +11,7 @@ A Supabase-compatible backend: a Rust library, and a thin server around it, over
 ## Layout
 
 ```
-crates/ferrumbase/          the library: gateway, auth, rest, graphql, meta, storage, realtime, functions, database bootstrap
+crates/ferrumbase/          the library: gateway, auth, rest, graphql, meta, studio, storage, realtime, functions, database bootstrap
 crates/ferrumbase/sql/      what a plain database needs; auth.sql is generated, see scripts/auth-schema.sh
 crates/ferrumbase/tests/it/ integration tests, each on a disposable database
 crates/ferrumbase-server/   the `ferrumbase` binary
@@ -44,6 +44,7 @@ pnpm run compat:meta                           # `/pg` next to postgres-meta, an
 pnpm run compat:auth                           # Auth with mail, phones, guests, second factors, providers, signing keys, hooks and other settings, on GoTrue and this server
 pnpm run compat:restart                        # what survives a restart and a change of backend
 pnpm run compat:huddle                         # two people use examples/huddle in a browser; screenshots in .bin/huddle
+pnpm run compat:studio                         # somebody uses the dashboard in a browser; screenshots in .bin/studio
 pnpm run compat:import                         # moving an application over from Supabase
 scripts/clean-machine.sh                       # the suite on a machine with PostgreSQL and the binary alone
 node bench/run.ts                              # see docs/benchmarks.md

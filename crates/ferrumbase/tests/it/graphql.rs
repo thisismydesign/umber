@@ -148,6 +148,7 @@ async fn answers_what_pg_graphql_stumbles_over() {
 #[tokio::test]
 async fn bounds_what_a_request_may_cost() {
     let app = shop().await;
+    app.database.run("create table public.wordy (id integer primary key); grant select on public.wordy to service_role; do $$ begin execute format('comment on table public.wordy is %L', '@graphql({\"description\": \"' || repeat('long', 500000) || '\"})'); end $$").await;
     let message = async |text: &str| {
         let answer = query(&app, "service_role", text).await;
         answer["errors"][0]["message"].as_str().unwrap_or_default().to_owned()
@@ -170,6 +171,10 @@ async fn bounds_what_a_request_may_cost() {
     app.database.run(long).await;
     let refused = "The answer is longer than 32 MB";
     assert_eq!(message("{ receiptCollection { edges { node { body } } } }").await, refused);
+    // Together they are, before any of them is.
+    let about: String =
+        (0..20).map(|n| format!("a{n}: __type(name: \"Wordy\") {{ description }} ")).collect();
+    assert_eq!(message(&format!("{{ {about} }}")).await, refused);
     // A filter may hold others of its kind, which may hold others.
     let mut nested =
         String::from("{ __schema { types { ...T0 } } } fragment T7 on __Type { description }");

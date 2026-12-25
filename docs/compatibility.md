@@ -74,6 +74,10 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 | `/pg/query/format`, `parse` and `deparse`; types for Go, Swift, Python and Dart | `501` |
 | `X-Connection-Encrypted`, which names another database | `501` |
 
+## Dashboard
+
+A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, instead of Supabase's Studio: rows, columns, policies, indexes, SQL, users, files, functions, settings. It makes no tables and no policies, but by SQL.
+
 ## Storage
 
 | | |
@@ -255,4 +259,4 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 
 ## Out of scope
 
-Studio.
+Supabase's Studio.

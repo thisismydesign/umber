@@ -1,0 +1,648 @@
+// Somebody looks after a project with /studio/, whose people have stored what would be markup, on a disposable database.
+
+import assert from "node:assert/strict";
+import { mkdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { after, before, test } from "node:test";
+import pg from "pg";
+import { type Browser, type Page, chromium } from "playwright-core";
+import { createClient } from "@supabase/supabase-js";
+import sharp from "sharp";
+import { startMail } from "./lib/mail.ts";
+import { type Stack, start } from "./lib/stack.ts";
+
+const root = resolve(import.meta.dirname, "..");
+const shots = join(root, ".bin/studio");
+let stack: Stack;
+let mail: Awaited<ReturnType<typeof startMail>>;
+let browser: Browser;
+let page: Page;
+const problems: string[] = [];
+
+/** Must stay text, wherever it is kept. */
+const MARKUP = `<img src=x onerror="document.title='run'">`;
+const query = async (sql: string, values?: unknown[]) => {
+  const client = new pg.Client(stack.databaseUrl);
+  await client.connect();
+  return client.query(sql, values).finally(() => client.end());
+};
+
+before(async () => {
+  mail = await startMail();
+  stack = await start("native", {
+    migrations: join(root, "compat/zoo"),
+    sql: true,
+    env: {
+      FERRUMBASE_STUDIO: "true",
+      // Fewer than a page would have.
+      FERRUMBASE_MAX_ROWS: "40",
+      FERRUMBASE_SMTP_URL: `smtp://127.0.0.1:${mail.port}?tls=none`,
+      FERRUMBASE_MAIL_FROM: "Zoo <zoo@example.test>",
+    },
+  });
+  await query(`
+    insert into public.keepers (id, name) select n, 'Keeper ' || n from generate_series(10, 129) n;
+    create policy "p ${MARKUP.replaceAll('"', '""')}" on public.keepers using (id > 0);
+    alter table public.keepers enable row level security;
+    create table public."odd ${MARKUP.replaceAll('"', '""')}" (id bigint primary key, "a.b,c" text, note text);
+    insert into public."odd ${MARKUP.replaceAll('"', '""')}" values (9007199254740993, 'one', '${MARKUP.replaceAll("'", "''")}');
+    create table public.steps (tenant int, "on_conflict" int, "offset" int, "order" int, at json, same int default 1,
+      primary key (tenant, "on_conflict", "offset"));
+    insert into public.steps select 1, n, n, n % 10, '{}' from generate_series(1, 60) n;
+    create table public.stamps ("Order Id" timestamptz primary key, "Its Name" text);
+    insert into public.stamps values ('2026-01-02 03:04:05.678901+00', 'x'), ('2025-01-02', 'y');
+    create table public.points ("x->y" int primary key, note text);
+    insert into public.points values (1, 'north'), (2, 'south');
+    create table public.papers (id int primary key, doc jsonb, ids int8[], word jsonb, note text);
+    insert into public.papers values
+      (1, '{"id": 9007199254740993, "note": "a", "price": 1.10}', '{1}', '"5"', '50% off'),
+      (2, null, null, null, '50 euro'), (3, null, null, null, null);
+    create table public.parents (id int primary key, name text);
+    create table public.children () inherits (public.parents);
+    insert into public.parents values (1, 'old');
+    insert into public.children values (1, 'young');
+    create table public.locked (id int primary key);
+    grant all on all tables in schema public to service_role;
+    revoke all on public.locked from service_role;
+    notify pgrst, 'reload schema'`);
+  const db = createClient(stack.url, stack.secretKey);
+  const person = { email: "ada@example.test", password: "a long password", email_confirm: true };
+  const made = await db.auth.admin.createUser({ ...person, user_metadata: { name: MARKUP } });
+  assert.equal(made.error, null);
+  await db.storage.createBucket("photos", { public: true });
+  const image = await sharp({
+    create: { width: 300, height: 200, channels: 3, background: "teal" },
+  })
+    .png()
+    .toBuffer();
+  const put = async (name: string, body: Buffer | string, contentType: string) =>
+    assert.equal((await db.storage.from("photos").upload(name, body, { contentType })).error, null);
+  await put("trips/rome.png", image, "image/png");
+  await put("trips/page.html", `<script>top.document.title = "run"</script>${MARKUP}`, "text/html");
+  await put(
+    "trips/drawing.svg",
+    `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><script>top.document.title = "run"</script><circle r="40" cx="40" cy="40"/></svg>`,
+    "image/svg+xml",
+  );
+
+  // Runners ship Chrome.
+  browser = await chromium.launch({ channel: process.env.CI ? "chrome" : undefined });
+  await mkdir(shots, { recursive: true });
+  page = await visit();
+});
+after(async () => {
+  await browser?.close();
+  await stack?.stop();
+  await mail?.stop();
+});
+
+async function visit(options: Parameters<Browser["newContext"]>[0] = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...options });
+  const page = await context.newPage();
+  page.setDefaultTimeout(60_000);
+  page.on("dialog", (dialog) => dialog.accept());
+  page.on("pageerror", (error) => problems.push(error.message));
+  page.on("console", (line) => line.type() === "error" && problems.push(line.text()));
+  page.on("request", (request) => {
+    if (!request.url().startsWith(stack.url)) problems.push(`asked ${request.url()}`);
+  });
+  await page.goto(`${stack.url}/studio`);
+  return page;
+}
+async function enter(page: Page, key = stack.secretKey) {
+  await page.getByLabel("Secret key").fill(key);
+  await page.getByRole("button", { name: "Open" }).click();
+}
+const shot = async (name: string, from = page) => {
+  // What is nothing is not written out.
+  assert.doesNotMatch(await from.locator("body").innerText(), /undefined|\[object/, name);
+  return from.screenshot({ path: join(shots, `${name}.png`) });
+};
+const section = (name: string) => page.locator("nav").getByRole("link", { name }).click();
+const dialog = () => page.locator("dialog");
+const row = (text: string) => page.locator("tbody tr").filter({ hasText: text });
+
+test("asks for a secret key, and takes no other", async () => {
+  await shot("enter");
+  await enter(page, stack.publishableKey);
+  await page.getByText("You cannot consume this service").waitFor();
+  await enter(page, "nonsense");
+  await page.getByText("Invalid API key").waitFor();
+  // The browser says so itself.
+  assert.equal(problems.splice(0).filter((line) => !/status of 40[13]/.test(line)).length, 0);
+  await enter(page);
+  await page.getByText("Choose a table.").waitFor();
+  assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 1]);
+  await page.reload();
+  await page.getByText("Choose a table.").waitFor();
+});
+
+test("pages, sorts and filters rows", async () => {
+  await page.locator("aside").getByRole("link", { name: "keepers", exact: true }).click();
+  await page.getByText("123 rows").waitFor();
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByText("page 2 of 4").waitFor();
+  await page.getByRole("button", { name: "id", exact: true }).click();
+  await page.getByRole("button", { name: "id ↑" }).click();
+  await page.getByRole("button", { name: "id ↓" }).waitFor();
+  assert.match(await page.locator("tbody tr").first().innerText(), /129\s+Keeper 129/);
+  await page.getByLabel("Column").selectOption("name");
+  await page.getByLabel("Test").selectOption("contains");
+  await page.getByLabel("Value").fill("keeper 12");
+  await page.getByRole("button", { name: "Filter" }).click();
+  await page.getByText("11 rows").waitFor();
+  await shot("rows");
+  await page.getByRole("button", { name: "name contains keeper 12 ×" }).click();
+  await page.getByText("123 rows").waitFor();
+});
+
+test("adds, changes and deletes a row", async () => {
+  await page.getByRole("button", { name: "Add a row" }).click();
+  await dialog().getByLabel("id · int2").fill("9");
+  await dialog().getByLabel("name · varchar").fill("Grace");
+  await shot("add");
+  await dialog().getByRole("button", { name: "Save" }).click();
+  await page.getByText("124 rows").waitFor();
+  const made = async () =>
+    (await query("select name, code from public.keepers where id = 9")).rows[0];
+  assert.deepEqual(await made(), { name: "Grace", code: "abc" });
+
+  await page.getByLabel("Value").fill("9");
+  await page.getByRole("button", { name: "Filter" }).click();
+  await row("Grace").getByRole("button", { name: "Edit" }).click();
+  await dialog().getByLabel("name · varchar").fill(MARKUP.slice(0, 40));
+  await dialog().getByLabel("code is NULL").check();
+  await dialog().getByRole("button", { name: "Save" }).click();
+  await row("<img").waitFor();
+  assert.deepEqual(await made(), { name: MARKUP.slice(0, 40), code: null });
+  // What PostgreSQL refuses is said, and leaves the form open.
+  await row("<img").getByRole("button", { name: "Edit" }).click();
+  await dialog().getByLabel("id · int2").fill("many");
+  await dialog().getByRole("button", { name: "Save" }).click();
+  await page.getByText("invalid input syntax for type smallint").waitFor();
+  problems.splice(0);
+  await dialog().getByRole("button", { name: "Cancel" }).click();
+  await row("<img").getByRole("button", { name: "Delete" }).click();
+  await page.getByText("Nothing matches.").waitFor();
+  assert.equal(await made(), undefined);
+});
+
+test("keeps what is stored as text, and numbers as they are", async () => {
+  await page.locator("aside a").filter({ hasText: "odd <img" }).click();
+  await page.getByText("1 row", { exact: true }).waitFor();
+  const only = page.locator("tbody tr");
+  assert.match(await only.innerText(), /9007199254740993/);
+  assert.ok((await only.innerText()).includes(MARKUP));
+  await only.getByRole("button", { name: "Edit" }).click();
+  await dialog().getByLabel("a.b,c · text").fill("two");
+  await dialog().getByRole("button", { name: "Save" }).click();
+  await row("two").waitFor();
+  await page.getByLabel("Column").selectOption("a.b,c");
+  await page.getByLabel("Value").fill("one");
+  await page.getByRole("button", { name: "Filter" }).click();
+  await page.getByText("Nothing matches.").waitFor();
+  assert.equal(await page.locator("main img").count(), 0);
+});
+
+test("takes lists, JSON and choices as they are shown", async () => {
+  await page.goto(`${stack.url}/studio/#/tables/public/animals`);
+  await row("Rex").getByRole("button", { name: "Edit" }).click();
+  await dialog().getByLabel("tags · _text").fill('["big", "a,b"]');
+  await dialog().getByLabel("scores · _int4").fill("{7,8}");
+  await dialog().getByLabel("data · jsonb").fill("nope");
+  await dialog().getByRole("button", { name: "Save" }).click();
+  await page.getByText("data is not JSON").waitFor();
+  await dialog().getByLabel("data · jsonb").fill('{"diet": ["fish"]}');
+  await dialog().getByLabel("mood · mood").selectOption("");
+  await dialog().getByLabel("tame · bool").selectOption("false");
+  await dialog().getByRole("button", { name: "Save" }).click();
+  await row("Rex").getByText('["big","a,b"]').waitFor();
+  // Where it was.
+  assert.match(await page.locator("tbody tr").first().innerText(), /Rex/);
+  const { rows } = await query("select tags, scores, data, mood, tame from animals where id = 1");
+  const data = { diet: ["fish"] };
+  assert.deepEqual(rows, [{ tags: ["big", "a,b"], scores: [7, 8], data, mood: null, tame: false }]);
+});
+
+test("shows what a table is made of", async () => {
+  await page.goto(`${stack.url}/studio/#/tables/public/animals/columns`);
+  await row("mood").first().waitFor();
+  await row("odd Name").getByText("'it''s'::text").waitFor();
+  await shot("columns");
+  await page.getByRole("link", { name: "Indexes" }).click();
+  await page.getByText("CREATE UNIQUE INDEX animals_pkey").waitFor();
+  await page.goto(`${stack.url}/studio/#/tables/public/keepers/policies`);
+  await page.getByText("Row security is on").waitFor();
+  await row("p <img").getByText("(id > 0)").waitFor();
+  await shot("policies");
+});
+
+const open = async (name: string) => {
+  await page.goto(`${stack.url}/studio/#/tables/public/${name}`);
+  await page.getByRole("heading", { name, exact: true }).waitFor();
+};
+const save = () => dialog().getByRole("button", { name: "Save" }).click();
+const said = (text: string) => dialog().getByRole("alert").getByText(text);
+const filter = async (column: string, test: string, value = "") => {
+  await page.getByLabel("Column").selectOption(column);
+  await page.getByLabel("Test").selectOption(test);
+  await page.getByLabel("Value").fill(value);
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
+};
+const all = async (sql: string) => (await query(sql)).rows;
+
+test("changes the one row it is about, whatever its columns are called", async () => {
+  await open("steps");
+  await filter("order", "is", "3");
+  await page.getByText("6 rows").waitFor();
+  await page.getByRole("button", { name: "order is 3 ×" }).click();
+  await page.getByText("60 rows").waitFor();
+  await filter("offset", "is", "7");
+  await page.getByText("1 row", { exact: true }).waitFor();
+  const only = page.locator("tbody tr");
+  await only.getByRole("button", { name: "Edit" }).click();
+  await dialog().getByLabel("same · int4").fill("2");
+  await save();
+  await only.locator("td").filter({ hasText: /^2$/ }).waitFor();
+  assert.deepEqual(await all('select "offset" from steps where same = 2'), [{ offset: 7 }]);
+  await only.getByRole("button", { name: "Delete" }).click();
+  await page.getByText("Nothing matches.").waitFor();
+  assert.deepEqual(await all("select count(*)::int as n from steps"), [{ n: 59 }]);
+
+  await open("stamps");
+  await row("y").waitFor();
+  assert.match(await page.locator("tbody tr").first().innerText(), /y/);
+  await page.getByRole("button", { name: "Its Name", exact: true }).click();
+  await page.getByRole("button", { name: "Its Name ↑" }).waitFor();
+  assert.match(await page.locator("tbody tr").first().innerText(), /x/);
+  assert.equal(await page.locator("main").getByRole("alert").count(), 0);
+  await row("x").getByRole("button", { name: "Delete" }).click();
+  await page.getByText("1 row", { exact: true }).waitFor();
+
+  // A parent's key says nothing of the tables that inherit from it.
+  await open("parents");
+  await row("old").getByRole("button", { name: "Edit" }).click();
+  await dialog().getByLabel("name · text").fill("both");
+  await save();
+  await said("max-affected").waitFor();
+  problems.splice(0);
+  await dialog().getByRole("button", { name: "Cancel" }).click();
+  assert.deepEqual(await all("select name from parents where name = 'both'"), []);
+});
+
+test("goes on when the database refuses to sort or compare", async () => {
+  await open("steps");
+  await page.getByRole("button", { name: "offset is 7 ×" }).click();
+  await page.getByText("59 rows").waitFor();
+  await page.getByRole("button", { name: "at", exact: true }).click();
+  await page.locator("main").getByRole("alert").getByText("ordering operator").waitFor();
+  await page.getByText("59 rows").waitFor();
+  await filter("same", "is", "abc");
+  await page.locator("main").getByRole("alert").getByText("invalid input syntax").waitFor();
+  problems.splice(0);
+  await page.getByRole("button", { name: "same", exact: true }).click();
+  await page.getByRole("button", { name: "same ↑" }).waitFor();
+  assert.equal(await page.locator("main").getByRole("alert").count(), 0);
+  // It is gone when the table is asked again.
+  await query("alter table steps rename same to other");
+  const db = createClient(stack.url, stack.secretKey);
+  // REST takes a moment to notice.
+  while ((await db.from("steps").select("other").limit(1)).error)
+    await new Promise((done) => setTimeout(done, 50));
+  await page.getByRole("link", { name: "Columns" }).click();
+  await row("other").waitFor();
+  await page.getByRole("link", { name: "Rows" }).click();
+  await page.getByText(/same"? does not exist/).waitFor();
+  await page.getByText("59 rows").waitFor();
+  problems.splice(0);
+  // The others are still within reach of one that cannot be read at all.
+  await open("locked");
+  await page.locator("main").getByRole("alert").getByText("Could not find the table").waitFor();
+  problems.splice(0);
+  await page.locator("aside").getByRole("link", { name: "steps" }).click();
+  await page.getByText("59 rows").waitFor();
+  await page.goto(`${stack.url}/studio/#/tables/%`);
+  await page.getByText("Choose a table.").waitFor();
+});
+
+test("shows each row on one page, and the last page there is", async () => {
+  await open("steps");
+  await page.getByRole("button", { name: "tenant", exact: true }).click();
+  await page.getByRole("button", { name: "tenant ↑" }).waitFor();
+  const seen = async () =>
+    page.locator("tbody tr").evaluateAll((rows) => rows.map((row) => row.children[2].textContent));
+  const first = await seen();
+  await query('update steps set other = 3 where "offset" < 30');
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByText("page 2 of 2").waitFor();
+  assert.equal(new Set([...first, ...(await seen())]).size, 59);
+  // Whoever uses a keyboard goes on from where they were.
+  const at = () => page.evaluate(() => document.activeElement?.className);
+  assert.equal(await at(), "scroll");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByText("page 1 of 2").waitFor();
+  await page.getByRole("button", { name: "offset", exact: true }).click();
+  await page.getByRole("button", { name: "offset ↑" }).waitFor();
+  const focused = () => page.evaluate(() => document.activeElement?.textContent);
+  assert.equal(await focused(), "offset ↑");
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByText("page 2 of 2").waitFor();
+  await query('delete from steps where "offset" > 40');
+  await page.getByRole("button", { name: "offset ↑" }).waitFor();
+  await page.getByRole("link", { name: "Columns" }).click();
+  await row("tenant").waitFor();
+  await page.getByRole("link", { name: "Rows" }).click();
+  await page.getByText("39 rows").waitFor();
+  assert.equal(await page.locator("tbody tr").count(), 39);
+  problems.splice(0);
+});
+
+test("gives JSON back digit for digit", async () => {
+  await open("papers");
+  const paper = row("50% off");
+  await paper.getByRole("button", { name: "Edit" }).click();
+  const doc = dialog().getByLabel("doc · jsonb");
+  assert.equal(await doc.inputValue(), '{"id":9007199254740993,"note":"a","price":1.10}');
+  await doc.fill((await doc.inputValue()).replace('"a"', '"b"'));
+  await dialog().getByLabel("ids · _int8").fill("[9007199254740993, 9007199254740995]");
+  const word = dialog().getByLabel("word · jsonb");
+  assert.equal(await word.inputValue(), '"5"');
+  await word.fill("");
+  await save();
+  await said("word is not JSON").waitFor();
+  await word.fill('"6"');
+  await save();
+  await row('"b"').waitFor();
+  const kept = await all("select doc::text, ids::text, word::text from papers where id = 1");
+  const text = '{"id": 9007199254740993, "note": "b", "price": 1.10}';
+  assert.deepEqual(kept, [{ doc: text, ids: "{9007199254740993,9007199254740995}", word: '"6"' }]);
+
+  const old = await browser.newPage();
+  await old.addInitScript(() => delete (JSON as any).rawJSON);
+  await old.goto(`${stack.url}/studio`);
+  await old.getByText("takes a newer browser").waitFor();
+  await old.close();
+});
+
+test("finds what is asked for, and nothing beside it", async () => {
+  await open("papers");
+  await filter("note", "contains", "50%");
+  await page.getByText("1 row", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "note contains 50% ×" }).click();
+  await page.getByText("3 rows").waitFor();
+  await filter("note", "is not", "50 euro");
+  await page.getByText("2 rows").waitFor();
+  await page.getByRole("button", { name: "note is not 50 euro ×" }).click();
+  await page.getByText("3 rows").waitFor();
+});
+
+test("says when somebody else was faster", async () => {
+  await open("papers");
+  await row("50 euro").getByRole("button", { name: "Edit" }).click();
+  await query("update papers set note = 'by the app' where id = 2");
+  await dialog().getByLabel("note · text").fill("mine");
+  await save();
+  await said("Somebody changed note meanwhile, to by the app").waitFor();
+  await shot("meanwhile");
+  assert.deepEqual(await all("select note from papers where id = 2"), [{ note: "by the app" }]);
+  await save();
+  await row("mine").waitFor();
+  assert.deepEqual(await all("select note from papers where id = 2"), [{ note: "mine" }]);
+
+  // NULL is not the text.
+  await page.locator("tbody tr").last().getByRole("button", { name: "Edit" }).click();
+  await query("update papers set note = 'null' where id = 3");
+  await dialog().getByLabel("note · text").fill("mine too");
+  await save();
+  await said("Somebody changed note meanwhile, to null").waitFor();
+  await dialog().getByRole("button", { name: "Cancel" }).click();
+});
+
+test("leaves another dialog alone when a slow save comes through, or does not", async () => {
+  await open("points");
+  // Its key is no name that `order` takes everywhere, which nobody asked for.
+  await row("south").waitFor();
+  assert.equal(await page.locator("main").getByRole("alert").count(), 0);
+  for (const refused of [false, true]) {
+    const held = Promise.withResolvers<void>();
+    await page.route("**/rest/v1/points**", async (route) => {
+      if (route.request().method() === "PATCH") await held.promise;
+      await route.continue();
+    });
+    await row("north").getByRole("button", { name: "Edit" }).click();
+    const field = dialog().getByLabel(refused ? "x->y · int4" : "note · text");
+    await field.fill(refused ? "many" : "north again");
+    const sent = page.waitForRequest((request) => request.method() === "PATCH");
+    await save();
+    await sent;
+    await page.keyboard.press("Escape");
+    await row("south").getByRole("button", { name: "Edit" }).click();
+    await dialog().getByLabel("note · text").fill("not yet");
+    held.resolve();
+    const told = refused ? "invalid input syntax" : "Saved";
+    await page.locator("#toast.shown").getByText(told).waitFor();
+    assert.equal(await dialog().getByLabel("note · text").inputValue(), "not yet");
+    assert.equal(await dialog().getByRole("alert").innerText(), "");
+    await dialog().getByRole("button", { name: "Cancel" }).click();
+    await page.unroute("**/rest/v1/points**");
+  }
+  problems.splice(0);
+  const kept = await all('select note from points order by "x->y"');
+  assert.deepEqual(kept, [{ note: "north again" }, { note: "south" }]);
+});
+
+test("runs SQL", async () => {
+  await section("SQL");
+  const run = async (sql: string) => {
+    await page.getByLabel("SQL", { exact: true }).fill(sql);
+    await page.getByLabel("SQL", { exact: true }).press("Control+Enter");
+  };
+  await run(
+    `select name, legs, '${MARKUP.replaceAll("'", "''")}' as "<b>" from animals order by id`,
+  );
+  await row("Rex").waitFor();
+  assert.equal(await page.locator("tbody tr").count(), 3);
+  await shot("sql");
+  await run("select nope\nfrom animals");
+  await page.getByText('column "nope" does not exist').waitFor();
+  await page.getByText("LINE 1: select nope").waitFor();
+  problems.splice(0);
+  // Once, however it is asked for.
+  await query("create table public.ticks (at timestamptz default clock_timestamp())");
+  await run("insert into ticks select from pg_sleep(1)");
+  await page.getByRole("button", { name: "Run" }).click({ force: true, noWaitAfter: true });
+  await page.getByText("Done; no rows.").waitFor();
+  assert.deepEqual(await all("select count(*)::int as n from ticks"), [{ n: 1 }]);
+  await page.getByLabel("Earlier").selectOption({ index: 3 });
+  assert.match(await page.getByLabel("SQL", { exact: true }).inputValue(), /^select name, legs/);
+});
+
+test("looks after people", async () => {
+  await section("Users");
+  await page.getByRole("button", { name: "ada@example.test" }).click();
+  await dialog().getByText("<img src=x").waitFor();
+  await shot("person");
+  await dialog().getByRole("button", { name: "Ban" }).click();
+  await dialog().getByRole("button", { name: "Lift the ban" }).waitFor();
+  const signIn = () =>
+    createClient(stack.url, stack.publishableKey).auth.signInWithPassword({
+      email: "ada@example.test",
+      password: "a long password",
+    });
+  assert.match((await signIn()).error!.message, /banned/);
+  await dialog().getByRole("button", { name: "Lift the ban" }).click();
+  await dialog().getByRole("button", { name: "Ban", exact: true }).waitFor();
+  const { data } = await signIn();
+  assert.ok(data.session);
+
+  const own = createClient(stack.url, stack.publishableKey);
+  await own.auth.setSession(data.session);
+  assert.equal(
+    (await own.auth.mfa.enroll({ factorType: "totp", friendlyName: MARKUP })).error,
+    null,
+  );
+  await dialog().getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "ada@example.test" }).click();
+  await dialog().getByRole("button", { name: "Remove" }).click();
+  await dialog().getByText("None.").waitFor();
+  await dialog().getByRole("button", { name: "Close" }).click();
+
+  await page.getByRole("button", { name: "Invite by mail" }).click();
+  await dialog().getByLabel("Email").fill("grace@example.test");
+  await dialog().getByRole("button", { name: "Send" }).click();
+  await row("grace@example.test").getByText("unconfirmed").waitFor();
+  await page.getByRole("button", { name: "Add somebody" }).click();
+  await dialog().getByLabel("Email").fill("bo@example.test");
+  await dialog().getByLabel("Password").fill("another long one");
+  await dialog().getByRole("button", { name: "Add" }).click();
+  await page.getByText("3 people").waitFor();
+  await shot("users");
+  await page.getByLabel("Search").fill("grace");
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByText("1 person").waitFor();
+  await page.getByRole("button", { name: "grace@example.test" }).click();
+  await dialog().getByRole("button", { name: "Delete" }).click();
+  await page.getByText("Nobody by that address.").waitFor();
+});
+
+test("looks into buckets", async () => {
+  await section("Files");
+  await page.locator("aside").getByRole("link", { name: "photos" }).click();
+  await page.getByRole("link", { name: "trips/" }).click();
+  await page.getByRole("button", { name: "rome.png" }).click();
+  const drawn = () =>
+    dialog()
+      .locator("img")
+      .evaluate(async (image: HTMLImageElement) => (await image.decode(), image.naturalWidth));
+  assert.equal(await drawn(), 300);
+  await shot("file");
+  const download = page.waitForEvent("download");
+  await dialog().getByRole("button", { name: "Download" }).click();
+  assert.equal((await readFile(await (await download).path())).subarray(1, 4).toString(), "PNG");
+  await dialog().getByRole("button", { name: "Close" }).click();
+  // Neither is a page here.
+  await page.getByRole("button", { name: "page.html" }).click();
+  await dialog().locator("pre").getByText("<script>top.document.title").waitFor();
+  await dialog().getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "drawing.svg" }).click();
+  assert.equal(await drawn(), 80);
+  await dialog().getByRole("button", { name: "Delete" }).click();
+  await row("drawing.svg").waitFor({ state: "detached" });
+
+  await page.locator("input[type=file]").setInputFiles([
+    { name: "note's (b) & co.txt", mimeType: "text/plain", buffer: Buffer.from("hello") },
+    { name: "empty", mimeType: "", buffer: Buffer.alloc(0) },
+  ]);
+  await page.getByText("2 files uploaded").waitFor();
+  // What is there already is said of the one it is about, and keeps none of the others back.
+  const [first, second, third] = ["n1", "empty", "n2"].map((name) => ({
+    ...{ name, mimeType: "text/plain", buffer: Buffer.from(name) },
+  }));
+  await page.locator("input[type=file]").setInputFiles([first, second, third]);
+  await page.getByText("2 files uploaded. empty: ").waitFor();
+  problems.splice(0);
+  await page.getByRole("button", { name: "n2" }).waitFor();
+  await shot("files");
+  await page.getByRole("button", { name: "note's (b) & co.txt" }).click();
+  await dialog().getByText("hello").waitFor();
+  await dialog().getByRole("button", { name: "Close" }).click();
+  // Files may be kept by browsers for an hour; what is shown here is what is there.
+  const db = createClient(stack.url, stack.secretKey);
+  const again = { contentType: "text/plain", upsert: true };
+  await db.storage.from("photos").upload("trips/n1", "newer", again);
+  await page.getByRole("button", { name: "n1" }).click();
+  await dialog().getByText("newer").waitFor();
+  await db.storage.from("photos").upload("trips/n1", "newest", again);
+  await dialog().getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "n1" }).click();
+  await dialog().getByText("newest").waitFor();
+  await dialog().getByRole("button", { name: "Close" }).click();
+
+  await db.storage.createBucket("full");
+  const names = Array.from({ length: 101 }, (_, n) => `f${String(n).padStart(3, "0")}`);
+  const fill = (name: string) => db.storage.from("full").upload(name, "x");
+  await Promise.all(names.slice(0, 100).map(fill));
+  await page.goto(`${stack.url}/studio/#/files/full`);
+  await row("f099").waitFor();
+  assert.equal(await page.getByRole("button", { name: "More" }).count(), 0);
+  await fill(names[100]);
+  await page.reload();
+  await page.getByRole("button", { name: "More" }).click();
+  await row("f100").waitFor();
+  assert.equal(await page.getByRole("button", { name: "More" }).count(), 0);
+
+  await page.getByRole("button", { name: "New bucket" }).click();
+  await dialog().getByLabel("Name").fill("letters");
+  await dialog().getByRole("button", { name: "Make it" }).click();
+  await page.getByText("Nothing in here.").waitFor();
+  await page.getByRole("button", { name: "Delete the bucket" }).click();
+  await page.locator("aside").getByRole("link", { name: "letters" }).waitFor({ state: "detached" });
+});
+
+test("tells what is served and how", async () => {
+  await section("Functions");
+  await page.getByRole("button", { name: "public.feed" }).click();
+  await dialog().getByText("CREATE OR REPLACE FUNCTION public.feed").waitFor();
+  await dialog().getByRole("button", { name: "Close" }).click();
+  await section("Server");
+  await row("FERRUMBASE_SMTP_URL").getByText("set", { exact: true }).waitFor();
+  await shot("server");
+  const all = await page.content();
+  const secrets = [stack.secretKey, "disposable", "super-secret-jwt-token"];
+  assert.deepEqual(
+    secrets.filter((secret) => all.includes(secret)),
+    [],
+  );
+});
+
+test("is as good in the dark and on a narrow window", async () => {
+  const dark = await visit({ colorScheme: "dark", viewport: { width: 390, height: 780 } });
+  await enter(dark);
+  await dark.getByText("Choose a table.").waitFor();
+  await shot("narrow-dark", dark);
+  await dark.goto(`${stack.url}/studio/#/tables/public/animals`);
+  await dark.getByText("3 rows").waitFor();
+  await shot("narrow-dark-rows", dark);
+  const wide = await dark.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  assert.ok(wide <= 0, `${wide} px too wide`);
+  await dark.setViewportSize({ width: 1280, height: 800 });
+  await shot("dark", dark);
+  await dark.getByRole("button", { name: "Edit" }).first().click();
+  await shot("dark-edit", dark);
+  await dark.context().close();
+});
+
+test("forgets the key when told", async () => {
+  await page.getByRole("button", { name: "Forget the key" }).click();
+  await page.getByLabel("Secret key").waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+});
+
+test("ran nothing that was stored, and asked nobody else", async () => {
+  // Nor could it have: the browser itself refuses to make markup of text.
+  const markup = page.evaluate(() => void (document.body.innerHTML = "<b>bold</b>"));
+  await assert.rejects(markup, /TrustedHTML/);
+  problems.splice(0, problems.length, ...problems.filter((line) => !line.includes("TrustedHTML")));
+  assert.equal(await page.title().then((title) => title.includes("run")), false);
+  assert.deepEqual(problems, []);
+});

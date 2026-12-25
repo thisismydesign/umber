@@ -135,7 +135,7 @@ jobs:
           name: ${{ matrix.app }}-${{ matrix.backend }}-traces
           path: .bin/${{ matrix.app }}/test-results/
 
-  # Two people use the example application in a browser.
+  # Two people use the example application in a browser, and somebody the dashboard.
   huddle:
     runs-on: ubuntu-latest
     services:
@@ -154,11 +154,14 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run compat:huddle
+      - run: pnpm run compat:studio
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: huddle-screenshots
-          path: .bin/huddle/
+          name: screenshots
+          path: |
+            .bin/huddle/
+            .bin/studio/
 
   # From Supabase to this server with the documented script.
   import:

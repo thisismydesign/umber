@@ -116,6 +116,7 @@ WantedBy=multi-user.target
 | `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per address in five minutes; `0` is no limit. An IPv6 /64 counts as one address, and all of a /48 get ten times as many. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
 | `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default |
 | `FERRUMBASE_META_DATABASE_URL` | | A login on the same database, as which `/pg` runs SQL and changes the schema; see [Schema over HTTP](#schema-over-http) |
+| `FERRUMBASE_STUDIO` | `false` | Serves [the dashboard](#dashboard) at `/studio/` |
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
 | `FERRUMBASE_MAX_CONNECTIONS` | `10` | Per database role |
 | `FERRUMBASE_SHUTDOWN_GRACE` | `30` | Seconds the requests under way, and functions' work in the background, have to finish once the server is asked to stop. It takes no new calls to functions then, and closes once they are done. What stops it SHOULD wait longer; `docker stop` waits 10 |
@@ -236,6 +237,14 @@ aws --endpoint-url https://api.example/storage/v1/s3 s3 sync s3://photos backup/
 `/pg` describes the database to whoever has a secret key, as postgres-meta does for Supabase: tables, functions with their source, policies, roles and settings. It runs no SQL and changes nothing. A secret has no place in a function's body: any role can read those in PostgreSQL.
 
 With `FERRUMBASE_META_DATABASE_URL` it does both, as that login. A secret key is then worth as much as the login's password. The login SHOULD own the application's tables and have no other rights. It MUST NOT be a superuser where others can reach the server, since a superuser can also run programs on the database's machine. SQL that comes this way is not logged here; what PostgreSQL logs is its own setting. It may take 55 seconds unless its caller sets another limit, is ended when they leave, and five run at once. Ending one takes the login another connection, so a limit on those SHOULD be above five; without a time limit (`statementTimeoutSecs=0`) one MAY outlive a server that stops.
+
+## Dashboard
+
+`FERRUMBASE_STUDIO=true` serves a page at `/studio/` for tables and their rows, users, files, functions and what the server runs with, and for SQL where [Schema over HTTP](#schema-over-http) allows it. It asks for a secret key, which stays in the browser's tab until that closes, and can do no more than that key can by itself.
+
+- The page is the same for everybody and holds nothing of the project. What it shows it asks the services for.
+- An application's own pages on the same address can read what the tab keeps. Whoever does not trust them SHOULD open the dashboard at another address of the server.
+- Where only some people should reach it, let the proxy in front keep others from `/studio` and `/pg`.
 
 ## Types
 

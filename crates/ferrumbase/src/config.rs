@@ -121,6 +121,8 @@ pub struct Config {
     pub realtime_max_message_size: usize,
     /// Functions served by another process, by name.
     pub function_upstreams: BTreeMap<String, Uri>,
+    /// Serves a page at `/studio/` to look after the project with, for whoever has a secret key.
+    pub studio: bool,
     /// Functions this process has Deno run.
     pub edge_functions: Option<EdgeFunctions>,
 }
@@ -195,6 +197,7 @@ impl Config {
             realtime_max_events: 100,
             realtime_max_message_size: 256 * 1024,
             function_upstreams: BTreeMap::new(),
+            studio: false,
             edge_functions: None,
         };
         config.check()?;
@@ -345,6 +348,7 @@ impl Config {
             "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
             "FERRUMBASE_TRUST_FORWARDED_FOR" => trust_forwarded_for,
             "FERRUMBASE_FILE_SIZE_LIMIT" => file_size_limit,
+            "FERRUMBASE_STUDIO" => studio,
             "FERRUMBASE_RESUMABLE_EXPIRY" => resumable_expiry,
             "FERRUMBASE_RESUMABLE_LIMIT" => resumable_limit,
             "FERRUMBASE_REALTIME_MAX_CONNECTIONS" => realtime_max_connections,

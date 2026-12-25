@@ -212,7 +212,7 @@ pub async fn guard_description(request: Request, next: Next) -> Response {
 }
 
 /// What describes the database, and may change it, answers a secret key alone.
-pub async fn guard_meta(request: Request, next: Next) -> Response {
+pub async fn guard_secret(request: Request, next: Next) -> Response {
     if request.extensions().get() != Some(&KeyRole::Service) {
         let body = json!({ "message": "You cannot consume this service" });
         return (StatusCode::FORBIDDEN, Json(body)).into_response();

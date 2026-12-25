@@ -19,3 +19,4 @@ mod resumable;
 mod s3;
 mod sms;
 mod storage;
+mod studio;

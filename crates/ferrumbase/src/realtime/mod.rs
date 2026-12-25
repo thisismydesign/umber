@@ -81,6 +81,11 @@ impl Connections {
         }
     }
 
+    /// How many are open now.
+    pub fn open(&self) -> usize {
+        self.max as usize - self.places.available_permits()
+    }
+
     /// Asks every client to come back later.
     pub fn stop(&self) {
         self.stopping.cancel();

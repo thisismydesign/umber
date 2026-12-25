@@ -31,6 +31,7 @@ mod realtime;
 mod rest;
 mod signing;
 mod storage;
+mod studio;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -68,6 +69,7 @@ use proxy::Proxy;
 use realtime::{Connections, Realtime};
 use rest::Rest;
 use storage::Storage;
+use studio::Studio;
 
 /// A backend being put together; [`Ferrumbase::serve`] runs it.
 pub struct Ferrumbase {
@@ -76,6 +78,8 @@ pub struct Ferrumbase {
     addressing: Arc<Addressing>,
     functions: Functions,
     connections: Connections,
+    keys: Arc<ApiKeys>,
+    studio: Option<Studio>,
     site: Router,
     shutdown_grace: u32,
     /// Bytes of a file, and of all that is unfinished.
@@ -118,14 +122,17 @@ impl Ferrumbase {
             .nest_service("/graphql/v1", graphql.router())
             .nest_service("/storage/v1", storage)
             .nest_service("/realtime/v1", realtime.router())
-            .nest_service("/pg", meta.layer(from_fn(gateway::guard_meta)))
+            .nest_service("/pg", meta.layer(from_fn(gateway::guard_secret)))
             .layer(from_fn(gateway::guard_description))
             .layer(from_fn_with_state(keys.clone(), gateway::authorize));
+        let studio = config.studio.then(|| Studio::new(&config, pool.clone(), connections.clone()));
         let edge = config.edge_functions.clone();
-        let edge = edge.map(|edge| Edge::new(edge, &config, jwt.clone(), keys));
+        let edge = edge.map(|edge| Edge::new(edge, &config, jwt.clone(), keys.clone()));
         let upstreams = config.function_upstreams.into_iter();
         Ok(Self {
             shutdown_grace: config.shutdown_grace,
+            keys,
+            studio,
             upload_limits: (config.file_size_limit, config.resumable_limit),
             site: Router::new().fallback(no_route),
             context: Context {
@@ -181,6 +188,10 @@ impl Ferrumbase {
     /// or every request seems to come from this machine.
     pub fn router(self) -> Router {
         let Context { services, pool, .. } = self.context;
+        let studio = self.studio.map(|studio| {
+            let native = self.functions.native.keys();
+            studio.router(self.keys, native)
+        });
         let functions = Router::new()
             .nest_service("/functions/v1", self.functions.router(self.jwt))
             .layer(from_fn(gateway::functions_cors));
@@ -190,6 +201,7 @@ impl Ferrumbase {
             .layer(gateway::cors())
             .layer(from_fn_with_state(self.upload_limits, gateway::describe_uploads))
             .merge(functions)
+            .merge(studio.unwrap_or_default())
             .layer(from_fn_with_state(self.addressing, gateway::address))
     }
 

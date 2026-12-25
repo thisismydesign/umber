@@ -24,9 +24,7 @@ const TABLE: [&str; 4] = [JSON[0], JSON[1], JSON[2], "text/csv"];
 struct Relation {
     name: String,
     comment: Option<String>,
-    insertable: bool,
-    updatable: bool,
-    deletable: bool,
+    writable: bool,
     columns: Vec<Column>,
 }
 
@@ -209,15 +207,12 @@ fn operations(relation: &Relation) -> Value {
         "200": { "description": "OK", "schema": rows },
         "206": { "description": "Partial Content" },
     })) });
-    if relation.insertable {
+    // PostgREST lists every kind of write where there is any.
+    if relation.writable {
         let parameters = vec![body.clone(), refer("select"), refer("preferPost")];
         operations["post"] = operation(parameters, json!({ "201": { "description": "Created" } }));
-    }
-    if relation.updatable {
         let parameters = [filters.clone(), vec![body, refer("preferReturn")]].concat();
         operations["patch"] = operation(parameters, done.clone());
-    }
-    if relation.deletable {
         operations["delete"] = operation(with(&["preferReturn"]), done);
     }
     operations
@@ -236,15 +231,7 @@ fn explain(operation: &mut Value, comment: Option<&str>) {
 fn definition(relation: &Relation, schema: &Schema) -> Value {
     let table = QualifiedIdentifier::new(schema.config.default_schema(), &relation.name);
     let keys = schema.cache.get_table(&table).map_or(&[][..], |table| &table.pk_cols[..]);
-    let mut foreign: Vec<(&str, &str, &str)> = schema
-        .cache
-        .get_relationships(&table, &table.schema)
-        .into_iter()
-        .flatten()
-        .filter_map(foreign_key)
-        .collect();
-    // A view over the target can be reached through the same key; the table itself is what the key is about.
-    foreign.sort();
+    let foreign = foreign_keys(schema, &table);
 
     let properties = relation.columns.iter().map(|column| {
         let mut property = shape(&column.kind);
@@ -273,8 +260,11 @@ fn definition(relation: &Relation, schema: &Schema) -> Value {
         }
         (column.name.clone(), property)
     });
-    let mut definition =
-        json!({ "type": "object", "properties": properties.collect::<Map<_, _>>() });
+    let mut definition = json!({ "type": "object" });
+    let properties: Map<String, Value> = properties.collect();
+    if !properties.is_empty() {
+        definition["properties"] = properties.into();
+    }
     if let Some(comment) = &relation.comment {
         definition["description"] = json!(comment);
     }
@@ -286,20 +276,41 @@ fn definition(relation: &Relation, schema: &Schema) -> Value {
     definition
 }
 
-/// Column, table and column there, when one column points at one row of a table.
-fn foreign_key(relationship: &Relationship) -> Option<(&str, &str, &str)> {
-    let Relationship::ForeignKey { foreign_table, cardinality, foreign_table_is_view, .. } =
-        relationship
-    else {
-        return None;
+/// Column, table and column there, for each column that points at one row on its own.
+///
+/// PostgREST has no word of a key to another schema, which need not be exposed, nor of one that a computed
+/// relationship named after its table stands in for.
+fn foreign_keys<'a>(
+    schema: &'a Schema,
+    table: &QualifiedIdentifier,
+) -> Vec<(&'a str, &'a str, &'a str)> {
+    let all = schema.cache.get_relationships(table, &table.schema).map_or(&[][..], |all| &all[..]);
+    let replaced = |target: &QualifiedIdentifier| {
+        all.iter()
+            .any(|one| matches!(one, Relationship::Computed { function, .. } if function == target))
     };
-    match cardinality {
-        Cardinality::M2O { columns, .. } | Cardinality::O2O { columns, .. } => {
+    let mut keys: Vec<_> = all
+        .iter()
+        .filter_map(|one| {
+            let Relationship::ForeignKey {
+                foreign_table, cardinality, foreign_table_is_view, ..
+            } = one
+            else {
+                return None;
+            };
+            let (Cardinality::M2O { columns, .. }
+            | Cardinality::O2O { columns, is_parent: false, .. }) = cardinality
+            else {
+                return None;
+            };
             let [(from, to)] = &columns[..] else { return None };
-            (!foreign_table_is_view).then_some((from, &foreign_table.name, to))
-        }
-        _ => None,
-    }
+            let told = foreign_table.schema == table.schema && !replaced(foreign_table);
+            told.then_some((foreign_table_is_view, &foreign_table.name[..], &from[..], &to[..]))
+        })
+        .collect();
+    // Of several, the one listed first is told: a table before a view over it, then by name.
+    keys.sort();
+    keys.into_iter().map(|(_, target, from, to)| (from, target, to)).collect()
 }
 
 /// The JSON type a value has; JSON columns may hold any.

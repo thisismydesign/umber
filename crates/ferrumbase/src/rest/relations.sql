@@ -9,9 +9,7 @@ with recursive base (oid, base, not_null) as (
 select json_build_object(
   'name', c.relname,
   'comment', obj_description(c.oid, 'pg_class'),
-  'insertable', c.relkind in ('r', 'p') or (pg_relation_is_updatable(c.oid, true) & 8) = 8,
-  'updatable', c.relkind in ('r', 'p') or (pg_relation_is_updatable(c.oid, true) & 4) = 4,
-  'deletable', c.relkind in ('r', 'p') or (pg_relation_is_updatable(c.oid, true) & 16) = 16,
+  'writable', c.relkind in ('r', 'p') or pg_relation_is_updatable(c.oid, true) & 28 <> 0,
   'columns', (
     select coalesce(json_agg(json_build_object(
       'name', a.attname,

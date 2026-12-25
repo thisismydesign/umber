@@ -83,6 +83,26 @@ create view public.legs_by_keeper as
   select keeper_id, count(*) as animals, sum(legs) as legs from public.animals group by keeper_id;
 create materialized view public.census as select count(*) as total from public.animals;
 
+-- What the description may not say, and what it says another way.
+create schema offstage;
+create table offstage.vets (id integer primary key);
+create table offstage.wards (id integer primary key);
+create table public.checkups (
+  id integer primary key references offstage.vets (id),
+  ward integer references offstage.wards (id),
+  keeper smallint references public.keepers (id)
+);
+create view public.wards_b as select id from offstage.wards;
+create view public.wards_a as select id from offstage.wards;
+create view public.ward_visits as select id, ward from public.checkups;
+-- A relationship of this name stands in for the foreign key.
+create function public.keepers(public.checkups) returns setof public.keepers rows 1
+language sql stable as $$ select * from public.keepers where id = $1.keeper $$;
+create table public.bare ();
+create view public.guestbook as select distinct body from public.notes;
+create function public.sign_guestbook() returns trigger language plpgsql as $$ begin return new; end $$;
+create trigger sign instead of insert on public.guestbook for each row execute function public.sign_guestbook();
+
 create function public.full_name(public.animals) returns text
 language sql stable as $$ select $1.name || ' the ' || coalesce($1.mood::text, 'calm') $$;
 create function public.deputy_of(public.animals) returns setof public.keepers rows 1

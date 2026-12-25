@@ -40,6 +40,11 @@ impl StorageError {
         }
     }
 
+    pub fn invalid_parameter(name: &str) -> Self {
+        let message = format!("Invalid Parameter {name}");
+        Self::new(400, "InvalidParameter", "InvalidParameter", message)
+    }
+
     /// An image that cannot be shown another way.
     pub fn image(message: impl Into<String>) -> Self {
         Self::new(400, "InvalidRequest", "InvalidRequest", message)
@@ -109,6 +114,7 @@ impl From<sqlx::Error> for StorageError {
     fn from(error: sqlx::Error) -> Self {
         let database = error.as_database_error();
         match database.and_then(|e| e.code()).as_deref() {
+            Some("22P05") => Self::invalid("metadata holds a character PostgreSQL cannot store"),
             Some("23505") => Self::duplicate("KeyAlreadyExists"),
             Some("42501") => Self::denied(
                 database

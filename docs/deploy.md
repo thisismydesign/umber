@@ -114,6 +114,8 @@ WantedBy=multi-user.target
 | `FERRUMBASE_SHUTDOWN_GRACE` | `30` | Seconds the requests under way, and functions' work in the background, have to finish once the server is asked to stop. It takes no new calls to functions then, and closes once they are done. What stops it SHOULD wait longer; `docker stop` waits 10 |
 | `FERRUMBASE_STORAGE_DIR` | `storage` | Object contents |
 | `FERRUMBASE_FILE_SIZE_LIMIT` | 50 MiB | Bytes |
+| `FERRUMBASE_RESUMABLE_EXPIRY` | `86400` | Seconds a resumable upload may take before what has arrived is removed |
+| `FERRUMBASE_RESUMABLE_LIMIT` | 10 GiB | Bytes that unfinished resumable uploads may take on disk; `0` turns them off. See [Resumable uploads](#resumable-uploads) |
 | `FERRUMBASE_REALTIME_MAX_CONNECTIONS` | `1000` | Open WebSockets; `0` turns Realtime off. Each takes a file descriptor, so the limit on those (`ulimit -n`, `LimitNOFILE`) MUST leave some hundreds beyond this |
 | `FERRUMBASE_REALTIME_MAX_EVENTS` | `100` | Messages a second, over ten seconds, from one WebSocket, or from one address over HTTP without a secret key; `0` is no limit |
 | `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE` | 256 KiB | Bytes; also of all presence in one channel. A client may lag behind by sixteen such messages before it is cut off |
@@ -134,6 +136,21 @@ Set `FERRUMBASE_FUNCTIONS_DIR`; `config.toml` is read from beside it. A function
 - Each process may use 256 MiB of heap, and a function that is being replaced may have three.
 - What they print goes to the server's log.
 - A handler mounted in Rust comes first, then `FERRUMBASE_FUNCTIONS`, then the directory.
+
+## Resumable uploads
+
+`FERRUMBASE_RESUMABLE_LIMIT` counts what has arrived of files that are not whole yet, and is divided so that nobody can use up what others need:
+
+| | Together | One caller | Uploads at a time |
+| --- | --- | --- | --- |
+| People with an account | half | a tenth, or one file | 100, all of them 2,000 |
+| Without one, as a guest or with an upload link | a quarter | a twentieth, or one file | 100, all of them 1,000 |
+| The secret key | a quarter | a quarter | 1,000 |
+
+- A file larger than its part of the limit is refused, so a high `FERRUMBASE_FILE_SIZE_LIMIT` needs a limit twice as high, or four times for all but people. `Tus-Max-Size` names the half.
+- Callers without an account and guests are told apart by address. Behind a proxy that takes `FERRUMBASE_TRUST_FORWARDED_FOR`, or they all count as one.
+- When room is short, a caller's own upload that has rested for a minute makes way, and after an hour anybody's in the same part. To start one more than may be, one of others with less than 1 MiB goes after 10 seconds, and a larger one after an hour.
+- A client that says nothing for a minute is cut off.
 
 ## Keys
 

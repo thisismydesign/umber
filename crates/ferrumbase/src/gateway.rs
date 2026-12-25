@@ -17,7 +17,7 @@ use tower_http::cors::{AllowHeaders, AllowMethods, Any, CorsLayer};
 
 use crate::keys::{ApiKeys, KeyRole};
 use crate::plain_urls::Peer;
-use crate::rest;
+use crate::{rest, storage};
 
 /// The address a request came from; an extension on every request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +28,7 @@ const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 const FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 
-const EXPOSED: [HeaderName; 10] = [
+const EXPOSED: [HeaderName; 20] = [
     header::CONTENT_DISPOSITION,
     header::CONTENT_LOCATION,
     header::CONTENT_RANGE,
@@ -39,6 +39,16 @@ const EXPOSED: [HeaderName; 10] = [
     HeaderName::from_static("x-total-count"),
     HeaderName::from_static("x-sb-error-code"),
     HeaderName::from_static("x-supabase-api-version"),
+    HeaderName::from_static("supabase-object-id"),
+    HeaderName::from_static("supabase-object-version-id"),
+    HeaderName::from_static("tus-extension"),
+    HeaderName::from_static("tus-max-size"),
+    HeaderName::from_static("tus-resumable"),
+    HeaderName::from_static("tus-version"),
+    HeaderName::from_static("upload-expires"),
+    HeaderName::from_static("upload-length"),
+    HeaderName::from_static("upload-metadata"),
+    HeaderName::from_static("upload-offset"),
 ];
 
 /// Any site may call: the credentials are headers the caller adds, never cookies.
@@ -119,7 +129,8 @@ pub async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if !is_public(request.method(), request.uri().path()) {
+    let public = is_public(request.method(), request.uri().path());
+    if !public && !uploads_with_a_token(&request) {
         // A browser cannot add a header to a WebSocket's request.
         let asked = request.uri().path() == "/realtime/v1/websocket";
         let in_query = request.uri().query().filter(|_| asked).and_then(|query| {
@@ -160,6 +171,27 @@ fn is_public(method: &Method, path: &str) -> bool {
         _ if path.starts_with("/storage/v1/object/upload/sign/") => method == Method::PUT,
         _ => false,
     }
+}
+
+const RESUMABLE: &str = "/storage/v1/upload/resumable";
+
+/// Supabase's own instructions for resumable uploads leave the key out; the token or signature is enough.
+fn uploads_with_a_token(request: &Request) -> bool {
+    request.uri().path().starts_with(RESUMABLE) && !request.headers().contains_key(API_KEY)
+}
+
+/// Every `OPTIONS` is answered as a browser's preflight, before any service sees it, so what this one asks is added.
+pub async fn describe_uploads(
+    State((limit, room)): State<(u64, u64)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let asked = request.method() == Method::OPTIONS && request.uri().path().starts_with(RESUMABLE);
+    let mut response = next.run(request).await;
+    if asked {
+        response.headers_mut().extend(storage::abilities(limit, room));
+    }
+    response
 }
 
 /// The description lists every table, so only a secret key may read it.

@@ -23,23 +23,24 @@ pub fn extend(app: Ferrumbase, digest: bool) -> Ferrumbase {
 fn site(context: &Context, digest: bool) -> Router {
     let config = Json(json!({ "key": context.publishable_key, "digest": digest }));
     let typed = |kind: &'static str| [(header::CONTENT_TYPE, kind)];
-    let (script, style) = (|| typed("text/javascript"), || typed("text/css"));
-    let (page, client) = ((script(), include_str!("../web/app.js")), script());
+    let (script, style) = (move || typed("text/javascript"), move || typed("text/css"));
+    let page = (script(), include_str!("../web/app.js"));
     let style = (style(), include_str!("../web/style.css"));
     Router::new()
         .route("/", get(async || Html(include_str!("../web/index.html"))))
         .route("/app.js", get(async move || page))
         .route("/style.css", get(async move || style))
         .route("/config.json", get(async move || config))
-        .route("/supabase.js", get(async move || (client, supabase_js().await)))
+        .route("/supabase.js", get(async move || (script(), module(SUPABASE).await)))
+        .route("/tus.js", get(async move || (script(), module(TUS).await)))
 }
 
-/// The client as `pnpm install` left it, so the page needs no other site.
-async fn supabase_js() -> String {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../node_modules/@supabase/supabase-js/dist/umd/supabase.js"
-    );
+const SUPABASE: &str = "@supabase/supabase-js/dist/umd/supabase.js";
+const TUS: &str = "tus-js-client/dist/tus.min.js";
+
+/// A library as `pnpm install` left it, so the page needs no other site.
+async fn module(path: &str) -> String {
+    let path = format!("{}/../../node_modules/{path}", env!("CARGO_MANIFEST_DIR"));
     let missing = "throw new Error('Run `pnpm install` first')";
     tokio::fs::read_to_string(path).await.unwrap_or(missing.into())
 }

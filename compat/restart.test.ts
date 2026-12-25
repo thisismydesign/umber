@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { type SupabaseClient, createClient } from "@supabase/supabase-js";
+import { Upload } from "tus-js-client";
 import { type Backend, type Stack, start } from "./lib/stack.ts";
 
 const BACKEND: Backend = "native";
@@ -57,6 +58,29 @@ test("accounts, sessions, rows, files and links outlive the process", async () =
   const account = await settle();
   await stack.restart(BACKEND);
   await check(account);
+});
+
+test("an upload goes on where the process stopped", async () => {
+  const headers = { apikey: stack.secretKey, authorization: `Bearer ${stack.secretKey}` };
+  const file = Buffer.alloc(100_000, "piece");
+  const metadata = { bucketName: "open", objectName: `${randomUUID()}.txt` };
+  const endpoint = `${stack.url}/storage/v1/upload/resumable`;
+  const options = { endpoint, headers, metadata, chunkSize: 60_000, retryDelays: null };
+  const send = (more: object, stop = false) =>
+    new Promise<Upload>((done, onError) => {
+      const onSuccess = () => done(upload);
+      const onChunkComplete = () => void (stop && upload.abort().then(onSuccess));
+      const upload = new Upload(file, { ...options, onSuccess, onError, onChunkComplete, ...more });
+      upload.start();
+    });
+  const { url: uploadUrl } = await send({}, true);
+  await stack.restart(BACKEND);
+  const reached: number[] = [];
+  await send({ uploadUrl, onProgress: (sent: number) => void reached.push(sent) });
+  assert.equal(reached[0], 60_000);
+  const { storage } = createClient(stack.url, stack.secretKey);
+  const { data } = await storage.from("open").download(metadata.objectName);
+  assert.ok(file.equals(Buffer.from(await data!.arrayBuffer())));
 });
 
 test("GoTrue and PostgREST take over the database, and hand it back", async () => {

@@ -222,6 +222,10 @@ dialog form {
   display: grid;
   gap: 0.8rem;
 }
+progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
 .photo img {
   display: block;
   max-width: 100%;

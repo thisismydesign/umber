@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { before, describe, test } from "node:test";
+import { gzipSync } from "node:zlib";
 import { SECRET_KEY, URL_, admin, client, http, newUser, onSupabase } from "../lib/client.ts";
 
 type User = Awaited<ReturnType<typeof newUser>>;
@@ -53,6 +54,40 @@ describe("uploading", () => {
     const read = await http(`/storage/v1/object/images/${path}`, { token });
     assert.equal(read.status, 200);
     assert.equal(read.headers.get("content-type"), "image/png");
+  });
+
+  test("sends packed contents back as such", async () => {
+    const text = "hello ".repeat(50);
+    const packed = new Blob([gzipSync(text)], { type: "text/plain" });
+    const bucket = admin.storage.from("open");
+    const path = `${randomUUID()}.txt`;
+    const { error } = await bucket.upload(path, packed, { contentEncoding: "gzip" });
+    assert.equal(error, null);
+    assert.equal((await bucket.copy(path, `${path}.copy`)).error, null);
+    for (const name of [path, `${path}.copy`]) {
+      const answer = await fetch(`${URL_}/storage/v1/object/public/open/${name}`);
+      assert.equal(answer.headers.get("content-encoding"), "gzip");
+      assert.equal(await answer.text(), text);
+    }
+    const info = await http(`/storage/v1/object/info/open/${path}`, { key: SECRET_KEY });
+    assert.equal(info.body.content_encoding, "gzip");
+    const render = await http(`/storage/v1/render/image/public/open/${path}`);
+    assert.equal(render.body.message, "Cannot transform a content-encoded object");
+
+    const send = async (encoding: string) => {
+      const name = randomUUID();
+      const made = await http(`/storage/v1/object/open/${name}`, {
+        method: "POST",
+        key: SECRET_KEY,
+        headers: { "Content-Encoding": encoding },
+        body: "plain",
+      });
+      if (made.status !== 200) return made.body.message;
+      const { headers } = await fetch(`${URL_}/storage/v1/object/public/open/${name}`);
+      return headers.get("content-encoding");
+    };
+    for (const none of ["Identity", "aws-chunked"]) assert.equal(await send(none), null);
+    assert.equal(await send("g zip"), "Invalid Parameter contentEncoding");
   });
 
   test("replaces a file only when asked", async () => {
@@ -271,7 +306,7 @@ describe("buckets", () => {
 });
 
 test("says what it does not do", { skip: onSupabase }, async () => {
-  const answer = await http("/storage/v1/upload/resumable", { key: SECRET_KEY });
+  const answer = await http("/storage/v1/iceberg", { key: SECRET_KEY });
   assert.equal(answer.status, 501);
-  assert.match(answer.body.message, /Resumable upload is not supported/);
+  assert.match(answer.body.message, /Analytics buckets is not supported/);
 });

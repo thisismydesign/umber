@@ -127,6 +127,12 @@ impl Call<'_> {
         self
     }
 
+    /// One that need not be text.
+    pub fn header_value(mut self, name: &str, value: axum::http::HeaderValue) -> Self {
+        self.request = self.request.header(name, value);
+        self
+    }
+
     pub fn key(self, key: &str) -> Self {
         self.header("apikey", key)
     }

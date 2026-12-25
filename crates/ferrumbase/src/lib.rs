@@ -71,6 +71,8 @@ pub struct Ferrumbase {
     connections: Connections,
     site: Router,
     shutdown_grace: u32,
+    /// Bytes of a file, and of all that is unfinished.
+    upload_limits: (u64, u64),
 }
 
 impl Ferrumbase {
@@ -112,6 +114,7 @@ impl Ferrumbase {
         let upstreams = config.function_upstreams.into_iter();
         Ok(Self {
             shutdown_grace: config.shutdown_grace,
+            upload_limits: (config.file_size_limit, config.resumable_limit),
             site: Router::new().fallback(no_route),
             context: Context {
                 public_url: config.public_url.clone(),
@@ -173,6 +176,7 @@ impl Ferrumbase {
             .route("/healthz", get(move || health(pool)))
             .fallback_service(self.site)
             .layer(gateway::cors())
+            .layer(from_fn_with_state(self.upload_limits, gateway::describe_uploads))
             .merge(functions)
             .layer(from_fn_with_state(self.addressing, gateway::address))
     }

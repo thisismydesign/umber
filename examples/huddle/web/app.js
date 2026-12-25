@@ -309,13 +309,57 @@ const change = async (task, values) => {
   await changed();
 };
 
-async function attach(task, file) {
-  const name = `${state.list.id}/${crypto.randomUUID()}.${file.name.split(".").pop().replace(/\W/g, "") || "png"}`;
-  await ok(db.storage.from("photos").upload(name, file, { contentType: file.type }));
+/** Past this a photo goes up in pieces, which Supabase advises. */
+const LARGE = 6 * 1024 * 1024;
+
+async function attach(task, file, progress) {
+  let name = `${task.list_id}/${crypto.randomUUID()}.${file.name.split(".").pop().replace(/\W/g, "") || "png"}`;
+  if (file.size > LARGE) name = await uploadInPieces(name, file, progress);
+  else await ok(db.storage.from("photos").upload(name, file, { contentType: file.type }));
   await ok(db.from("tasks").update({ photo: name }).eq("id", task.id));
   if (task.photo) await db.storage.from("photos").remove([task.photo]);
   task.photo = name;
   await changed();
+}
+
+/**
+ * Sends a file so that it goes on where it stopped, after a lost connection by itself and after a closed page once
+ * the same file is chosen again. Answers the name it has, which is an earlier one then.
+ */
+async function uploadInPieces(name, file, progress) {
+  const {
+    data: { session },
+  } = await db.auth.getSession();
+  const [list] = name.split("/");
+  return new Promise((done, failed) => {
+    const upload = new tus.Upload(file, {
+      endpoint: `${location.origin}/storage/v1/upload/resumable`,
+      headers: { apikey: key, authorization: `Bearer ${session.access_token}` },
+      metadata: { bucketName: "photos", objectName: name, contentType: file.type },
+      chunkSize: LARGE,
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      onProgress: (sent, all) => progress(sent / all),
+      onAfterResponse: (request, response) => {
+        const from = request.getHeader("Upload-Offset");
+        const what = `${request.getMethod()} /upload/resumable`;
+        report("Storage", from ? `${what} from byte ${from}` : what, `${response.getStatus()} ·`);
+      },
+      onError: failed,
+      onSuccess: () => done(upload.options.metadata.objectName),
+    });
+    upload.findPreviousUploads().then((begun) => {
+      const here = begun.find(({ metadata }) => metadata.objectName.startsWith(`${list}/`));
+      if (here) {
+        upload.resumeFromPreviousUpload(here);
+        upload.options.metadata = here.metadata;
+      }
+      upload.start();
+    }, failed);
+  }).catch((error) => {
+    toast("The photo did not go through. Choose it again to go on.");
+    throw error;
+  });
 }
 
 /** Out for good: the links they may have kept stop working. */
@@ -702,10 +746,14 @@ async function details(task) {
     h("option", { value: user_id, selected: user_id === task.assignee }, profile.name),
   );
   const photo = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif" });
-  photo.onchange = () =>
-    attach(task, photo.files[0])
+  const sent = h("progress", { hidden: true, label: "Sent so far" });
+  photo.onchange = () => {
+    const show = (part) => ((sent.value = part), (sent.hidden = false));
+    attach(task, photo.files[0], show)
       .then(() => toast("Photo added"))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => (sent.hidden = true));
+  };
   const whole = task.photo ? [await wholePhoto(task.photo)] : [];
   const said = h(
     "ol",
@@ -761,6 +809,7 @@ async function details(task) {
       ),
     ),
     h("label", {}, "Photo", photo),
+    sent,
     ...whole,
     said,
     say,

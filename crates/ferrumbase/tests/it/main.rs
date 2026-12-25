@@ -11,4 +11,5 @@ mod images;
 mod mail;
 mod realtime;
 mod rest;
+mod resumable;
 mod storage;

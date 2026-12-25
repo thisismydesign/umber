@@ -1,10 +1,12 @@
 // Two people use Huddle in a browser, against a disposable database.
 
 import assert from "node:assert/strict";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
+import sharp from "sharp";
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 import { Authenticator } from "./lib/authenticator.ts";
 import { startMail } from "./lib/mail.ts";
@@ -121,6 +123,48 @@ test("gives a task notes, a day, somebody and a photo", async () => {
   assert.equal(await ada.locator('.tasks li .avatar[title="Ada"]').count(), 1);
   await ada.getByRole("button", { name: "Open" }).click();
   await task(ada, "Find a flat").waitFor();
+});
+
+test("goes on with a large photo where it was interrupted", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "huddle-"));
+  const file = join(directory, "wall.png");
+  await writeFile(file, await noise(2000, 1500));
+  const { size } = await stat(file);
+  assert.ok(size > 6 * MIB && size < 25e6, `${size}`);
+  const sent: string[] = [];
+  ada.on("request", (request) => {
+    if (!request.url().includes("/upload/resumable")) return;
+    sent.push(`${request.method()} ${request.headers()["upload-offset"] ?? ""}`.trim());
+  });
+  const choose = async () => {
+    await ada.getByRole("button", { name: "Find a flat" }).click();
+    // Not the one of the dialog before, which is still there though closed.
+    await ada.getByRole("dialog").getByLabel("Photo").setInputFiles(file);
+  };
+  // The first piece arrives, and then the connection is gone.
+  const pieces = "**/upload/resumable/*";
+  await ada.route(pieces, (route) => route.abort());
+  await choose();
+  const progress = ada.getByLabel("Sent so far");
+  await ada.waitForFunction(() => (document.querySelector("progress")?.value ?? 0) > 0.5);
+  await progress.waitFor();
+  await shot(ada, "sending");
+  await ada.reload();
+  await ada.unroute(pieces);
+  assert.equal(sent[0], "POST");
+  sent.length = 0;
+  problems.splice(0, problems.length, ...problems.filter((line) => !/ERR_FAILED/.test(line)));
+
+  await choose();
+  await ada.getByText("Photo added").waitFor();
+  assert.deepEqual(sent, ["HEAD", `PATCH ${6 * MIB}`]);
+  assert.equal(await progress.isVisible(), false);
+  await ada.getByRole("button", { name: "Cancel" }).click();
+  assert.deepEqual(await sizeOf(task(ada, "Find a flat").locator("img")), [96, 96]);
+  // The dialog has a field of the same name, which had the focus.
+  assert.equal(await ada.getByLabel("New task").inputValue(), "");
+  await shot(ada, "sent");
+  await rm(directory, { recursive: true });
 });
 
 test("lets somebody in by invitation, and nobody without one", async () => {
@@ -409,6 +453,20 @@ test("lets somebody in by mail alone", async () => {
 });
 
 test("asks for nothing that fails", () => assert.deepEqual(problems, []));
+
+const MIB = 1024 * 1024;
+
+/** A picture that does not compress. */
+function noise(width: number, height: number) {
+  const pixels = Buffer.alloc(width * height * 3);
+  for (let i = 0; i < pixels.length; i++) {
+    const across = ((i / 3) % width) / width;
+    pixels[i] = (i % 3 === 0 ? across * 160 : 60) + Math.random() * 90;
+  }
+  return sharp(pixels, { raw: { width, height, channels: 3 } })
+    .png()
+    .toBuffer();
+}
 
 /** A picture of a gradient. */
 function png(width: number, height: number): Buffer {

@@ -47,7 +47,8 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | List with folders, search, sort and pages; info; copy; move; remove | yes |
 | MIME types and size limits, per bucket and server | yes |
 | Image transformation of JPEG, PNG, WebP and GIF: size, `resize`, `quality`, `format`, WebP by `Accept`, signed | yes |
-| AVIF output, `gravity`, `transform` when signing several, resumable uploads, S3, versioning, `list-v2`, analytics and vector buckets | `501` |
+| Resumable uploads, as `tus-js-client` and Uppy send them, with a session, a key or a signed upload link | yes |
+| AVIF output, `gravity`, `transform` when signing several, uploads of unknown length or put together from parts, S3, versioning, `list-v2`, analytics and vector buckets | `501` |
 
 ## Realtime
 
@@ -89,6 +90,12 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - The REST API's description needs a secret key.
 - `PATCH` and `DELETE` without a filter answer `400` with code `21000`, as Supabase's `safeupdate` has it, for every role.
 - Object names may not have empty, `.` or `..` parts, or parts over 255 bytes. Supabase takes a name that ends in `/`.
+- A resumable upload lasts `FERRUMBASE_RESUMABLE_EXPIRY`, a day unless set, and says so in `Upload-Expires`. What all of them may take on disk is limited, for one caller too; past that they are refused with `429`, and one that nobody has touched for a while may make way. [Deploy](deploy.md) has the figures.
+- When the last piece has arrived and the object could not be made, `HEAD` says that a byte is missing, so that the client asks again. Supabase says that all is there, and the client takes the file for stored. Refused for good, the upload is gone.
+- A finished resumable upload is remembered for an hour, less if the caller finishes over a hundred, and `HEAD` no longer tells its metadata. Asked for again it answers success, where Supabase says `409` without `x-upsert`.
+- An object that was uploaded resumably has an `ETag` of its version, not a digest.
+- Without a content type, a resumable upload to a bucket with `allowed_mime_types` is refused. Supabase takes it.
+- Before a file has come, policies see its MIME type, its length if the client says it, and its own metadata, as on Supabase; when an upload link is signed, nothing. Of a form the length is that of the whole form.
 - HTML, SVG and XML objects are served with `Content-Security-Policy: sandbox`.
 - Emptying a bucket finishes before it answers.
 - AVIF, TIFF and HEIC images cannot be transformed. SVG goes out as it is; Supabase draws it when asked for WebP.

@@ -252,7 +252,7 @@ async fn manages_buckets() {
     assert_eq!(bucket["allowed_mime_types"], json!(["text/*"]));
     assert_eq!(bucket["public"], true);
     let all = storage("GET", "/bucket", json!({})).await.json();
-    assert_eq!(all.as_array().map(Vec::len), Some(4));
+    assert_eq!(all.as_array().map(Vec::len), Some(6));
 
     let upload = app
         .call("POST", "/storage/v1/object/docs/a/b.txt")
@@ -364,6 +364,31 @@ async fn moves_and_copies_under_the_callers_rights() {
         let answer = app.storage("POST", "/object/move", &token, body).await;
         assert!(answer.json()["message"].as_str().unwrap().contains(missing));
     }
+}
+
+#[tokio::test]
+async fn asks_policies_about_a_copy_as_supabase_does() {
+    let app = App::start().await;
+    let (id, token) = app.user().await;
+    let from = format!("{id}/a");
+    app.put_png(&token, &from).await;
+    let copy = async |policy: &str| {
+        let policy = format!(
+            "drop policy if exists tried on storage.objects;
+             create policy tried on storage.objects for insert to authenticated
+               with check (bucket_id = 'inbox' and {policy})"
+        );
+        app.database.run(&policy).await;
+        let body = json!({
+            "bucketId": "images", "sourceKey": from, "destinationBucket": "inbox",
+            "destinationKey": uuid::Uuid::new_v4(),
+        });
+        app.storage("POST", "/object/copy", &token, body).await.status == StatusCode::OK
+    };
+    assert!(!copy("storage.operation() = 'storage.object.upload'").await);
+    assert!(copy("storage.operation() = 'storage.object.copy'").await);
+    assert!(copy("(metadata ->> 'size')::int > 0 and metadata ->> 'eTag' <> ''").await);
+    assert!(!copy("metadata ->> 'contentEncoding' = 'gzip'").await);
 }
 
 #[tokio::test]
@@ -580,13 +605,64 @@ async fn reports_its_own_failures_without_detail() {
 }
 
 #[tokio::test]
+async fn keeps_how_contents_are_packed() {
+    let app = App::start().await;
+    let service = sign(json!({ "role": "service_role" }));
+    let send = async |name: &str, encoding: &[u8]| {
+        let encoding = axum::http::HeaderValue::from_bytes(encoding).unwrap();
+        let call = app.call("POST", &format!("/storage/v1/object/open/{name}")).token(&service);
+        call.header_value("content-encoding", encoding).body("packed").send().await
+    };
+    for (name, said, kept) in [
+        ("a", "gzip", "gzip"),
+        ("b", "br ,\tGZIP,aws-chunked", "br, GZIP"),
+        ("c", "Identity", ""),
+        ("d", "", ""),
+    ] {
+        assert_eq!(send(name, said.as_bytes()).await.status, StatusCode::OK);
+        let read = app.call("GET", &format!("/storage/v1/object/public/open/{name}"));
+        let read = read.header("range", "bytes=0-1").send().await;
+        assert_eq!((read.header("content-encoding"), &*read.bytes), (kept, &b"pa"[..]), "{said}");
+        assert_eq!(read.headers.contains_key("content-encoding"), !kept.is_empty());
+    }
+    for odd in [&b"g zip"[..], b"a;q=1", b"\xe9"] {
+        assert_eq!(refusal(&send("e", odd).await), refused("400", "InvalidParameter"));
+    }
+    let field = |name: &str, value: &str| {
+        let head = "content-disposition: form-data; name=";
+        format!(
+            "--x\r\n{head}\"{name}\"\r\n\r\n{value}\r\n--x\r\n{head}\"\"; filename=\"f\"\r\n\r\npacked\r\n--x--\r\n"
+        )
+    };
+    let form = async |name: &str, about: &str, value: &str| {
+        let call = app.call("POST", &format!("/storage/v1/object/open/{name}")).token(&service);
+        let call = call.header("content-type", "multipart/form-data; boundary=x");
+        call.body(field(about, value)).send().await
+    };
+    assert_eq!(form("f", "contentEncoding", "gzip").await.status, StatusCode::OK);
+    let long = "x".repeat(8193);
+    for (about, value) in
+        [("contentEncoding", "g zip"), ("contentEncoding", &long), ("cacheControl", &long)]
+    {
+        let answer = form("g", about, value).await;
+        assert_eq!(refusal(&answer), refused("400", "InvalidParameter"));
+    }
+    let copy = json!({ "bucketId": "open", "sourceKey": "f", "destinationKey": "h" });
+    app.storage("POST", "/object/copy", &service, copy).await;
+    let info = app.storage("GET", "/object/info/open/h", &service, json!({})).await.json();
+    assert_eq!(info["content_encoding"], "gzip");
+    let render = app.call("GET", "/storage/v1/render/image/public/open/f").send().await;
+    assert_eq!(render.json()["message"], "Cannot transform a content-encoded object");
+}
+
+#[tokio::test]
 async fn names_what_it_does_not_support() {
     let app = App::start().await;
     let ask = async |path: &str| {
         let call = app.call("GET", &format!("/storage/v1{path}"));
         call.key(SECRET_KEY).send().await
     };
-    for path in ["/iceberg/v1", "/upload/resumable", "/s3/x"] {
+    for path in ["/iceberg/v1", "/vector/a", "/s3/x"] {
         assert_eq!(ask(path).await.status, StatusCode::NOT_IMPLEMENTED);
     }
     assert_eq!(ask("/none").await.status, StatusCode::NOT_FOUND);

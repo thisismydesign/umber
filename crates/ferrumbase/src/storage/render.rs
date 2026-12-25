@@ -68,6 +68,9 @@ impl Storage {
         expires: Option<i64>,
         request: Request,
     ) -> Result<Response, StorageError> {
+        if object.encoding().is_some() {
+            return Err(StorageError::image("Cannot transform a content-encoded object"));
+        }
         // A drawing has any size already.
         if object.mime().starts_with("image/svg") && transform.keeps_format() {
             return self.serve(bucket, object, query, expires, request).await;

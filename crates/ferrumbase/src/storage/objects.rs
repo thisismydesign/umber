@@ -47,6 +47,10 @@ impl Object {
         self.text("cacheControl").unwrap_or("no-cache")
     }
 
+    pub fn encoding(&self) -> Option<&str> {
+        self.text("contentEncoding")
+    }
+
     pub fn version(&self) -> &str {
         self.version.as_deref().unwrap_or_default()
     }
@@ -64,11 +68,12 @@ impl Object {
         expires: Option<i64>,
     ) {
         let mut set = |name: header::HeaderName, value: &str| {
-            let value = HeaderValue::from_str(value).ok();
+            let value = HeaderValue::from_str(value).ok().filter(|value| !value.is_empty());
             value.map(|value| response.headers_mut().insert(name, value));
         };
         set(header::ETAG, self.etag());
         set(header::CONTENT_TYPE, mime);
+        set(header::CONTENT_ENCODING, self.encoding().unwrap_or_default());
         set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
         set("x-robots-tag".parse().expect("a header name"), "none");
         set(header::LAST_MODIFIED, &http_date(self.updated_at));
@@ -95,22 +100,27 @@ impl Object {
 struct Description {
     mime: String,
     cache_control: String,
+    encoding: Option<String>,
     user_metadata: Option<Value>,
 }
 
 /// An object to be written, and on whose behalf.
-struct Target<'a> {
-    caller: &'a Caller,
-    owner: Option<&'a str>,
-    bucket: &'a str,
-    name: &'a str,
-    upsert: bool,
+pub struct Target<'a> {
+    pub caller: &'a Caller,
+    pub owner: Option<&'a str>,
+    pub bucket: &'a str,
+    pub name: &'a str,
+    pub upsert: bool,
+    /// For policies that tell requests apart.
+    pub operation: &'static str,
 }
+
+const UPLOAD: &str = "storage.object.upload";
 
 /// What a signed link lets its holder do with the one object it names.
 pub struct Grant {
-    owner: Option<String>,
-    upsert: bool,
+    pub owner: Option<String>,
+    pub upsert: bool,
     pub expires: i64,
     /// All that was signed.
     pub claims: Value,
@@ -120,7 +130,7 @@ const UPLOAD_LINK_SECONDS: i64 = 7200;
 
 #[derive(Deserialize)]
 pub struct LinkQuery {
-    token: Option<String>,
+    pub token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -159,7 +169,8 @@ async fn put(
     request: Request,
 ) -> Result<Response, StorageError> {
     let (bucket, name) = located(path)?;
-    let target = Target { caller, owner: caller.user_id(), bucket: &bucket, name: &name, upsert };
+    let (bucket, name, owner) = (&*bucket, &*name, caller.user_id());
+    let target = Target { caller, owner, bucket, name, upsert, operation: UPLOAD };
     let id = storage.receive(&target, request).await?;
     let body = json!({ "Key": format!("{bucket}/{name}"), "Id": id });
     Ok(Json(body).into_response())
@@ -174,9 +185,11 @@ pub async fn sign_upload(
 ) -> Result<Response, StorageError> {
     let (bucket, name) = located(path)?;
     let upsert = header(&headers, "x-upsert") == Some("true");
-    let target =
-        Target { caller: &caller, owner: caller.user_id(), bucket: &bucket, name: &name, upsert };
-    storage.rehearse(&target).await?;
+    let (caller, owner) = (&caller, caller.user_id());
+    let (operation, bucket, name) = (UPLOAD, &*bucket, &*name);
+    let target = Target { caller, owner, bucket, name, upsert, operation };
+    // Nothing is known of the file yet.
+    storage.rehearse(&target, &json!({}), None).await?;
     let now = Utc::now().timestamp();
     let token = storage.jwt.sign(&json!({
         "url": format!("{bucket}/{name}"), "scope": "upload", "owner": caller.user_id(), "upsert": upsert,
@@ -200,6 +213,7 @@ pub async fn upload_signed(
         bucket: &bucket,
         name: &name,
         upsert: grant.upsert,
+        operation: UPLOAD,
     };
     storage.receive(&target, request).await?;
     Ok(Json(json!({ "Key": format!("{bucket}/{name}") })).into_response())
@@ -220,15 +234,17 @@ pub async fn copy(
         bucket: to.0,
         name: to.1,
         upsert: header(&headers, "x-upsert") == Some("true"),
+        operation: "storage.object.copy",
     };
     let description = Description {
         mime: source.mime().to_owned(),
         cache_control: source.cache_control().to_owned(),
+        encoding: source.encoding().map(str::to_owned),
         user_metadata: source.user_metadata.clone(),
     };
     let contents = storage.files.open(from.0, from.1, source.version()).await?;
-    let rules = storage.rehearse(&target).await?;
-    let id = storage.write(&target, &rules, description, contents).await?;
+    let known = source.metadata.clone().unwrap_or_default();
+    let id = storage.write(&target, description, known, contents).await?;
     let key = format!("{}/{}", to.0, to.1);
     Ok(Json(json!({ "Key": key, "Id": id })).into_response())
 }
@@ -390,6 +406,7 @@ pub async fn info(
         "size": size,
         "content_type": object.mime(),
         "cache_control": object.cache_control(),
+        "content_encoding": object.encoding(),
         "etag": object.text("eTag"),
         "metadata": object.user_metadata,
         "last_modified": object.updated_at,
@@ -649,88 +666,119 @@ impl Storage {
 
     /// Takes a request's body as the target's new contents.
     async fn receive(&self, target: &Target<'_>, request: Request) -> Result<Uuid, StorageError> {
-        // Before reading the body: a caller who may not write must not fill the disk trying.
-        let rules = self.rehearse(target).await?;
-        let mime = header(request.headers(), "content-type").map(str::to_owned);
+        let headers = request.headers();
+        let encoding = headers.get(header::CONTENT_ENCODING).map(|it| it.to_str());
+        let encoding = content_encoding(encoding.map_or("", |it| it.unwrap_or("?")))?;
+        // Of a form it is a little more than the file's, as Supabase has it.
+        let length = header(headers, "content-length").and_then(|length| length.parse().ok());
+        let mime = header(headers, "content-type").map(str::to_owned);
         if mime.as_deref().is_some_and(|mime| mime.starts_with("multipart/form-data")) {
-            return self.receive_form(target, &rules, request).await;
+            return self.receive_form(target, length, request).await;
         }
         let description = Description {
             mime: mime.unwrap_or_else(|| "application/octet-stream".into()),
-            cache_control: header(request.headers(), "cache-control").unwrap_or("no-cache").into(),
-            user_metadata: header(request.headers(), "x-metadata").and_then(from_base64),
+            cache_control: header(headers, "cache-control").unwrap_or("no-cache").into(),
+            encoding,
+            user_metadata: header(headers, "x-metadata").and_then(from_base64),
         };
+        let shown = shown(&description.mime, length, description.encoding.as_deref());
         let contents = request.into_body().into_data_stream();
-        self.write(target, &rules, description, contents).await
+        self.write(target, description, shown, contents).await
     }
 
     /// The form a browser sends: fields that describe the file, then the file.
     async fn receive_form(
         &self,
         target: &Target<'_>,
-        rules: &Rules,
+        length: Option<u64>,
         request: Request,
     ) -> Result<Uuid, StorageError> {
         let bad = |e: &dyn std::fmt::Display| StorageError::invalid(e.to_string());
         let mut form = Multipart::from_request(request, &()).await.map_err(|e| bad(&e))?;
         let mut cache_control = "no-cache".to_owned();
         let mut user_metadata = None;
+        let mut encoding = None;
         while let Some(field) = form.next_field().await.map_err(|e| bad(&e))? {
             match (field.name(), field.file_name()) {
                 (Some("cacheControl"), None) => {
                     let value = short_text(field).await?;
+                    if value.len() > MAX_HEADER {
+                        return Err(StorageError::invalid_parameter("cacheControl"));
+                    }
                     cache_control = format!("max-age={value}");
                 }
                 (Some("metadata"), None) => {
                     let value = short_text(field).await?;
                     user_metadata = serde_json::from_str(&value).ok();
                 }
+                (Some("contentEncoding"), None) => {
+                    encoding = content_encoding(&short_text(field).await?)?;
+                }
                 (_, None) => {}
                 (_, Some(_)) => {
                     let mime = field.content_type().unwrap_or("application/octet-stream");
                     let description =
-                        Description { mime: mime.into(), cache_control, user_metadata };
-                    return self.write(target, rules, description, field).await;
+                        Description { mime: mime.into(), cache_control, encoding, user_metadata };
+                    let encoding = description.encoding.as_deref();
+                    let shown = shown(&description.mime, length, encoding);
+                    return self.write(target, description, shown, field).await;
                 }
             }
         }
         Err(StorageError::invalid("The form has no file"))
     }
 
-    /// Fails as the write would, without writing.
-    async fn rehearse(&self, target: &Target<'_>) -> Result<Rules, StorageError> {
-        let mut tx = self.begin(&Caller::service(), "").await?;
-        let rules = Rules::of(target.bucket, &mut *tx).await?;
-        drop(tx);
-        let mut tx = self.begin(target.caller, "storage.object.upload").await?;
-        insert(&mut tx, target, Uuid::new_v4(), "", &json!({}), None).await?;
+    pub async fn rules(&self, bucket: &str) -> Result<Rules, StorageError> {
+        Rules::of(bucket, &mut *self.begin(&Caller::service(), "").await?).await
+    }
+
+    /// Fails as the write would, without writing. Policies see what is known of the file by then, see [`shown`].
+    pub async fn rehearse(
+        &self,
+        target: &Target<'_>,
+        shown: &Value,
+        user_metadata: Option<&Value>,
+    ) -> Result<Rules, StorageError> {
+        let rules = self.rules(target.bucket).await?;
+        let mut tx = self.begin(target.caller, target.operation).await?;
+        insert(&mut tx, target, Uuid::new_v4(), "", shown, user_metadata).await?;
         tx.rollback().await?;
         Ok(rules)
     }
 
+    /// `shown` is what policies are asked about before the contents come.
     async fn write<E: std::fmt::Display>(
         &self,
         target: &Target<'_>,
-        rules: &Rules,
         description: Description,
+        shown: Value,
         contents: impl Stream<Item = Result<bytes::Bytes, E>>,
     ) -> Result<Uuid, StorageError> {
+        // Before reading the contents: a caller who may not write must not fill the disk trying.
+        let own = description.user_metadata.as_ref();
+        let rules = self.rehearse(target, &shown, own).await?;
         rules.check_mime(&description.mime)?;
         let limit = rules.size_limit(self.file_size_limit);
         let draft: Draft = self.files.draft(contents.fuse(), limit).await?;
-        let metadata = json!({
-            "eTag": draft.etag,
-            "size": draft.size,
-            "mimetype": description.mime,
-            "cacheControl": description.cache_control,
-            "lastModified": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-            "contentLength": draft.size,
-            "httpStatusCode": 200,
-        });
+        let Description { mime, cache_control, encoding, user_metadata } = description;
+        let mut metadata = stored(&draft.etag, draft.size, &mime, &cache_control);
+        encoded(&mut metadata, encoding.as_deref());
         let version = Uuid::new_v4().to_string();
+        self.publish(target, &draft, &version, &metadata, user_metadata.as_ref()).await
+    }
+
+    /// Makes a draft the target's contents, if the caller may.
+    pub async fn publish(
+        &self,
+        target: &Target<'_>,
+        draft: &Draft,
+        version: &str,
+        metadata: &Value,
+        user_metadata: Option<&Value>,
+    ) -> Result<Uuid, StorageError> {
         let (bucket, name) = (target.bucket, target.name);
 
-        let mut tx = self.begin(&Caller::service(), "storage.object.upload").await?;
+        let mut tx = self.begin(&Caller::service(), target.operation).await?;
         lock(&mut tx, [(bucket, name); 2]).await?;
         let replaced: Option<(Uuid, Option<String>)> = sqlx::query_as(
             "select id, version from storage.objects where bucket_id = $1 and name = $2",
@@ -740,18 +788,43 @@ impl Storage {
         .fetch_optional(&mut *tx)
         .await?;
         crate::db::become_caller(&mut tx, target.caller).await?;
-        let user_metadata = description.user_metadata.as_ref();
         let id = replaced.as_ref().map_or_else(Uuid::new_v4, |(id, _)| *id);
-        insert(&mut tx, target, id, &version, &metadata, user_metadata).await?;
-        self.files.keep(&draft, bucket, name, &version).await?;
+        insert(&mut tx, target, id, version, metadata, user_metadata).await?;
+        self.files.keep(draft, bucket, name, version).await?;
         if let Err(error) = tx.commit().await {
-            self.files.remove(bucket, name, &version).await;
-            return Err(error.into());
+            // The answer may be what is missing, and not the commit. Without knowing, a file too many does no harm.
+            match self.object_of(bucket, name, version).await {
+                Ok(Some(_)) => tracing::warn!(%error, "committed all the same"),
+                Ok(None) => {
+                    self.files.remove(bucket, name, version).await;
+                    return Err(error.into());
+                }
+                Err(_) => return Err(error.into()),
+            }
         }
         if let Some((_, Some(old))) = replaced {
             self.files.remove(bucket, name, &old).await;
         }
         Ok(id)
+    }
+
+    /// The object that has this version, once whoever is writing it has ended.
+    pub async fn object_of(
+        &self,
+        bucket: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        let mut tx = self.begin(&Caller::service(), "").await?;
+        lock(&mut tx, [(bucket, name); 2]).await?;
+        sqlx::query_scalar(
+            "select id from storage.objects where bucket_id = $1 and name = $2 and version = $3",
+        )
+        .bind(bucket)
+        .bind(name)
+        .bind(version)
+        .fetch_optional(&mut *tx)
+        .await
     }
 
     /// Removes what the caller may remove of `names`, and says what that was.
@@ -778,6 +851,48 @@ impl Storage {
         }
         Ok(removed)
     }
+}
+
+/// What policies are shown of a file that has not come yet: what Supabase shows them.
+pub fn shown(mime: &str, length: Option<u64>, encoding: Option<&str>) -> Value {
+    let mut shown = json!({ "mimetype": mime, "contentLength": length });
+    encoded(&mut shown, encoding);
+    shown
+}
+
+/// Adds the encoding to an object's metadata, if it has one.
+pub fn encoded(metadata: &mut Value, encoding: Option<&str>) {
+    if let Some(encoding) = encoding {
+        metadata["contentEncoding"] = encoding.into();
+    }
+}
+
+/// Longer, and what is sent back as a header keeps clients from reading the answer.
+const MAX_HEADER: usize = 8 * 1024;
+
+/// How contents are packed, as `Content-Encoding` has it and without what stands for not at all.
+pub fn content_encoding(said: &str) -> Result<Option<String>, StorageError> {
+    let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    let codings = said.split(',').map(|coding| coding.trim_matches([' ', '\t']));
+    let none = |it: &str| ["", "identity", "aws-chunked"].contains(&&*it.to_ascii_lowercase());
+    let codings: Vec<_> = codings.filter(|coding| !none(coding)).collect();
+    if said.len() > MAX_HEADER || codings.iter().any(|coding| !coding.chars().all(token)) {
+        return Err(StorageError::invalid_parameter("contentEncoding"));
+    }
+    Ok((!codings.is_empty()).then(|| codings.join(", ")))
+}
+
+/// What clients are told of an object, by the names S3 has for it.
+pub fn stored(etag: &str, size: u64, mime: &str, cache_control: &str) -> Value {
+    json!({
+        "eTag": etag,
+        "size": size,
+        "mimetype": mime,
+        "cacheControl": cache_control,
+        "lastModified": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        "contentLength": size,
+        "httpStatusCode": 200,
+    })
 }
 
 /// Asks for nothing back: that would need a policy to read, and a bucket may be for dropping files into only.
@@ -827,7 +942,7 @@ async fn short_text(
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
@@ -837,7 +952,7 @@ fn from_base64(value: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn http_date(at: DateTime<Utc>) -> String {
+pub fn http_date(at: DateTime<Utc>) -> String {
     at.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 

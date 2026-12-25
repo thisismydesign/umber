@@ -8,8 +8,10 @@ mod files;
 mod images;
 mod objects;
 mod render;
+mod resumable;
+mod uploads;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use axum::Router;
@@ -25,19 +27,23 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
 pub use error::StorageError;
+pub use resumable::abilities;
 
 use crate::config::Config;
 use crate::db::{self, Caller};
 use crate::jwt::{Jwt, JwtError};
 use files::Files;
 use images::Images;
+use uploads::Uploads;
 
-#[derive(Clone)]
 pub struct Storage {
     pool: PgPool,
     jwt: Jwt,
     files: Files,
     images: Images,
+    uploads: Uploads,
+    /// Where clients find this service, after the host.
+    path: String,
     file_size_limit: u64,
 }
 
@@ -47,16 +53,23 @@ type Body = Result<axum::Json<Value>, axum::extract::rejection::JsonRejection>;
 
 impl Storage {
     pub fn new(config: &Config, pool: PgPool, jwt: Jwt) -> Self {
+        let public = url::Url::parse(&config.public_url).map(|url| url.path().to_owned());
+        let (lasts, room) = (config.resumable_expiry, config.resumable_limit);
         Self {
             pool,
             jwt,
             files: Files::new(config.storage_dir.clone()),
             images: Images::new(config.storage_dir.join(files::DRAFTS)),
+            uploads: Uploads::new(&config.storage_dir, lasts, room),
+            path: format!("{}/storage/v1", public.unwrap_or_default().trim_end_matches('/')),
             file_size_limit: config.file_size_limit,
         }
     }
 
+    /// Must run inside a Tokio runtime, which it leaves the clearing up to.
     pub fn router(self) -> Router {
+        let storage = Arc::new(self);
+        tokio::spawn(clear_up(Arc::downgrade(&storage)));
         Router::new()
             // Uploads are measured as they are written; everything else is JSON, under the usual limit.
             .route("/status", get(|| async { StatusCode::OK }))
@@ -90,9 +103,10 @@ impl Storage {
             .route("/render/image/public/{bucket}/{*name}", get(render::public))
             .route("/render/image/authenticated/{bucket}/{*name}", get(render::authenticated))
             .route("/render/image/sign/{bucket}/{*name}", get(render::signed))
+            .merge(resumable::router())
             .fallback(fallback)
-            .layer(from_fn_with_state(self.file_size_limit, read_out))
-            .with_state(Arc::new(self))
+            .layer(from_fn_with_state(storage.file_size_limit, read_out))
+            .with_state(storage)
     }
 
     /// A transaction as `caller`; policies can read which `operation` it is for.
@@ -135,6 +149,17 @@ impl FromRequestParts<Arc<Storage>> for Caller {
         }
     }
 }
+
+/// Uploads nobody came back for, now and then for as long as the service is there.
+async fn clear_up(storage: Weak<Storage>) {
+    while let Some(storage) = storage.upgrade() {
+        storage.uploads.sweep().await;
+        drop(storage);
+        tokio::time::sleep(CLEAR_UP).await;
+    }
+}
+
+const CLEAR_UP: Duration = Duration::from_secs(60);
 
 fn message(text: &str) -> Response {
     axum::Json(json!({ "message": text })).into_response()
@@ -188,7 +213,6 @@ const READ_OUT: Duration = Duration::from_secs(30);
 async fn fallback(request: Request) -> Response {
     let path = request.uri().path();
     let unsupported = [
-        ("/upload/resumable", "Resumable upload"),
         ("/object/list-v2", "Listing with a cursor"),
         ("/s3", "The S3 protocol"),
         ("/iceberg", "Analytics buckets"),

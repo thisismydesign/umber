@@ -107,6 +107,14 @@ grant execute on function public.share_list(uuid), public.put_items(uuid, jsonb)
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('images', 'images', false, 1000, '{image/png,image/jpeg}'), ('open', 'open', true, null, null),
   ('inbox', 'inbox', false, null, null);
+-- Policies that read what is said of a file, and with what request it comes.
+insert into storage.buckets (id, name) values ('described', 'described'), ('pieces', 'pieces');
+create policy "described files" on storage.objects for insert to authenticated with check (
+  bucket_id = 'described' and metadata->>'mimetype' = 'text/plain'
+  and (metadata->>'contentLength')::int <= 1000 and user_metadata->>'by' = 'ada'
+);
+create policy "files in pieces" on storage.objects for insert to authenticated
+  with check (bucket_id = 'pieces' and storage.operation() like 'storage.tus.upload.%');
 -- Drop a file in; nobody without a secret key sees what is there.
 create policy "anyone drops files" on storage.objects for insert to anon with check (bucket_id = 'inbox');
 create policy "owner manages own images" on storage.objects

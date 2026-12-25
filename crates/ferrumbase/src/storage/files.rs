@@ -3,7 +3,7 @@
 //! A version is written once and never changed, so a reader holds either the old contents or the new.
 
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
@@ -22,7 +22,7 @@ pub struct Files {
 
 /// Contents not yet part of an object; removed unless [`Files::keep`] takes them.
 pub struct Draft {
-    path: PathBuf,
+    pub path: PathBuf,
     pub size: u64,
     pub etag: String,
 }
@@ -78,6 +78,21 @@ impl Files {
         file.sync_all().await?;
         let digest: String = digest.finalize().iter().map(|b| format!("{b:02x}")).collect();
         draft.etag = format!("\"{digest}\"");
+        Ok(draft)
+    }
+
+    /// A draft of what is at `path`, which stays there too where the filesystem lets a file have two names.
+    pub async fn adopt(&self, path: &Path) -> Result<Draft, StorageError> {
+        let directory = self.root.join(DRAFTS);
+        fs::create_dir_all(&directory).await?;
+        let draft = Draft {
+            path: directory.join(Uuid::new_v4().to_string()),
+            size: 0,
+            etag: String::new(),
+        };
+        if fs::hard_link(path, &draft.path).await.is_err() {
+            fs::rename(path, &draft.path).await?;
+        }
         Ok(draft)
     }
 
@@ -159,6 +174,17 @@ pub fn check_bucket_name(name: &str) -> Result<(), StorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn adopts_only_what_is_there() {
+        let directory = tempfile::tempdir().unwrap();
+        let files = Files::new(directory.path().into());
+        let path = directory.path().join("whole");
+        assert!(files.adopt(&path).await.is_err());
+        fs::write(&path, "x").await.unwrap();
+        drop(files.adopt(&path).await.unwrap());
+        assert_eq!(fs::read(&path).await.unwrap(), b"x");
+    }
 
     #[tokio::test]
     async fn gives_up_on_contents_that_are_gone() {

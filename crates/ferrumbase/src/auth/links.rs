@@ -15,13 +15,17 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::error::AuthError;
-use super::sessions::{Device, Issued, Method, banned};
+use super::pkce::{self, PREFIX};
+use super::sessions::{Device, Issued, OTP, banned};
 use super::users::{NewUser, User, address};
 use super::{Admin, Auth, Input, Shared};
 use crate::client::Session;
 
 const CONFIRMATION: &str = "confirmation_token";
 const RECOVERY: &str = "recovery_token";
+const CURRENT: &str = "email_change_token_current";
+const NEW: &str = "email_change_token_new";
+const REAUTHENTICATION: &str = "reauthentication_token";
 
 /// The kinds of stored token a verification type may open.
 fn opened_by(kind: &str) -> Result<&'static [&'static str], AuthError> {
@@ -29,9 +33,40 @@ fn opened_by(kind: &str) -> Result<&'static [&'static str], AuthError> {
         "signup" | "invite" => Ok(&[CONFIRMATION]),
         "magiclink" | "recovery" => Ok(&[RECOVERY]),
         "email" => Ok(&[CONFIRMATION, RECOVERY]),
-        "email_change" => Err(AuthError::unsupported("Changing an address")),
+        "email_change" => Ok(&[CURRENT, NEW]),
         "sms" | "phone_change" => Err(AuthError::unsupported("Signing in by phone")),
         _ => Err(AuthError::invalid("Invalid email verification type")),
+    }
+}
+
+/// What a kind of token is stored as, and the statement that notes it where GoTrue looks for when a token was made and
+/// for a code that is typed.
+fn stored_as(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "signup" => (
+            CONFIRMATION,
+            "update auth.users set confirmation_token = $2, confirmation_sent_at = now() where id = $1",
+        ),
+        "invite" => (
+            CONFIRMATION,
+            "update auth.users set confirmation_token = $2, confirmation_sent_at = now(),
+               invited_at = now() where id = $1",
+        ),
+        "email_change_current" => {
+            (CURRENT, "update auth.users set email_change_token_current = $2 where id = $1")
+        }
+        "email_change_new" => {
+            (NEW, "update auth.users set email_change_token_new = $2 where id = $1")
+        }
+        "reauthentication" => (
+            REAUTHENTICATION,
+            "update auth.users set reauthentication_token = $2, reauthentication_sent_at = now()
+             where id = $1",
+        ),
+        _ => (
+            RECOVERY,
+            "update auth.users set recovery_token = $2, recovery_sent_at = now() where id = $1",
+        ),
     }
 }
 
@@ -67,6 +102,7 @@ impl FromRequestParts<Arc<Auth>> for ReturnTo {
 /// A token in the three forms it can be opened by. Only its hash is stored.
 pub struct Token {
     kind: &'static str,
+    address: String,
     pub code: String,
     pub hash: String,
     pub link: String,
@@ -74,25 +110,9 @@ pub struct Token {
 
 impl Token {
     /// Replaces the user's last token of the same kind.
-    pub async fn store(&self, db: &mut PgConnection, user: &User) -> Result<(), sqlx::Error> {
-        let stored =
-            if ["signup", "invite"].contains(&self.kind) { CONFIRMATION } else { RECOVERY };
-        // Where GoTrue looks for when a token was made, and for a code that is typed.
-        sqlx::query(
-            "update auth.users set
-               confirmation_sent_at = case when $2 = 'confirmation_token' then now() else confirmation_sent_at end,
-               confirmation_token = case when $2 = 'confirmation_token' then $4 else confirmation_token end,
-               recovery_sent_at = case when $2 = 'recovery_token' then now() else recovery_sent_at end,
-               recovery_token = case when $2 = 'recovery_token' then $4 else recovery_token end,
-               invited_at = case when $3 then now() else invited_at end
-             where id = $1",
-        )
-        .bind(user.id)
-        .bind(stored)
-        .bind(self.kind == "invite")
-        .bind(&self.hash)
-        .execute(&mut *db)
-        .await?;
+    pub async fn store(&self, db: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error> {
+        let (stored, note) = stored_as(self.kind);
+        sqlx::query(note).bind(user).bind(&self.hash).execute(&mut *db).await?;
         sqlx::query(
             "insert into auth.one_time_tokens
                (id, user_id, token_type, token_hash, relates_to, created_at, updated_at)
@@ -102,10 +122,10 @@ impl Token {
                token_hash = excluded.token_hash, relates_to = excluded.relates_to,
                created_at = excluded.created_at, updated_at = excluded.updated_at",
         )
-        .bind(user.id)
+        .bind(user)
         .bind(stored)
         .bind(&self.hash)
-        .bind(user.email.as_deref().unwrap_or_default())
+        .bind(&self.address)
         .execute(db)
         .await?;
         Ok(())
@@ -119,10 +139,8 @@ pub async fn generate(
     Input(body): Input,
 ) -> Result<Response, AuthError> {
     let kind = body["type"].as_str().unwrap_or_default();
-    if kind.starts_with("email_change") {
-        return Err(AuthError::unsupported("Changing an address"));
-    }
-    let known = ["magiclink", "recovery", "signup", "invite"];
+    let known =
+        ["magiclink", "recovery", "signup", "invite", "email_change_current", "email_change_new"];
     let kind = known.into_iter().find(|known| *known == kind).ok_or_else(|| {
         AuthError::invalid(format!("Invalid email action link type requested: {kind}"))
     })?;
@@ -130,6 +148,12 @@ pub async fn generate(
         return Err(AuthError::invalid("An email address is required"));
     }
     let email = address(&body["email"])?;
+    let changes = kind.starts_with("email_change");
+    let new_address = if changes { address(&body["new_email"])? } else { String::new() };
+    if kind == "email_change_current" && !auth.double_confirms() {
+        let message = "Enable secure email change to generate link for current email";
+        return Err(AuthError::invalid(message));
+    }
     let password = body["password"].as_str().filter(|password| !password.is_empty());
     let hash_of_password = match (kind, password) {
         ("signup", None) => {
@@ -145,7 +169,7 @@ pub async fn generate(
     let mut tx = auth.pool.begin().await?;
     let known = User::by_email(&mut tx, &email).await?;
     let (user, kind) = match (known, kind) {
-        (None, "recovery") => {
+        (None, "recovery" | "email_change_current" | "email_change_new") => {
             let message = "User with this email not found";
             return Err(AuthError { message: message.into(), ..AuthError::no_user() });
         }
@@ -168,8 +192,14 @@ pub async fn generate(
     let wanted = query.redirect_to.as_deref().or(body["redirect_to"].as_str());
     let return_to = wanted.and_then(|wanted| auth.allowed(wanted));
     let return_to = return_to.unwrap_or_else(|| auth.site_url.clone());
-    let token = auth.new_token(&user, kind, &return_to);
-    token.store(&mut tx, &user).await?;
+    user.hold(&mut tx).await?;
+    if changes {
+        user.not_taken(&mut tx, &new_address).await?;
+        user.begin_change(&mut tx, &new_address).await?;
+    }
+    let to = if kind == "email_change_new" { &new_address } else { &email };
+    let token = auth.new_token(to, kind, false, &return_to);
+    token.store(&mut tx, user.id).await?;
     let user = user.reload(&mut tx).await?;
     tx.commit().await?;
 
@@ -184,66 +214,102 @@ pub async fn generate(
 
 impl Auth {
     /// Good for nothing until it is stored.
-    pub fn new_token(&self, user: &User, kind: &'static str, return_to: &str) -> Token {
+    pub fn new_token(
+        &self,
+        address: &str,
+        kind: &'static str,
+        pkce: bool,
+        return_to: &str,
+    ) -> Token {
         let digits = self.otp_length;
         let code = rand::rng().random_range(0..10_u64.pow(digits));
         let code = format!("{code:0width$}", width = digits as usize);
-        let hash = hash(user.email.as_deref().unwrap_or_default(), &code);
+        let hash = format!("{}{}", if pkce { PREFIX } else { "" }, hash(address, &code));
+        let opens = if kind.starts_with("email_change") { "email_change" } else { kind };
         let query = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs([("token", hash.as_str()), ("type", kind), ("redirect_to", return_to)])
+            .extend_pairs([("token", hash.as_str()), ("type", opens), ("redirect_to", return_to)])
             .finish();
-        Token { kind, link: format!("{}/verify?{query}", self.issuer), code, hash }
+        let link = format!("{}/verify?{query}", self.issuer);
+        Token { kind, address: address.into(), code, hash, link }
     }
 
-    /// Opens a session for whoever a token was made for, and spends every token they have.
+    /// Spends the token with one of these hashes, and every other its user has unless it is half of a change of address.
     async fn open(
         &self,
         kind: &str,
-        hash: &str,
+        hashes: &[&str],
         device: &Device,
-    ) -> Result<Option<Issued>, AuthError> {
+        pkce: bool,
+    ) -> Result<Opened, AuthError> {
         let mut tx = self.pool.begin().await?;
         // Before any token, here and wherever tokens change, so that two at once take turns. Rows that refer to the
         // user do not wait for this, nor this for them.
         sqlx::query(
             "select from auth.users where id in
-               (select user_id from auth.one_time_tokens where token_hash = $1) for no key update",
+               (select user_id from auth.one_time_tokens where token_hash = any($1)) for no key update",
         )
-        .bind(hash)
+        .bind(hashes)
         .execute(&mut *tx)
         .await?;
-        let opened: Option<(Uuid, bool)> = sqlx::query_as(
+        let opened: Option<(Uuid, String)> = sqlx::query_as(
             "delete from auth.one_time_tokens
-             where token_hash = $1 and token_type::text = any($2)
+             where token_hash = any($1) and token_type::text = any($2)
                and created_at > (now() at time zone 'utc') - make_interval(secs => $3)
-             returning user_id, token_type = 'confirmation_token'",
+             returning user_id, token_type::text",
         )
-        .bind(hash)
+        .bind(hashes)
         .bind(opened_by(kind)?)
         .bind(f64::from(self.otp_expiry))
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((user, confirms)) = opened else { return Ok(None) };
+        let (user, stored) =
+            opened.ok_or_else(|| expired("Email link is invalid or has expired"))?;
         let user = User::by_id(&mut tx, user).await?.ok_or_else(AuthError::no_user)?;
         if user.is_banned() {
             return Err(AuthError { status: StatusCode::FORBIDDEN, ..banned() });
         }
-        user.forget_tokens(&mut tx).await?;
-        // Having the token shows the address is theirs.
-        user.confirm_email(&mut tx).await?;
-        if confirms {
-            sqlx::query(
-                "update auth.identities set updated_at = now(),
-                   identity_data = identity_data || '{\"email_verified\": true}'
-                 where user_id = $1 and provider = 'email'",
-            )
-            .bind(user.id)
-            .execute(&mut *tx)
-            .await?;
+        if kind == "email_change" {
+            if self.double_confirms() && !user.email.is_empty() && !user.half_changed() {
+                user.agree_to_change(&mut tx, &stored).await?;
+                tx.commit().await?;
+                return Ok(Opened::Half);
+            }
+            user.change_address(&mut tx, &user.new_email).await?;
+        } else {
+            user.forget_tokens(&mut tx).await?;
+            // Having the token shows the address is theirs.
+            user.confirm_email(&mut tx).await?;
         }
-        let issued = self.open_session(&mut tx, &user, Method::OneTimeToken, device).await?;
+        if stored == CONFIRMATION {
+            user.identify(&mut tx, &user.email, true).await?;
+        }
+        let opened = if pkce {
+            Opened::Code(pkce::code(&mut tx, user.id, kind).await?)
+        } else {
+            Opened::Session(Box::new(self.open_session(&mut tx, &user, OTP, device).await?))
+        };
         tx.commit().await?;
-        Ok(Some(issued))
+        Ok(opened)
+    }
+
+    /// Whether `code` is the one the user was sent to show it is still them; it works once.
+    pub async fn reauthenticated(
+        &self,
+        db: &mut PgConnection,
+        user: &User,
+        code: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let spent = sqlx::query(
+            "delete from auth.one_time_tokens
+             where user_id = $1 and token_type = 'reauthentication_token' and token_hash = $2
+               and created_at > (now() at time zone 'utc') - make_interval(secs => $3)",
+        )
+        .bind(user.id)
+        .bind(hash(&user.email, code))
+        .bind(f64::from(self.otp_expiry))
+        .execute(db)
+        .await?;
+        Ok(spent.rows_affected() > 0)
     }
 
     /// A session for a user this process vouches for. Spends no token, so it disturbs none that is out.
@@ -253,7 +319,7 @@ impl Auth {
         let user = user.ok_or_else(AuthError::no_user)?;
         user.confirm_email(&mut tx).await?;
         let device = Device::default();
-        let issued = self.open_session(&mut tx, &user, Method::OneTimeToken, &device).await?;
+        let issued = self.open_session(&mut tx, &user, OTP, &device).await?;
         tx.commit().await?;
         let Issued { access_token, refresh_token, expires_at, .. } = issued;
         Ok(Session { access_token, refresh_token, expires_at })
@@ -284,7 +350,17 @@ impl Auth {
     }
 }
 
-const BAD_LINK: &str = "Email link is invalid or has expired";
+/// What a token brings when it opens.
+enum Opened {
+    Session(Box<Issued>),
+    /// To be traded for a session by the client that asked for the link.
+    Code(String),
+    /// Nothing until the other address agrees too.
+    Half,
+}
+
+const HALF: &str =
+    "Confirmation link accepted. Please proceed to confirm link sent to the other email";
 
 fn expired(message: &str) -> AuthError {
     AuthError::new(StatusCode::FORBIDDEN, "otp_expired", message)
@@ -300,10 +376,16 @@ pub async fn verify(
         text("type").ok_or_else(|| AuthError::invalid("Verify requires a verification type"))?;
     opened_by(kind)?;
     auth.limit(device.address)?;
-    let (hash, problem) = match (text("token_hash"), text("token"), &body["email"]) {
-        (Some(hash), _, _) => (hash.to_owned(), BAD_LINK),
+    let opened = match (text("token_hash"), text("token"), &body["email"]) {
+        (Some(hash), _, _) => auth.open(kind, &[hash], &device, false).await?,
         (None, Some(code), email @ Value::String(_)) => {
-            (hash(&address(email)?, code), "Token has expired or is invalid")
+            let hash = hash(&address(email)?, code);
+            // A code from a mail opens a session itself, whatever the link beside it brings.
+            let either = [hash.as_str(), &format!("{PREFIX}{hash}")];
+            auth.open(kind, &either, &device, false).await.map_err(|error| match error.code {
+                "otp_expired" => expired("Token has expired or is invalid"),
+                _ => error,
+            })?
         }
         (None, Some(_), _) => {
             let message = "Only an email address or phone number should be provided on verify";
@@ -314,8 +396,10 @@ pub async fn verify(
             return Err(AuthError::invalid(message));
         }
     };
-    let issued = auth.open(kind, &hash, &device).await?.ok_or_else(|| expired(problem))?;
-    Ok(auth.answer(&issued))
+    Ok(match opened {
+        Opened::Session(issued) => auth.answer(&issued),
+        _ => Json(json!({ "msg": HALF, "code": "200" })).into_response(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -326,7 +410,8 @@ pub struct Followed {
     redirect_to: Option<String>,
 }
 
-/// A link opened in a browser; the answer travels in the fragment, which no server on the way sees.
+/// A link opened in a browser. A session travels in the fragment, which no server on the way sees; a code, and what
+/// goes wrong on the way to one, in the query, for the server it is meant for.
 pub async fn follow(
     State(auth): Shared,
     Query(link): Query<Followed>,
@@ -337,27 +422,45 @@ pub async fn follow(
     let (Some(kind), Some(token)) = (given(link.kind), given(link.token)) else {
         return Err(AuthError::invalid("Verify requires a verification type and a token"));
     };
-    let opened = auth.open(&kind, &token, &device).await;
-    let answer = match opened.and_then(|issued| issued.ok_or_else(|| expired(BAD_LINK))) {
-        Ok(issued) => vec![
+    let pkce = token.starts_with(PREFIX);
+    let told = match auth.open(&kind, &[&token], &device, pkce).await {
+        Ok(Opened::Session(issued)) => vec![
             ("access_token", issued.access_token),
             ("expires_at", issued.expires_at.to_string()),
             ("expires_in", auth.jwt_expiry.to_string()),
             ("refresh_token", issued.refresh_token),
-            ("sb", String::new()),
             ("token_type", "bearer".into()),
             ("type", kind),
         ],
+        Ok(Opened::Code(code)) => vec![("code", code)],
+        Ok(Opened::Half) => vec![("message", HALF.into())],
         Err(error) => vec![
             ("error", error.oauth().into()),
             ("error_code", error.code.into()),
             ("error_description", error.message),
-            ("sb", String::new()),
         ],
     };
-    let fragment =
-        url::form_urlencoded::Serializer::new(String::new()).extend_pairs(answer).finish();
     let address = link.redirect_to.and_then(|wanted| auth.allowed(&wanted));
-    let location = format!("{}#{fragment}", address.as_ref().unwrap_or(&auth.site_url));
-    Ok((StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response())
+    let mut address = address.unwrap_or_else(|| auth.site_url.clone());
+    if pkce {
+        address = with_query(&address, &told);
+    }
+    if told[0].0 != "code" {
+        let mut fragment = url::form_urlencoded::Serializer::new(String::new());
+        address =
+            format!("{address}#{}", fragment.extend_pairs(told).append_pair("sb", "").finish());
+    }
+    Ok((StatusCode::SEE_OTHER, [(header::LOCATION, address)]).into_response())
+}
+
+/// `address` with these in its query, in place of any of the same name.
+fn with_query(address: &str, pairs: &[(&str, String)]) -> String {
+    let mut url = url::Url::parse(address).expect("only addresses that can be read are allowed");
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(name, _)| !pairs.iter().any(|(new, _)| new == name))
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    url.query_pairs_mut().clear().extend_pairs(kept).extend_pairs(pairs);
+    url.into()
 }

@@ -62,6 +62,9 @@ fn reads_every_variable() {
         ("FERRUMBASE_REALTIME_MAX_EVENTS", "9"),
         ("FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE", "10"),
         ("FERRUMBASE_OTP_LENGTH", "8"),
+        ("FERRUMBASE_ENABLE_ANONYMOUS", "true"),
+        ("FERRUMBASE_ANONYMOUS_RATE_LIMIT", "11"),
+        ("FERRUMBASE_SECURE_PASSWORD_CHANGE", "true"),
     ])
     .ok()
     .unwrap();
@@ -83,7 +86,8 @@ fn reads_every_variable() {
     assert_eq!(config.file_size_limit, 1024);
     assert_eq!((config.realtime_max_connections, config.realtime_max_events), (8, 9));
     assert_eq!(config.realtime_max_message_size, 10);
-    assert_eq!(config.otp_length, 8);
+    assert_eq!((config.otp_length, config.anonymous_rate_limit), (8, 11));
+    assert!(config.enable_anonymous && config.secure_password_change);
     assert!(config.mail.is_none());
 }
 
@@ -94,6 +98,7 @@ const FROM: (&str, &str) = ("FERRUMBASE_MAIL_FROM", "An App <noreply@app.example
 fn reads_how_mail_is_sent() {
     let mail = read(&[SMTP, FROM]).ok().unwrap().mail.unwrap();
     assert_eq!((mail.autoconfirm, mail.frequency, mail.rate_limit), (false, 60, 30));
+    assert!(mail.double_confirm);
     let templates = tempfile::tempdir().unwrap();
     std::fs::write(templates.path().join("invite.html"), "{{ .Token }}").unwrap();
     let directory = templates.path().to_str().unwrap();
@@ -101,12 +106,14 @@ fn reads_how_mail_is_sent() {
         ("FERRUMBASE_SMTP_URL", "smtp://smtp.example:25"),
         FROM,
         ("FERRUMBASE_MAIL_AUTOCONFIRM", "true"),
+        ("FERRUMBASE_MAIL_DOUBLE_CONFIRM", "false"),
         ("FERRUMBASE_MAIL_FREQUENCY", "5"),
         ("FERRUMBASE_MAIL_RATE_LIMIT", "0"),
         ("FERRUMBASE_MAIL_TEMPLATES", directory),
     ];
     let mail = read(&all).ok().unwrap().mail.unwrap();
     assert_eq!((mail.autoconfirm, mail.frequency, mail.rate_limit), (true, 5, 0));
+    assert!(!mail.double_confirm);
 
     for (name, contents, message) in [
         ("invite.html", "{{ .Tken }}", "invite.html: cannot read {{ .Tken }}"),
@@ -160,6 +167,7 @@ fn says_what_is_wrong_with_how_mail_is_sent() {
         ("FERRUMBASE_SMTP_URL", "smtps://smtp.example?tls=none", "want smtp:// or smtps://"),
         ("FERRUMBASE_MAIL_FROM", "An App", "FERRUMBASE_MAIL_FROM: An App"),
         ("FERRUMBASE_MAIL_AUTOCONFIRM", "yes", "`true` or `false`"),
+        ("FERRUMBASE_MAIL_DOUBLE_CONFIRM", "yes", "`true` or `false`"),
         ("FERRUMBASE_MAIL_FREQUENCY", "1m", "invalid digit"),
         ("FERRUMBASE_MAIL_RATE_LIMIT", "-1", "invalid digit"),
         ("FERRUMBASE_MAIL_TEMPLATES", "/nowhere", "/nowhere: No such file"),

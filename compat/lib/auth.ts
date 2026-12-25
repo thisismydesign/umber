@@ -1,23 +1,30 @@
 // Auth's settings in the variables of either service, and one suite run against both.
 
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type Server, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe } from "node:test";
-import { createClient } from "@supabase/supabase-js";
+import { type AuthError, createClient } from "@supabase/supabase-js";
+import pg from "pg";
 import { type MailServer, startMail } from "./mail.ts";
 import { type Backend, type Stack, start } from "./stack.ts";
 
 export type Template = { subject: string; body: string };
 export type AuthSettings = {
   signup?: boolean;
+  anonymous?: boolean;
+  /** Old sessions need a code from the mail to change a password. */
+  securePasswordChange?: boolean;
   mail?: {
     autoconfirm?: boolean;
     /** Seconds between two mails to one user. */
     frequency?: number;
     perHour?: number;
+    /** A change of address needs both addresses to agree; GoTrue's default. */
+    doubleConfirm?: boolean;
     /** By name, such as `confirmation`. */
     templates?: Record<string, Template>;
   };
@@ -28,30 +35,47 @@ export type AuthSettings = {
 
 type Services = { mail: MailServer; directory: string; pages: string };
 
-function ferrumbase({ signup, mail, ...own }: AuthSettings, at: Services) {
-  const env: Record<string, string> = { FERRUMBASE_ENABLE_SIGNUP: String(signup ?? false) };
+function ferrumbase(
+  { signup, mail, anonymous, securePasswordChange, ...own }: AuthSettings,
+  at: Services,
+) {
+  const env: Record<string, string> = {
+    FERRUMBASE_ENABLE_SIGNUP: String(signup ?? false),
+    FERRUMBASE_ENABLE_ANONYMOUS: String(anonymous ?? false),
+    FERRUMBASE_SECURE_PASSWORD_CHANGE: String(securePasswordChange ?? false),
+  };
   if (mail) {
     env.FERRUMBASE_SMTP_URL = `smtp://127.0.0.1:${at.mail.port}?tls=none`;
     env.FERRUMBASE_MAIL_FROM = "Compat Ünit <noreply@example.test>";
     env.FERRUMBASE_MAIL_AUTOCONFIRM = String(mail.autoconfirm ?? false);
     env.FERRUMBASE_MAIL_FREQUENCY = String(mail.frequency ?? 1);
     env.FERRUMBASE_MAIL_RATE_LIMIT = String(mail.perHour ?? 1000);
+    env.FERRUMBASE_MAIL_DOUBLE_CONFIRM = String(mail.doubleConfirm ?? true);
     if (mail.templates) env.FERRUMBASE_MAIL_TEMPLATES = at.directory;
   }
   return { ...env, ...own.ferrumbase };
 }
 
-function gotrue({ signup, mail, ...own }: AuthSettings, at: Services) {
-  const env: Record<string, string> = { GOTRUE_DISABLE_SIGNUP: String(!signup) };
+function gotrue(
+  { signup, mail, anonymous, securePasswordChange, ...own }: AuthSettings,
+  at: Services,
+) {
+  const env: Record<string, string> = {
+    GOTRUE_DISABLE_SIGNUP: String(!signup),
+    GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: String(anonymous ?? false),
+    GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION: String(securePasswordChange ?? false),
+  };
   if (mail) {
     env.GOTRUE_SMTP_HOST = "127.0.0.1";
     env.GOTRUE_SMTP_PORT = String(at.mail.port);
     env.GOTRUE_SMTP_ADMIN_EMAIL = "noreply@example.test";
     env.GOTRUE_SMTP_SENDER_NAME = "Compat Ünit";
-    env.GOTRUE_SMTP_MAX_FREQUENCY = `${mail.frequency ?? 1}s`;
+    // It takes none at all for a minute.
+    env.GOTRUE_SMTP_MAX_FREQUENCY = `${(mail.frequency ?? 1) * 1000 || 1}ms`;
     env.GOTRUE_MAILER_AUTOCONFIRM = String(mail.autoconfirm ?? false);
     env.GOTRUE_RATE_LIMIT_EMAIL_SENT = String(mail.perHour ?? 1000);
     env.GOTRUE_MAILER_OTP_EXP = "3600";
+    env.GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED = String(mail.doubleConfirm ?? true);
     for (const [name, { subject }] of Object.entries(mail.templates ?? {})) {
       env[`GOTRUE_MAILER_SUBJECTS_${name.toUpperCase()}`] = subject;
       env[`GOTRUE_MAILER_TEMPLATES_${name.toUpperCase()}`] = `${at.pages}/${name}`;
@@ -89,6 +113,13 @@ export class Bench {
       body: JSON.stringify(body),
     });
     return { status: answer.status, body: (await answer.json()) as any };
+  }
+
+  /** Straight to the database, for what only time would do. */
+  async sql(statement: string, ...values: unknown[]) {
+    const db = new pg.Client(this.stack.databaseUrl);
+    await db.connect();
+    return db.query(statement, values).finally(() => db.end());
   }
 
   anyEmail = (word = "ada") => `${word}-${randomUUID()}@example.test`;
@@ -129,4 +160,18 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
       tests(bench);
     });
   }
+}
+
+export const refusal = (error: AuthError | null) => [error?.status, error?.code];
+
+/** Opens a link as a browser does, and reads what it is told on the way back: in the fragment, or `asked` in the query. */
+export async function open(link: URL) {
+  const { status, headers } = await fetch(link, { redirect: "manual" });
+  assert.equal(status, 303);
+  const [address, fragment] = headers.get("location")!.split("#");
+  return {
+    address,
+    asked: Object.fromEntries(new URL(address).searchParams),
+    told: Object.fromEntries(new URLSearchParams(fragment)),
+  };
 }

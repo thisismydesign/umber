@@ -57,9 +57,15 @@ pub struct Config {
     pub min_password_length: usize,
     /// Without `mail`, addresses count as confirmed, so it is off unless asked for.
     pub enable_signup: bool,
+    /// Public sign-up as a guest, without an address.
+    pub enable_anonymous: bool,
+    /// Guests per client address in an hour; 0 is no limit.
+    pub anonymous_rate_limit: u32,
+    /// Changing a password from a session older than a day takes a code from the mail.
+    pub secure_password_change: bool,
     /// Nothing is sent without it.
     pub mail: Option<Mail>,
-    /// Sign-ins, sign-ups, verifications and requests for mail per client address in five minutes; 0 is no limit.
+    /// Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per client address in five minutes; 0 is no limit.
     pub auth_rate_limit: u32,
     /// Take the client's address from `X-Forwarded-For`; only behind a proxy that sets it.
     pub trust_forwarded_for: bool,
@@ -117,6 +123,9 @@ impl Config {
             otp_length: 6,
             min_password_length: 8,
             enable_signup: false,
+            enable_anonymous: false,
+            anonymous_rate_limit: 30,
+            secure_password_change: false,
             mail: None,
             auth_rate_limit: 30,
             trust_forwarded_for: false,
@@ -222,6 +231,9 @@ impl Config {
             "FERRUMBASE_OTP_LENGTH" => otp_length,
             "FERRUMBASE_MIN_PASSWORD_LENGTH" => min_password_length,
             "FERRUMBASE_ENABLE_SIGNUP" => enable_signup,
+            "FERRUMBASE_ENABLE_ANONYMOUS" => enable_anonymous,
+            "FERRUMBASE_ANONYMOUS_RATE_LIMIT" => anonymous_rate_limit,
+            "FERRUMBASE_SECURE_PASSWORD_CHANGE" => secure_password_change,
             "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
             "FERRUMBASE_TRUST_FORWARDED_FOR" => trust_forwarded_for,
             "FERRUMBASE_FILE_SIZE_LIMIT" => file_size_limit,
@@ -300,6 +312,7 @@ fn mail(var: &impl Fn(&'static str) -> Option<String>) -> Result<Option<Mail>, C
         let settings = [
             "FERRUMBASE_MAIL_FROM",
             "FERRUMBASE_MAIL_AUTOCONFIRM",
+            "FERRUMBASE_MAIL_DOUBLE_CONFIRM",
             "FERRUMBASE_MAIL_FREQUENCY",
             "FERRUMBASE_MAIL_RATE_LIMIT",
             "FERRUMBASE_MAIL_TEMPLATES",
@@ -313,6 +326,9 @@ fn mail(var: &impl Fn(&'static str) -> Option<String>) -> Result<Option<Mail>, C
     let mut mail = Mail::new(&url, &from)?;
     if let Some(value) = var("FERRUMBASE_MAIL_AUTOCONFIRM") {
         mail.autoconfirm = parse("FERRUMBASE_MAIL_AUTOCONFIRM", &value)?;
+    }
+    if let Some(value) = var("FERRUMBASE_MAIL_DOUBLE_CONFIRM") {
+        mail.double_confirm = parse("FERRUMBASE_MAIL_DOUBLE_CONFIRM", &value)?;
     }
     if let Some(value) = var("FERRUMBASE_MAIL_FREQUENCY") {
         mail.frequency = parse("FERRUMBASE_MAIL_FREQUENCY", &value)?;

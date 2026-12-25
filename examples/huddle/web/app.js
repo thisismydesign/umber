@@ -402,8 +402,49 @@ function sidebar() {
     h("h1", {}, "Huddle"),
     lists,
     form,
+    state.me.is_anonymous &&
+      h("button", { className: "quiet", onclick: keep }, "Keep this account"),
     h("button", { className: "quiet", onclick: () => db.auth.signOut() }, "Sign out"),
   );
+}
+
+/** Asks a guest for an address and a password, which make the account theirs to come back to. */
+function keep() {
+  const form = h("form", { method: "dialog" });
+  form.append(
+    h("p", {}, "You are here as a guest. Give an address to come back by; your lists stay."),
+    h("label", {}, "Email", h("input", { name: "email", type: "email", required: true })),
+    h(
+      "label",
+      {},
+      "Password",
+      h("input", { name: "password", type: "password", required: true, minLength: 8 }),
+    ),
+    h(
+      "div",
+      { className: "row" },
+      h("button", {}, "Keep it"),
+      h(
+        "button",
+        { type: "button", className: "quiet", onclick: () => $("task").close() },
+        "Cancel",
+      ),
+    ),
+  );
+  form.onsubmit = async () => {
+    const wanted = Object.fromEntries(new FormData(form));
+    const options = { emailRedirectTo: location.href };
+    const { user } = await ok(db.auth.updateUser(wanted, options));
+    toast(
+      user.is_anonymous
+        ? "Check your mail to confirm the address."
+        : "The account is yours. Sign in with it anywhere.",
+    );
+    state.me = user;
+    render();
+  };
+  $("task").replaceChildren(form);
+  $("task").showModal();
 }
 
 const welcome = () =>
@@ -655,6 +696,8 @@ const invited = new URLSearchParams(location.hash.slice(1)).get("join");
 if (invited) localStorage.setItem("join", invited);
 // An invitation opened in this tab changes nothing but the end of the address.
 addEventListener("hashchange", () => location.hash.startsWith("#join=") && location.reload());
+// What was typed, such as a password, does not stay in the page.
+$("task").onclose = () => $("task").replaceChildren();
 $("wire-toggle").onclick = () => {
   const hidden = $("wire").classList.toggle("hidden");
   $("wire-toggle").textContent = hidden ? "Show" : "Hide";

@@ -1,13 +1,13 @@
 //! What Auth sends, and through which server.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{TimeDelta, Utc};
 use lettre::message::{Mailbox, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
@@ -16,26 +16,31 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::Semaphore;
 use url::Url;
 use uuid::Uuid;
 
-use super::Auth;
 use super::error::AuthError;
 use super::limiter::Limiter;
+use super::links::Token;
+use super::pkce::Challenge;
 use super::templates::Template;
-use super::users::User;
+use super::users::{NewUser, User};
+use super::{Auth, HOUR};
 use crate::config::ConfigError;
 
-const HOUR: Duration = Duration::from_secs(3600);
-/// Whoever asked is waiting, and so is a database connection.
+/// Whoever asked is waiting: this long for a line to the mail server, and this long again for the server.
 const PATIENCE: Duration = Duration::from_secs(15);
+/// Connections to the mail server at once.
+const LINES: usize = 20;
 
 /// How Auth sends mail. Holds a password, so it has no `Debug`.
 #[derive(Clone)]
 pub struct Mail {
     /// Addresses count as confirmed at sign-up, without a mail.
     pub autoconfirm: bool,
+    /// Changing an address takes the old one's agreement as well as the new one's.
+    pub double_confirm: bool,
     /// Seconds before the same user gets another mail.
     pub frequency: u32,
     /// Mails an hour, to anyone; 0 is no limit.
@@ -48,7 +53,7 @@ pub struct Mail {
 /// A mail there is a template for, and the token it brings.
 pub struct Kind {
     template: &'static str,
-    /// The token's type, as `/verify` calls it.
+    /// The kind of token it brings.
     pub token: &'static str,
     /// In GoTrue's words, for when it could not be sent.
     name: &'static str,
@@ -84,7 +89,23 @@ pub const MAGIC_LINK: Kind = Kind {
     subject: "Your sign-in link",
     body: include_str!("mail/magic_link.html"),
 };
-const KINDS: [&Kind; 4] = [&CONFIRMATION, &INVITE, &RECOVERY, &MAGIC_LINK];
+/// To the new address, and to the old one when both must agree.
+pub const EMAIL_CHANGE: Kind = Kind {
+    template: "email_change",
+    token: "email_change",
+    name: "email change",
+    subject: "Confirm your new email address",
+    body: include_str!("mail/email_change.html"),
+};
+pub const REAUTHENTICATION: Kind = Kind {
+    template: "reauthentication",
+    token: "reauthentication",
+    name: "reauthentication",
+    subject: "{{ .Token }} is your verification code",
+    body: include_str!("mail/reauthentication.html"),
+};
+const KINDS: [&Kind; 6] =
+    [&CONFIRMATION, &INVITE, &RECOVERY, &MAGIC_LINK, &EMAIL_CHANGE, &REAUTHENTICATION];
 
 impl Mail {
     /// `url` is `smtps://user:password@host`, or `smtp://` for a server that is asked for TLS once connected and
@@ -122,6 +143,7 @@ impl Mail {
         });
         Ok(Self {
             autoconfirm: false,
+            double_confirm: true,
             frequency: 60,
             rate_limit: 30,
             server: server.build(),
@@ -161,25 +183,87 @@ fn unreadable(path: &Path, problem: &dyn std::fmt::Display) -> ConfigError {
 pub struct Mailer {
     pub mail: Mail,
     sent: Limiter,
-    /// Sending holds a connection, so that a slow server never holds them all.
-    turns: Semaphore,
+    /// Mail servers take only so many at once; the rest wait here, holding nothing.
+    lines: Semaphore,
+    /// Whose mail is on its way.
+    awaited: Mutex<HashSet<String>>,
+}
+
+/// Holds off other mails to somebody until the one on its way is recorded.
+pub struct Claim<'a> {
+    mailer: &'a Mailer,
+    whose: String,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.mailer.awaited().remove(&self.whose);
+    }
+}
+
+/// A mail the server took. Its links open nothing until it is recorded.
+pub struct Sent(Vec<Token>);
+
+impl Sent {
+    /// Keeps what makes the links work. Callers MUST [`User::hold`] the user first: they may not be who it was for.
+    pub async fn record(
+        self,
+        db: &mut PgConnection,
+        user: &User,
+        kind: &Kind,
+        challenge: Option<&Challenge<'_>>,
+        expiry: u32,
+    ) -> Result<(), AuthError> {
+        if kind.token == EMAIL_CHANGE.token {
+            user.begin_change(db, &user.new_email).await?;
+        }
+        for token in self.0 {
+            token.store(db, user.id).await?;
+        }
+        if let Some(challenge) = challenge {
+            challenge.store(db, user.id, kind.token, expiry).await?;
+        }
+        Ok(())
+    }
 }
 
 impl Mailer {
-    pub fn new(mail: Mail, connections: u32) -> Self {
+    pub fn new(mail: Mail) -> Self {
         Self {
             sent: Limiter::new(mail.rate_limit, HOUR),
-            turns: Semaphore::new(connections.div_ceil(2) as usize),
+            lines: Semaphore::new(LINES),
+            awaited: Mutex::default(),
             mail,
         }
     }
 
-    /// To be taken before a transaction that sends.
-    pub async fn turn(&self) -> Result<SemaphorePermit<'_>, AuthError> {
-        let turn = tokio::time::timeout(PATIENCE, self.turns.acquire()).await;
-        let turn =
-            turn.map_err(|_| unsent("your", &"the mail server is too slow for all there is"))?;
-        Ok(turn.expect("the semaphore is never closed"))
+    fn awaited(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.awaited.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// To be taken before reading when the last mail was sent; `whose` is an address, or an id where there is none.
+    pub fn claim(&self, whose: &str) -> Result<Claim<'_>, AuthError> {
+        if self.awaited().insert(whose.to_owned()) {
+            return Ok(Claim { mailer: self, whose: whose.into() });
+        }
+        Err(too_soon(self.mail.frequency.into()))
+    }
+
+    /// Refuses a mail too soon after the last.
+    fn pace(&self, user: &User, kind: &Kind) -> Result<(), AuthError> {
+        let last = match kind.token {
+            // An administrator may ask as often as they like.
+            "invite" => None,
+            "signup" => user.confirmation_sent_at,
+            "email_change" => user.email_change_sent_at,
+            "reauthentication" => user.reauthentication_sent_at,
+            _ => user.recovery_sent_at,
+        };
+        let wait = last.map(|at| at + TimeDelta::seconds(self.mail.frequency.into()) - Utc::now());
+        match wait.filter(|wait| *wait > TimeDelta::zero()) {
+            Some(wait) => Err(too_soon(wait.num_seconds())),
+            None => Ok(()),
+        }
     }
 
     async fn send(&self, kind: &Kind, to: &str, values: &Value) -> Result<(), AuthError> {
@@ -187,10 +271,6 @@ impl Mailer {
             let message = format!("Email address {to:?} is invalid");
             AuthError::new(StatusCode::BAD_REQUEST, "email_address_invalid", message)
         })?;
-        // One counter for everyone.
-        if !self.sent.allows(IpAddr::V4(Ipv4Addr::UNSPECIFIED), Instant::now()) {
-            return Err(too_many("email rate limit exceeded"));
-        }
         let (subject, body) = &self.mail.templates[kind.template];
         let domain = self.mail.from.email.domain();
         let message = lettre::Message::builder()
@@ -201,9 +281,16 @@ impl Mailer {
             .header(ContentType::TEXT_HTML)
             .body(body.render(values))
             .expect("it has a sender and a recipient");
+        // Each has its own time. Were it shared, one that got a line late would be cut off while the server takes the
+        // mail, and whoever got it would have a link that opens nothing.
+        let line = tokio::time::timeout(PATIENCE, self.lines.acquire()).await;
+        let _line = line
+            .map_err(|_| unsent(kind.name, &"never left: too many others were on their way"))?
+            .expect("the semaphore is never closed");
         let sending = tokio::time::timeout(PATIENCE, self.mail.server.send(message)).await;
-        let sent =
-            sending.map_err(|e| e.to_string()).and_then(|sent| sent.map_err(|e| format!("{e:?}")));
+        let sent = sending
+            .map_err(|_| "the mail server did not finish in time".to_owned())
+            .and_then(|sent| sent.map_err(|e| format!("{e:?}")));
         sent.map(drop).map_err(|error| unsent(kind.name, &error))
     }
 }
@@ -212,6 +299,11 @@ fn unsent(kind: &str, error: &dyn std::fmt::Display) -> AuthError {
     tracing::error!(%error, "mail not sent");
     let status = StatusCode::INTERNAL_SERVER_ERROR;
     AuthError::new(status, "unexpected_failure", format!("Error sending {kind} email"))
+}
+
+fn too_soon(seconds: i64) -> AuthError {
+    let after = "For security purposes, you can only request this after";
+    too_many(format!("{after} {seconds} seconds."))
 }
 
 fn too_many(message: impl Into<String>) -> AuthError {
@@ -230,61 +322,119 @@ impl Auth {
         self.mailer.as_ref().is_some_and(|mailer| !mailer.mail.autoconfirm)
     }
 
-    /// Sends `user` a new token, which takes the place of the last of its kind once `db` commits.
+    /// Whether a change of address needs the old one's agreement too.
+    pub fn double_confirms(&self) -> bool {
+        self.mailer.as_ref().is_none_or(|mailer| mailer.mail.double_confirm)
+    }
+
+    /// Sends `user` a mail with a new token, whose link brings a code when there is a `challenge`.
+    ///
+    /// Nobody waits for the mail server but whoever asked, so callers MUST hold no connection meanwhile. Nothing is
+    /// written, so nothing is left of a mail that did not go but its share of the hour's.
     pub async fn send(
         &self,
-        db: &mut PgConnection,
         user: &User,
         kind: &Kind,
+        challenge: Option<&Challenge<'_>>,
         return_to: &str,
-    ) -> Result<(), AuthError> {
+    ) -> Result<Sent, AuthError> {
         let mailer = self.mailer()?;
-        // An administrator may ask as often as they like.
-        if kind.token != INVITE.token {
-            mailer.pace(db, user, kind).await?;
+        mailer.pace(user, kind)?;
+        // One counter for everyone.
+        if !mailer.sent.allows(IpAddr::V4(Ipv4Addr::UNSPECIFIED), Instant::now()) {
+            return Err(too_many("email rate limit exceeded"));
         }
-        let token = self.new_token(user, kind.token, return_to);
-        let to = user.email.as_deref().unwrap_or_default();
-        let values = json!({
-            "ConfirmationURL": token.link,
-            "Data": user.user_metadata,
-            "Email": to,
-            "RedirectTo": return_to,
-            "SiteURL": self.site_url,
-            "Token": token.code,
-            "TokenHash": token.hash,
-        });
-        mailer.send(kind, to, &values).await?;
-        token.store(db, user).await?;
-        Ok(())
+        let recipients = match kind.token == EMAIL_CHANGE.token {
+            true if self.double_confirms() && !user.email.is_empty() => {
+                vec![(&user.new_email, "email_change_new"), (&user.email, "email_change_current")]
+            }
+            true => vec![(&user.new_email, "email_change_new")],
+            false => vec![(&user.email, kind.token)],
+        };
+        let mut tokens = vec![];
+        for (to, token) in recipients {
+            let token = self.new_token(to, token, challenge.is_some(), return_to);
+            let values = json!({
+                "ConfirmationURL": token.link,
+                "Data": user.user_metadata,
+                "Email": user.email,
+                "NewEmail": user.new_email,
+                "RedirectTo": return_to,
+                "SendingTo": to,
+                "SiteURL": self.site_url,
+                "Token": token.code,
+                "TokenHash": token.hash,
+            });
+            mailer.send(kind, to, &values).await?;
+            tokens.push(token);
+        }
+        Ok(Sent(tokens))
+    }
+
+    /// Sends a mail and records it, with the account it is for if that is `new`. Gives the user as they are then.
+    pub async fn post(
+        &self,
+        user: &User,
+        new: Option<NewUser<'_>>,
+        kind: &Kind,
+        challenge: Option<&Challenge<'_>>,
+        return_to: &str,
+    ) -> Result<User, AuthError> {
+        let sent = self.send(user, kind, challenge, return_to).await?;
+        let mut tx = self.pool.begin().await?;
+        if let Some(new) = new {
+            new.create(&mut tx).await?;
+        }
+        user.hold(&mut tx).await?;
+        let wanted = user.reload(&mut tx).await?.new_email;
+        if kind.token == EMAIL_CHANGE.token && wanted != user.new_email {
+            return Err(AuthError::no_user());
+        }
+        sent.record(&mut tx, user, kind, challenge, self.otp_expiry).await?;
+        let user = user.reload(&mut tx).await?;
+        tx.commit().await?;
+        Ok(user)
     }
 }
 
-impl Mailer {
-    /// Refuses a mail too soon after the last, or while another is on its way.
-    async fn pace(&self, db: &mut PgConnection, user: &User, kind: &Kind) -> Result<(), AuthError> {
-        let alone: bool = sqlx::query_scalar(
-            "select pg_try_advisory_xact_lock(hashtextextended('mail/' || $1::text, 0))",
-        )
-        .bind(user.id)
-        .fetch_one(&mut *db)
-        .await?;
-        let last: Option<DateTime<Utc>> = sqlx::query_scalar(
-            "select case when $2 = 'signup' then confirmation_sent_at else recovery_sent_at end
-             from auth.users where id = $1",
-        )
-        .bind(user.id)
-        .bind(kind.token)
-        .fetch_one(db)
-        .await?;
-        let last = if alone { last } else { Some(Utc::now()) };
-        let wait = last.map(|at| at + TimeDelta::seconds(self.mail.frequency.into()) - Utc::now());
-        match wait.filter(|wait| !alone || *wait > TimeDelta::zero()) {
-            Some(wait) => Err(too_many(format!(
-                "For security purposes, you can only request this after {} seconds.",
-                wait.num_seconds()
-            ))),
-            None => Ok(()),
-        }
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use tokio::net::TcpListener;
+    use tokio::time::Instant;
+
+    use super::*;
+
+    /// On a clock that runs ahead whenever everybody waits.
+    #[tokio::test(start_paused = true)]
+    async fn gives_a_mail_its_own_time_once_it_has_a_line() {
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("smtp://{}?tls=none", silent.local_addr().unwrap());
+        let mailer = Mailer::new(Mail::new(&url, "a@x.test").ok().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        tokio::spawn(async move {
+            let mut open = vec![];
+            loop {
+                open.push(silent.accept().await.unwrap());
+                counted.store(open.len(), Relaxed);
+            }
+        });
+        let start = Instant::now();
+        let ask = async |after: u64| {
+            tokio::time::sleep(Duration::from_secs(after)).await;
+            let refused = mailer.send(&INVITE, "b@x.test", &json!({})).await.unwrap_err();
+            assert_eq!(refused.message, "Error sending invite email");
+            start.elapsed().as_secs()
+        };
+        let first = futures_util::future::join_all((0..LINES).map(|_| ask(0)));
+        let next = futures_util::future::join_all((0..LINES).map(|_| ask(1)));
+        let (first, next, vain) = tokio::join!(first, next, ask(2));
+        assert!(first.iter().all(|at| *at == 15));
+        // They waited fourteen seconds for a line, and the server got all of its fifteen.
+        assert!(next.iter().all(|at| *at == 30));
+        // One that waited in vain never reached the server.
+        assert_eq!((vain, calls.load(Relaxed)), (17, 2 * LINES));
     }
 }

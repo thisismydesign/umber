@@ -13,7 +13,10 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Public sign-up | off unless `FERRUMBASE_ENABLE_SIGNUP`; without mail, addresses count as confirmed |
 | Mail: confirming a sign-up, `signInWithOtp`, `resetPasswordForEmail`, `resend`, `inviteUserByEmail`; templates; limits | with `FERRUMBASE_SMTP_URL`, else `501` |
 | Mail about changes to an account, off in Supabase by default | no |
-| Changing an address, reauthentication, SMS and phone, OAuth, SSO, MFA, anonymous users, passkeys, PKCE, soft deletion | `501` |
+| Changing one's address, with the old one's agreement or without; `reauthenticate` before changing a password | with `FERRUMBASE_SMTP_URL`, else `501` |
+| PKCE for every link that is mailed; `exchangeCodeForSession` | yes |
+| Guests: `signInAnonymously`, and keeping the account with `updateUser` | off unless `FERRUMBASE_ENABLE_ANONYMOUS`; never deleted by themselves |
+| SMS and phone, OAuth, SSO, MFA, passkeys, soft deletion | `501` |
 
 ## REST
 
@@ -101,6 +104,10 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Values in a mail's subject are written as they are; GoTrue escapes them as HTML. A list or an object in a mail is written as JSON.
 - The hourly limit on mail also holds when addresses confirm themselves. Signing up as someone unconfirmed is then refused; GoTrue opens a session without checking the password.
 - `/magiclink`, which clients no longer call, answers as `/otp` does. Fields that contradict each other, such as an address and a phone number, are not refused.
+- Changing a password or an address, by its owner or an administrator, ends a change of address that was asked for before, and a PKCE code that nobody traded yet; signing out everywhere ends the code too. GoTrue leaves the code, and with a new password the change, so that whoever asked, from a session since ended, may still get the account.
+- A change of address takes both agreements also when addresses confirm themselves, unless `FERRUMBASE_MAIL_DOUBLE_CONFIRM` is off; GoTrue then takes either one.
+- A PKCE code lasts five minutes from when its link is opened. GoTrue counts from when the link was asked for, except to sign in, so a sign-up confirmed later brings a code that no longer works.
+- `hashed_token` of an `email_change_new` link opens that link's token; GoTrue's opens nothing.
 - Auth keeps no audit log.
 - Realtime runs in one process: two servers on a database do not share channels.
 - Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind.

@@ -89,13 +89,17 @@ WantedBy=multi-user.target
 | `FERRUMBASE_OTP_LENGTH` | `6` | Digits of a one-time code, up to 10 |
 | `FERRUMBASE_MIN_PASSWORD_LENGTH` | `8` | |
 | `FERRUMBASE_ENABLE_SIGNUP` | `false` | Public sign-up. Without mail no address is confirmed |
+| `FERRUMBASE_ENABLE_ANONYMOUS` | `false` | Guests: accounts without an address, `is_anonymous` in their token. Needs `FERRUMBASE_ENABLE_SIGNUP`. They have the role `authenticated`, so policies that mean members only must say so |
+| `FERRUMBASE_ANONYMOUS_RATE_LIMIT` | `30` | Guests an hour per address; `0` is no limit |
+| `FERRUMBASE_SECURE_PASSWORD_CHANGE` | `false` | Changing a password from a session older than a day takes a code from the mail |
 | `FERRUMBASE_SMTP_URL` | | Sends mail: `smtps://user:password@host`, or `smtp://` for STARTTLS, which is then required; `?tls=none` goes without. Percent-encode the user and password. TLS needs the system's CA certificates, which `postgres:17` does not have |
 | `FERRUMBASE_MAIL_FROM` | required with it | `Name <address>` |
 | `FERRUMBASE_MAIL_AUTOCONFIRM` | `false` | Addresses count as confirmed at sign-up, without a mail |
+| `FERRUMBASE_MAIL_DOUBLE_CONFIRM` | `true` | Changing an address takes a link from the old one as well as from the new one |
 | `FERRUMBASE_MAIL_FREQUENCY` | `60` | Seconds before the same user gets another mail |
 | `FERRUMBASE_MAIL_RATE_LIMIT` | `30` | Mails an hour, to anyone; `0` is no limit |
 | `FERRUMBASE_MAIL_TEMPLATES` | | A directory; see [Mail](#mail) |
-| `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications and requests for mail per address in five minutes; `0` is no limit. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
+| `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per address in five minutes; `0` is no limit. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
 | `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default |
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
 | `FERRUMBASE_MAX_CONNECTIONS` | `10` | Per database role |
@@ -110,9 +114,9 @@ WantedBy=multi-user.target
 
 ## Mail
 
-With `FERRUMBASE_SMTP_URL` set, signing up waits for the address to be confirmed, and links to sign in, recover a password and accept an invitation are sent.
+With `FERRUMBASE_SMTP_URL` set, signing up waits for the address to be confirmed, and links to sign in, recover a password, change an address and accept an invitation are sent.
 
-`FERRUMBASE_MAIL_TEMPLATES` names a directory whose files take the place of Supabase's defaults: `confirmation`, `invite`, `magic_link` and `recovery`, each as `<name>.html`, `<name>.subject.txt` or both. They are read at start, and hold what Supabase's templates hold: `{{ .ConfirmationURL }}`, `{{ .Token }}`, `{{ .TokenHash }}`, `{{ .SiteURL }}`, `{{ .RedirectTo }}`, `{{ .Email }}`, `{{ .Data.name }}` and `{{ if … }}`. [Compatibility](compatibility.md) lists what they may not.
+`FERRUMBASE_MAIL_TEMPLATES` names a directory whose files take the place of Supabase's defaults: `confirmation`, `invite`, `magic_link`, `recovery`, `email_change` and `reauthentication`, each as `<name>.html`, `<name>.subject.txt` or both. They are read at start, and hold what Supabase's templates hold: `{{ .ConfirmationURL }}`, `{{ .Token }}`, `{{ .TokenHash }}`, `{{ .SiteURL }}`, `{{ .RedirectTo }}`, `{{ .Email }}`, `{{ .NewEmail }}`, `{{ .Data.name }}` and `{{ if … }}`. [Compatibility](compatibility.md) lists what they may not.
 
 ## Edge Functions
 

@@ -21,7 +21,7 @@ app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 ## What it does
 
 - **Gateway** — one address, publishable and secret keys, CORS.
-- **Auth** — `/auth/v1`: passwords, sessions, one-time links, mail and user administration.
+- **Auth** — `/auth/v1`: passwords, sessions, one-time links, PKCE, mail, guests and user administration.
 - **Data** — `/rest/v1`: PostgREST's dialect, with row security, embedding, functions and an OpenAPI description.
 - **Storage** — `/storage/v1` on local disk: private and public buckets, signed links, row security.
 - **Realtime** — `/realtime/v1`: broadcast and presence over WebSocket.

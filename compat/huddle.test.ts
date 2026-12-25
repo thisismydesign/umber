@@ -23,7 +23,7 @@ const huddle = (env: Record<string, string> = {}, options: Options = {}) =>
     binary: join(root, "target/release/huddle"),
     migrate: join(root, "target/release/ferrumbase"),
     migrations: join(root, "examples/huddle/migrations"),
-    env: { FERRUMBASE_ENABLE_SIGNUP: "true", ...env },
+    env: { FERRUMBASE_ENABLE_SIGNUP: "true", FERRUMBASE_ENABLE_ANONYMOUS: "true", ...env },
   });
 
 before(async () => {
@@ -251,6 +251,36 @@ test("signs out, and in again", async () => {
   await task(ada, "Book a train").waitFor();
 });
 
+/** Somebody who follows an invitation as a guest, and then asks to keep the account. */
+async function guest(page: Page, name: string, invitation: string, list: string) {
+  await page.goto(invitation);
+  await page.getByLabel("Your name").fill(name);
+  await page.getByRole("button", { name: "Look around as a guest" }).click();
+  await page.getByRole("heading", { name: list }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /^Remove / }).count(), 0);
+  await page.getByRole("button", { name: "Keep this account" }).click();
+  await page.getByLabel("Email").fill(`${name.toLowerCase()}@example.test`);
+  await page.getByLabel("Password").fill("a long password");
+  await shot(page, `guest-${name.toLowerCase()}`);
+  await page.getByRole("button", { name: "Keep it" }).click();
+}
+
+test("lets a guest follow an invitation, and stay", async () => {
+  const di = await visit("Di");
+  await guest(di, "Di", await copied(ada, "Invite"), "Trip to Rome");
+  await di.getByText("The account is yours.").waitFor();
+  assert.equal(await di.getByRole("button", { name: "Keep this account" }).count(), 0);
+  await di.getByLabel("New task").fill("Learn some Italian");
+  await di.getByRole("button", { name: "Add", exact: true }).click();
+  await task(ada, "Learn some Italian").waitFor();
+  await di.getByRole("button", { name: "Sign out" }).click();
+  await di.getByLabel("Email").fill("di@example.test");
+  await di.getByLabel("Password").fill("a long password");
+  await di.getByRole("button", { name: "Sign in" }).click();
+  await task(di, "Learn some Italian").waitFor();
+  await di.locator('.people .avatar[title="Di"]').waitFor();
+});
+
 test("lets somebody in by mail alone", async () => {
   const mail = await startMail();
   const port = await freePort();
@@ -289,8 +319,18 @@ test("lets somebody in by mail alone", async () => {
     // This server was given no Edge Functions.
     assert.equal(await cy.getByRole("button", { name: "Digest" }).count(), 0);
     await shot(cy, "mailed");
-    // Left open, it would look for a server that is gone.
-    await cy.context().close();
+
+    const ed = await visit("Ed", site);
+    await guest(ed, "Ed", await copied(cy, "Invite"), "Groceries");
+    await ed.getByText("Check your mail to confirm the address.").waitFor();
+    const keep = ed.getByRole("button", { name: "Keep this account" });
+    assert.equal(await keep.count(), 1);
+    await ed.goto((await mail.next("ed@example.test")).link.href);
+    await ed.getByRole("heading", { name: "Groceries" }).waitFor();
+    await keep.waitFor({ state: "detached" });
+    await shot(ed, "member");
+    // Left open, they would look for a server that is gone.
+    await Promise.all([cy, ed].map((page) => page.context().close()));
   } finally {
     await other.stop();
     await mail.stop();

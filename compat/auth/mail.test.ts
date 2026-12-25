@@ -2,21 +2,12 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { type AuthError } from "@supabase/supabase-js";
 import { claims } from "../lib/claims.ts";
-import { type Bench, onBoth } from "../lib/auth.ts";
+import { type Bench, onBoth, open, refusal } from "../lib/auth.ts";
 
 const password = "a long password";
 const SITE = "http://localhost:3000";
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
-const refusal = (error: AuthError | null) => [error?.status, error?.code];
-/** Opens a link as a browser does, and reads what it is told on the way back. */
-async function open(link: URL) {
-  const { status, headers } = await fetch(link, { redirect: "manual" });
-  assert.equal(status, 303);
-  const [address, fragment] = headers.get("location")!.split("#");
-  return { address, told: Object.fromEntries(new URLSearchParams(fragment)) };
-}
 /** The code in a mail made from the template below. */
 const code = (html: string) => /code (\d+)/.exec(html)![1];
 

@@ -43,6 +43,11 @@ impl AuthError {
         Self::new(StatusCode::NOT_FOUND, "user_not_found", "User not found")
     }
 
+    pub fn no_session() -> Self {
+        let message = "Session from session_id claim in JWT does not exist";
+        Self::new(StatusCode::FORBIDDEN, "session_not_found", message)
+    }
+
     pub fn email_exists() -> Self {
         let message = "A user with this email address has already been registered";
         Self::unprocessable("email_exists", message)

@@ -5,11 +5,11 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::error::AuthError;
-use super::{Admin, Input, Shared, sessions};
+use super::{Admin, Input, Shared, pkce, sessions};
 
 /// GoTrue finds users by this column, which only its hosted form ever set to anything else.
 pub const INSTANCE: Uuid = Uuid::nil();
@@ -19,7 +19,8 @@ pub struct User {
     pub id: Uuid,
     pub aud: Option<String>,
     pub role: Option<String>,
-    pub email: Option<String>,
+    /// Empty for a guest.
+    pub email: String,
     #[serde(skip)]
     pub encrypted_password: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -27,6 +28,16 @@ pub struct User {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invited_at: Option<DateTime<Utc>>,
     pub phone: String,
+    /// Asked for, and not theirs until it is confirmed.
+    #[sqlx(rename = "email_change")]
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub new_email: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email_change_sent_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    email_change_confirm_status: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reauthentication_sent_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmation_sent_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,7 +63,9 @@ pub struct User {
 macro_rules! select {
     ($rest:literal) => {
         concat!(
-            "select id, aud, role, email, encrypted_password, email_confirmed_at, invited_at,
+            "select id, aud, role, coalesce(email, '') as email, encrypted_password, email_confirmed_at,
+               invited_at, coalesce(email_change, '') as email_change, email_change_sent_at,
+               coalesce(email_change_confirm_status, 0) as email_change_confirm_status, reauthentication_sent_at,
                coalesce(phone, '') as phone, confirmation_sent_at, confirmed_at, recovery_sent_at,
                last_sign_in_at, coalesce(raw_app_meta_data, '{}') as raw_app_meta_data,
                coalesce(raw_user_meta_data, '{}') as raw_user_meta_data, created_at, updated_at,
@@ -117,7 +130,8 @@ impl User {
     pub async fn forget_tokens(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
         sqlx::query(
             "with gone as (delete from auth.one_time_tokens where user_id = $1)
-             update auth.users set confirmation_token = '', recovery_token = '' where id = $1",
+             update auth.users set confirmation_token = '', recovery_token = '', email_change_token_new = '',
+               email_change_token_current = '', reauthentication_token = '' where id = $1",
         )
         .bind(self.id)
         .execute(db)
@@ -125,7 +139,126 @@ impl User {
         Ok(())
     }
 
-    /// Ends the user's other sessions too: whoever changes a password may no longer trust them.
+    /// Keeps the user as they are until `db` is done, if they still have the address they were read with.
+    pub async fn hold(&self, db: &mut PgConnection) -> Result<(), AuthError> {
+        let same: Option<bool> = sqlx::query_scalar(
+            "select coalesce(email, '') = $2 from auth.users where id = $1 for no key update",
+        )
+        .bind(self.id)
+        .bind(&self.email)
+        .fetch_optional(db)
+        .await?;
+        same.filter(|same| *same).map(drop).ok_or_else(AuthError::no_user)
+    }
+
+    /// Refuses an address that somebody else has.
+    pub async fn not_taken(&self, db: &mut PgConnection, email: &str) -> Result<(), AuthError> {
+        match Self::by_email(db, email).await? {
+            Some(other) if other.id != self.id => Err(AuthError::email_exists()),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn wanting(self, new_email: String) -> Self {
+        Self { new_email, ..self }
+    }
+
+    /// Notes the address they want. What was agreed to for another one no longer counts.
+    pub async fn begin_change(&self, db: &mut PgConnection, to: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "with before as (select id, email_change = $2 as same from auth.users where id = $1 for no key update),
+             gone as (
+               delete from auth.one_time_tokens t using before b
+               where t.user_id = b.id and b.same is not true
+                 and t.token_type in ('email_change_token_new', 'email_change_token_current')
+             )
+             update auth.users u set email_change = $2, email_change_sent_at = now(),
+               email_change_confirm_status = 0, updated_at = now(),
+               email_change_token_new = case when b.same then email_change_token_new else '' end,
+               email_change_token_current = case when b.same then email_change_token_current else '' end
+             from before b where u.id = b.id",
+        )
+        .bind(self.id)
+        .bind(to)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    /// Whether one of the two addresses has agreed to the change.
+    pub fn half_changed(&self) -> bool {
+        self.email_change_confirm_status > 0
+    }
+
+    /// Spends the one of the two tokens that is `stored` so, and waits for the other.
+    pub async fn agree_to_change(
+        &self,
+        db: &mut PgConnection,
+        stored: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "update auth.users set email_change_confirm_status = 1, updated_at = now(),
+               email_change_token_new = case $2 when 'email_change_token_new' then '' else email_change_token_new end,
+               email_change_token_current =
+                 case $2 when 'email_change_token_current' then '' else email_change_token_current end
+             where id = $1",
+        )
+        .bind(self.id)
+        .bind(stored)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    /// Makes `to` their confirmed address, by which a guest becomes a member.
+    pub async fn change_address(&self, db: &mut PgConnection, to: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "update auth.users set email = $2, email_change = '', email_change_confirm_status = 0,
+               is_anonymous = false, updated_at = now() where id = $1",
+        )
+        .bind(self.id)
+        .bind(to)
+        .execute(&mut *db)
+        .await?;
+        self.forget_tokens(db).await?;
+        pkce::forget(db, self.id).await?;
+        self.confirm_email(db).await?;
+        self.identify(db, to, true).await
+    }
+
+    /// Records that they may sign in with an address.
+    pub async fn identify(
+        &self,
+        db: &mut PgConnection,
+        email: &str,
+        verified: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "insert into auth.identities as i (provider_id, user_id, provider, identity_data,
+               last_sign_in_at, created_at, updated_at)
+             values ($1::text, $1, 'email', jsonb_build_object('sub', $1, 'email', $2::text,
+               'email_verified', $3::boolean, 'phone_verified', false), now(), now(), now())
+             on conflict (provider_id, provider) do update set updated_at = now(),
+               identity_data = i.identity_data || excluded.identity_data - 'phone_verified'",
+        )
+        .bind(self.id)
+        .bind(email)
+        .bind(verified)
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(
+            "update auth.users set raw_app_meta_data = coalesce(raw_app_meta_data, '{}')
+               || '{\"provider\": \"email\", \"providers\": [\"email\"]}'
+             where id = $1 and raw_app_meta_data->'providers' is null",
+        )
+        .bind(self.id)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    /// Ends the user's other sessions too, and a change of address they may have asked for: whoever changes a password
+    /// may no longer trust them.
     pub async fn set_password(
         &self,
         db: &mut PgConnection,
@@ -133,7 +266,8 @@ impl User {
         except: Option<Uuid>,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "update auth.users set encrypted_password = $2, updated_at = now() where id = $1",
+            "update auth.users set encrypted_password = $2, email_change = '',
+               email_change_confirm_status = 0, updated_at = now() where id = $1",
         )
         .bind(self.id)
         .bind(hash)
@@ -173,9 +307,10 @@ impl User {
 }
 
 /// An account to be made.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct NewUser<'a> {
     pub id: Option<Uuid>,
+    /// None makes a guest.
     pub email: &'a str,
     pub password_hash: Option<&'a str>,
     pub confirmed: bool,
@@ -187,15 +322,27 @@ pub struct NewUser<'a> {
 }
 
 impl NewUser<'_> {
+    /// The user as they would be, triggers and all, and what makes the same one later.
+    pub async fn rehearse(self, pool: &PgPool) -> Result<(User, Self), AuthError> {
+        let new = Self { id: Some(Uuid::new_v4()), ..self };
+        let mut tx = pool.begin().await?;
+        let user = new.create(&mut tx).await?;
+        // Those that wait for the end of the transaction would never run.
+        sqlx::query("set constraints all immediate").execute(&mut *tx).await?;
+        tx.rollback().await?;
+        Ok((user, new))
+    }
+
     pub async fn create(self, db: &mut PgConnection) -> Result<User, AuthError> {
         let id = self.id.unwrap_or_else(Uuid::new_v4);
         // GoTrue cannot read a null in the token columns, so they are empty from the start.
         sqlx::query(
             "insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
                raw_app_meta_data, raw_user_meta_data, created_at, updated_at, confirmation_token,
-               recovery_token, email_change_token_new, email_change)
-             values ($1, $2, 'authenticated', $3, $4, $5,
-               '{\"provider\": \"email\", \"providers\": [\"email\"]}', coalesce($6, '{}'), now(), now(), '', '', '', '')",
+               recovery_token, email_change_token_new, email_change, is_anonymous)
+             values ($1, $2, 'authenticated', $3, nullif($4, ''), $5,
+               case when $4 = '' then '{}' else '{\"provider\": \"email\", \"providers\": [\"email\"]}' end::jsonb,
+               coalesce($6, '{}'), now(), now(), '', '', '', '', $4 = '')",
         )
         .bind(INSTANCE)
         .bind(id)
@@ -205,6 +352,9 @@ impl NewUser<'_> {
         .bind(self.user_metadata.map(sqlx::types::Json))
         .execute(&mut *db)
         .await?;
+        if self.email.is_empty() {
+            return User::by_id(db, id).await?.ok_or_else(AuthError::no_user);
+        }
         let own = json!({
             "sub": id, "email": self.email, "email_verified": false, "phone_verified": false,
         });
@@ -402,22 +552,26 @@ pub async fn update(
     let mut tx = auth.pool.begin().await?;
     let user = User::by_id(&mut tx, id).await?.ok_or_else(AuthError::no_user)?;
     if let Some(email) = email {
-        sqlx::query("update auth.users set email = $2, updated_at = now() where id = $1")
-            .bind(id)
-            .bind(&email)
-            .execute(&mut *tx)
-            .await?;
+        // Another address that was asked for before is not wanted any more.
         sqlx::query(
-            "update auth.identities set updated_at = now(),
-               identity_data = identity_data || jsonb_build_object('email', $2::text)
-             where user_id = $1 and provider = 'email'",
+            "update auth.users set email = $2, email_change = '', email_change_confirm_status = 0,
+               updated_at = now() where id = $1",
         )
         .bind(id)
         .bind(&email)
         .execute(&mut *tx)
         .await?;
+        let confirmed = body["email_confirm"].as_bool() == Some(true);
+        user.identify(&mut tx, &email, confirmed).await?;
+        if confirmed {
+            sqlx::query("update auth.users set is_anonymous = false where id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
         // They show whose the old address is.
         user.forget_tokens(&mut tx).await?;
+        pkce::forget(&mut tx, id).await?;
     }
     if let Some(role) = body["role"].as_str().filter(|role| !role.is_empty()) {
         sqlx::query("update auth.users set role = $2 where id = $1")

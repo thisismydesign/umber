@@ -138,6 +138,8 @@ async fn refuses_sessions_that_ended_otherwise() {
     let link = app.link(json!({ "type": "magiclink", "email": "ada@x.test" })).await;
     let opening = json!({ "type": "magiclink", "token_hash": link["hashed_token"] });
     assert_eq!(refusal(&app.auth("/verify", opening).await), refused(403, "user_banned"));
+    let typing = json!({ "type": "magiclink", "email": "ada@x.test", "token": link["email_otp"] });
+    assert_eq!(refusal(&app.auth("/verify", typing).await), refused(403, "user_banned"));
     assert_eq!(app.sign_in("ada@x.test").await["error_code"], "user_banned");
     app.admin("PUT", &path, ban("none")).await;
     assert_eq!(app.refresh(refresh).await.status, StatusCode::OK);
@@ -350,7 +352,11 @@ async fn makes_links_for_people_new_and_known() {
         (json!({ "type": "recovery", "email": "no@x.test" }), refused(404, "user_not_found")),
         (
             json!({ "type": "email_change_new", "email": "ada@x.test" }),
-            refused(501, "not_supported"),
+            refused(400, "validation_failed"),
+        ),
+        (
+            json!({ "type": "email_change_new", "email": "no@x.test", "new_email": "a@x.test" }),
+            refused(404, "user_not_found"),
         ),
     ] {
         assert_eq!(refusal(&make(body.clone()).await), expected, "{body}");
@@ -393,8 +399,12 @@ async fn opens_a_token_once_and_in_time() {
         (json!({ "type": "email" }), refused(400, "validation_failed")),
         (json!({ "type": "email", "token": "1" }), refused(400, "validation_failed")),
         (json!({ "type": "email", "token": "1", "email": "x" }), refused(400, "validation_failed")),
+        (
+            json!({ "type": "email", "token": "1", "email": "ada@x.test" }),
+            refused(403, "otp_expired"),
+        ),
         (json!({ "type": "sms", "token": "1", "phone": "1" }), refused(501, "not_supported")),
-        (json!({ "type": "email_change", "token": "1" }), refused(501, "not_supported")),
+        (json!({ "type": "email_change", "token": "1" }), refused(400, "validation_failed")),
     ] {
         assert_eq!(refusal(&verify(body.clone()).await), expected, "{body}");
     }
@@ -456,12 +466,59 @@ async fn signs_people_up_only_when_told_to() {
     for (body, expected) in [
         (body, refused(422, "user_already_exists")),
         (json!({}), refused(422, "anonymous_provider_disabled")),
+        (json!({ "phone": "+15551234567" }), refused(501, "not_supported")),
         (json!({ "email": "b@x.test", "password": "short" }), refused(422, "weak_password")),
     ] {
         assert_eq!(refusal(&app.auth("/signup", body).await), expected);
     }
     let settings = app.call("GET", "/auth/v1/settings").key(PUBLISHABLE_KEY).send().await;
     assert_eq!(settings.json()["disable_signup"], false);
+}
+
+#[tokio::test]
+async fn admits_guests_only_when_told_to() {
+    let app = App::with(
+        |config| {
+            (config.enable_signup, config.enable_anonymous) = (true, true);
+            config.anonymous_rate_limit = 2;
+        },
+        |app| app,
+    )
+    .await;
+    let guest = app.auth("/signup", json!({ "data": { "name": "G" } })).await.json();
+    let (user, token) = (&guest["user"], text(&guest["access_token"]));
+    assert_eq!((&user["email"], &user["identities"]), (&json!(""), &json!([])));
+    assert_eq!((&user["app_metadata"], &user["user_metadata"]["name"]), (&json!({}), &json!("G")));
+    let known = app.context.user(text(&user["id"]).parse().unwrap()).await.unwrap();
+    assert_eq!(known.email, "");
+    // Without mail an address counts at once, as it does at sign-up.
+    app.new_user("ada@x.test").await;
+    let taken = app.me("PUT", token, json!({ "email": "ada@x.test" })).await;
+    assert_eq!(refusal(&taken), refused(422, "email_exists"));
+    let member = app.me("PUT", token, json!({ "email": "g@x.test", "password": PASSWORD })).await;
+    assert_eq!(member.json()["is_anonymous"], false);
+    assert_eq!(app.sign_in("g@x.test").await["user"]["id"], user["id"]);
+    // From then on it takes a mail like anyone's.
+    let moved = app.me("PUT", token, json!({ "email": "h@x.test" })).await;
+    assert_eq!(refusal(&moved), refused(501, "not_supported"));
+
+    let other = app.auth("/signup", json!({})).await.json();
+    assert_eq!(
+        refusal(&app.auth("/signup", json!({})).await),
+        refused(429, "over_request_rate_limit")
+    );
+    let path = format!("/users/{}", text(&other["user"]["id"]));
+    let noted = app.admin("PUT", &path, json!({ "email": "i@x.test" })).await.json();
+    assert_eq!((&noted["email"], &noted["is_anonymous"]), (&json!("i@x.test"), &json!(true)));
+    let made = app.admin("PUT", &path, json!({ "email": "i@x.test", "email_confirm": true })).await;
+    let made = made.json();
+    assert_eq!(made["is_anonymous"], false);
+    assert_eq!(made["identities"][0]["identity_data"]["email_verified"], true);
+    let settings = app.call("GET", "/auth/v1/settings").key(PUBLISHABLE_KEY).send().await;
+    assert_eq!(settings.json()["external"]["anonymous_users"], true);
+
+    let app = App::with(|config| config.enable_anonymous = true, |app| app).await;
+    assert_eq!(refusal(&app.auth("/signup", json!({})).await), refused(422, "signup_disabled"));
 }
 
 #[tokio::test]
@@ -478,6 +535,11 @@ async fn slows_down_guessing_but_not_its_own_handlers() {
     assert_eq!(guess().await, refused(429, "over_request_rate_limit"));
     let code = app.auth("/verify", json!({ "type": "email", "token_hash": "x" })).await;
     assert_eq!(refusal(&code), refused(429, "over_request_rate_limit"));
+    let session = app.context.mint_session("ada@x.test").await.unwrap();
+    let guess = app.me("PUT", &session.access_token, json!({ "password": "a wrong password" }));
+    assert_eq!(refusal(&guess.await), refused(429, "over_request_rate_limit"));
+    let noted = app.me("PUT", &session.access_token, json!({ "data": { "a": 1 } })).await;
+    assert_eq!(noted.status, StatusCode::OK);
     for _ in 0..5 {
         app.context.mint_session("ada@x.test").await.unwrap();
     }
@@ -514,7 +576,8 @@ async fn names_what_it_does_not_do() {
         assert_eq!(refusal(&answer), refused(501, "not_supported"), "{path}");
     }
     for (path, expected) in [
-        ("/token?grant_type=pkce", refused(501, "not_supported")),
+        ("/token?grant_type=web3", refused(501, "not_supported")),
+        ("/token?grant_type=pkce", refused(400, "validation_failed")),
         ("/token", refused(400, "invalid_credentials")),
         ("/token?grant_type=password", refused(400, "validation_failed")),
     ] {

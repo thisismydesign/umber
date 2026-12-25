@@ -265,6 +265,7 @@ const gotrueEnv = (port: number, publicUrl: string, databaseUrl: string) => ({
   GOTRUE_MAILER_URLPATHS_CONFIRMATION: `${publicUrl}/auth/v1/verify`,
   GOTRUE_MAILER_URLPATHS_INVITE: `${publicUrl}/auth/v1/verify`,
   GOTRUE_MAILER_URLPATHS_RECOVERY: `${publicUrl}/auth/v1/verify`,
+  GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: `${publicUrl}/auth/v1/verify`,
   GOTRUE_PASSWORD_MIN_LENGTH: "8",
   GOTRUE_JWT_SECRET: JWT_SECRET,
   GOTRUE_JWT_ISSUER: `${publicUrl}/auth/v1`,

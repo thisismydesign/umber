@@ -11,18 +11,16 @@ use uuid::Uuid;
 
 use super::error::AuthError;
 use super::links::ReturnTo;
-use super::mail::CONFIRMATION;
-use super::requests::without_pkce;
+use super::mail::{CONFIRMATION, EMAIL_CHANGE};
+use super::pkce::{self, Challenge};
 use super::users::{INSTANCE, NewUser, User, address};
-use super::{Auth, Input, Shared, SignedIn};
+use super::{Auth, Input, Shared, SignedIn, within};
 use crate::gateway::ClientAddr;
 
-/// How a session was opened, as its tokens say.
-#[derive(Clone, Copy)]
-pub enum Method {
-    Password,
-    OneTimeToken,
-}
+/// How a session was opened, as its tokens say; a session by PKCE names the kind of link instead.
+const PASSWORD: &str = "password";
+const ANONYMOUS: &str = "anonymous";
+pub const OTP: &str = "otp";
 
 /// Who opened it, for the record.
 #[derive(Default)]
@@ -44,7 +42,7 @@ impl Auth {
         &self,
         db: &mut PgConnection,
         user: &User,
-        method: Method,
+        method: &str,
         device: &Device,
     ) -> Result<Issued, AuthError> {
         if user.is_banned() {
@@ -66,10 +64,7 @@ impl Auth {
              values (gen_random_uuid(), $1, $2, now(), now())",
         )
         .bind(session)
-        .bind(match method {
-            Method::Password => "password",
-            Method::OneTimeToken => "otp",
-        })
+        .bind(method)
         .execute(&mut *db)
         .await?;
         sqlx::query("update auth.users set last_sign_in_at = now() where id = $1")
@@ -155,7 +150,7 @@ impl Auth {
             return Err(AuthError::new(status, "email_not_confirmed", "Email not confirmed"));
         }
         let mut tx = self.pool.begin().await?;
-        let issued = self.open_session(&mut tx, &user, Method::Password, &device).await?;
+        let issued = self.open_session(&mut tx, &user, PASSWORD, &device).await?;
         tx.commit().await?;
         Ok(self.answer(&issued))
     }
@@ -285,7 +280,24 @@ async fn new_token(
     Ok(token)
 }
 
-/// Ends a user's sessions; their tokens go with them.
+/// Refuses a session of the user's that is over, or that a ban keeps from being used.
+pub async fn alive(db: &mut PgConnection, session: Uuid, user: Uuid) -> Result<(), AuthError> {
+    let barred: Option<bool> = sqlx::query_scalar(
+        "select coalesce(u.banned_until > now(), false)
+         from auth.sessions s join auth.users u on u.id = s.user_id
+         where s.id = $1 and u.id = $2 and coalesce(s.not_after > now(), true)",
+    )
+    .bind(session)
+    .bind(user)
+    .fetch_optional(db)
+    .await?;
+    match barred.ok_or_else(AuthError::no_session)? {
+        true => Err(AuthError { status: StatusCode::FORBIDDEN, ..banned() }),
+        false => Ok(()),
+    }
+}
+
+/// Ends a user's sessions; their tokens go with them, and codes that would open another.
 pub async fn end(
     db: &mut PgConnection,
     user: Uuid,
@@ -294,9 +306,9 @@ pub async fn end(
     sqlx::query("delete from auth.sessions where user_id = $1 and id is distinct from $2")
         .bind(user)
         .bind(except)
-        .execute(db)
+        .execute(&mut *db)
         .await?;
-    Ok(())
+    pkce::forget(db, user).await
 }
 
 #[derive(Deserialize)]
@@ -313,7 +325,8 @@ pub async fn token(
     match grant.grant_type.as_deref() {
         Some("password") => auth.password_grant(&body, device).await,
         Some("refresh_token") => auth.refresh_grant(&body, device).await,
-        Some("id_token" | "pkce" | "web3") => Err(AuthError::unsupported("This grant type")),
+        Some("pkce") => auth.code_grant(&body, device).await,
+        Some("id_token" | "web3") => Err(AuthError::unsupported("This grant type")),
         _ => {
             let status = StatusCode::BAD_REQUEST;
             Err(AuthError::new(status, "invalid_credentials", "unsupported_grant_type"))
@@ -328,26 +341,33 @@ pub async fn sign_up(
     ReturnTo(return_to): ReturnTo,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
-    auth.open_to_signup()?;
-    if body["email"].as_str().is_none_or(str::is_empty) {
-        let message = "Anonymous sign-ins are disabled";
-        return Err(AuthError::unprocessable("anonymous_provider_disabled", message));
+    let given = |field: &str| body[field].as_str().is_some_and(|value| !value.is_empty());
+    match (given("email"), given("phone")) {
+        (true, _) => {}
+        (false, true) => return Err(AuthError::unsupported("Signing in by phone")),
+        (false, false) => return auth.admit_guest(&body, &device).await,
     }
+    auth.open_to_signup()?;
+    let challenge = Challenge::read(&body)?;
     auth.limit(device.address)?;
     let email = address(&body["email"])?;
     let password = body["password"].as_str().unwrap_or_default();
     auth.passwords.check(password)?;
     let hash = auth.passwords.hash(password).await;
     let confirms = auth.confirms();
-    let _turn = match &auth.mailer {
-        Some(mailer) if confirms => {
-            without_pkce(&body)?;
-            Some(mailer.turn().await?)
-        }
+    let _claim = match &auth.mailer {
+        Some(mailer) if confirms => Some(mailer.claim(&email)?),
         _ => None,
     };
-    let mut tx = auth.pool.begin().await?;
-    let user = match User::by_email(&mut tx, &email).await? {
+    let new = NewUser {
+        email: &email,
+        password_hash: Some(&hash),
+        confirmed: !confirms,
+        signed_up: true,
+        user_metadata: body["data"].as_object(),
+        ..NewUser::default()
+    };
+    let (user, new) = match auth.find(&email).await? {
         Some(_) if !confirms => {
             let message = "User already registered";
             return Err(AuthError::unprocessable("user_already_exists", message));
@@ -356,32 +376,43 @@ pub async fn sign_up(
             return Ok(someone_new(&email, &body["data"]));
         }
         // Left as it is: nothing shows that the same person asks again.
-        Some(user) => user,
+        Some(user) => (user, None),
+        None if confirms => {
+            let (user, new) = new.rehearse(&auth.pool).await?;
+            (user, Some(new))
+        }
         None => {
-            let new = NewUser {
-                email: &email,
-                password_hash: Some(&hash),
-                confirmed: !confirms,
-                signed_up: true,
-                user_metadata: body["data"].as_object(),
-                ..NewUser::default()
-            };
-            new.create(&mut tx).await?
+            let mut tx = auth.pool.begin().await?;
+            let user = new.create(&mut tx).await?;
+            let issued = auth.open_session(&mut tx, &user, PASSWORD, &device).await?;
+            tx.commit().await?;
+            return Ok(auth.answer(&issued));
         }
     };
-    if !confirms {
-        let issued = auth.open_session(&mut tx, &user, Method::Password, &device).await?;
-        tx.commit().await?;
-        return Ok(auth.answer(&issued));
-    }
-    auth.send(&mut tx, &user, &CONFIRMATION, &return_to).await?;
-    let mut user = user.reload(&mut tx).await?;
-    tx.commit().await?;
+    let mut user = auth.post(&user, new, &CONFIRMATION, challenge.as_ref(), &return_to).await?;
     if user.invited_at.is_some() {
         // What an administrator knows of them is not for whoever knows their address.
         (user.user_metadata, user.identities) = (json!({}), Some(json!([])));
     }
     Ok(Json(user).into_response())
+}
+
+impl Auth {
+    /// An account with nothing to sign in by, for whoever wants to look around first.
+    async fn admit_guest(&self, body: &Value, device: &Device) -> Result<Response, AuthError> {
+        if !self.enable_anonymous {
+            let message = "Anonymous sign-ins are disabled";
+            return Err(AuthError::unprocessable("anonymous_provider_disabled", message));
+        }
+        within(&self.guests, device.address)?;
+        self.open_to_signup()?;
+        let mut tx = self.pool.begin().await?;
+        let new = NewUser { user_metadata: body["data"].as_object(), ..NewUser::default() };
+        let user = new.create(&mut tx).await?;
+        let issued = self.open_session(&mut tx, &user, ANONYMOUS, device).await?;
+        tx.commit().await?;
+        Ok(self.answer(&issued))
+    }
 }
 
 /// The answer to signing up with an address that is taken, which does not say so. As with GoTrue, only the empty
@@ -433,17 +464,33 @@ pub async fn read_self(signed_in: SignedIn) -> Response {
 pub async fn update_self(
     State(auth): Shared,
     signed_in: SignedIn,
+    device: Device,
+    ReturnTo(return_to): ReturnTo,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
-    let SignedIn { user, session } = signed_in;
-    let changes = |field: &str, current: Option<&str>| {
-        let wanted = body[field].as_str().filter(|wanted| !wanted.is_empty());
-        wanted.is_some_and(|wanted| !wanted.eq_ignore_ascii_case(current.unwrap_or_default()))
-    };
-    if changes("email", user.email.as_deref()) || changes("phone", Some(&user.phone)) {
-        return Err(AuthError::unsupported("Changing an address, which takes mail to confirm,"));
+    let SignedIn { mut user, session } = signed_in;
+    let given = |field: &str| body[field].as_str().filter(|given| !given.is_empty());
+    if given("phone").is_some_and(|phone| phone != user.phone) {
+        return Err(AuthError::unsupported("Signing in by phone"));
     }
-    let hash = match body["password"].as_str().filter(|password| !password.is_empty()) {
+    let email = given("email").map(|_| address(&body["email"])).transpose()?;
+    let email = email.filter(|email| *email != user.email);
+    let challenge = Challenge::read(&body)?;
+    let password = given("password");
+    if user.is_anonymous && password.is_some() && email.is_none() {
+        let message =
+            "Updating password of an anonymous user without an email or phone is not allowed";
+        return Err(AuthError::unprocessable("validation_failed", message));
+    }
+    if password.is_some() || email.is_some() {
+        // The answers tell a right password from a wrong one, and who has an address.
+        auth.limit(device.address)?;
+    }
+    // A guest who gives an address is signing up; anyone else's is always confirmed.
+    let mails = email.is_some() && !(user.is_anonymous && !auth.confirms());
+    let whose = if user.email.is_empty() { user.id.to_string() } else { user.email.clone() };
+    let _claim = if mails { Some(auth.mailer()?.claim(&whose)?) } else { None };
+    let hash = match password {
         Some(password) => {
             auth.passwords.check(password)?;
             if auth.passwords.matches(password, user.encrypted_password.as_deref()).await {
@@ -454,12 +501,66 @@ pub async fn update_self(
         }
         None => None,
     };
+    let mut sent = None;
+    if let Some(email) = email.as_ref().filter(|_| mails) {
+        // Whatever would refuse the change does so before the mail.
+        let mut tx = auth.pool.begin().await?;
+        if hash.is_some() {
+            auth.recently(&mut tx, &user, session, given("nonce")).await?;
+        }
+        user.not_taken(&mut tx, email).await?;
+        user = user.reload(&mut tx).await?.wanting(email.clone());
+        tx.rollback().await?;
+        sent = Some(auth.send(&user, &EMAIL_CHANGE, challenge.as_ref(), &return_to).await?);
+    }
     let mut tx = auth.pool.begin().await?;
+    // The session may have ended while the mail was on its way, because somebody else had it.
+    user.hold(&mut tx).await?;
+    alive(&mut tx, session, user.id).await?;
     if let Some(hash) = hash {
+        auth.recently(&mut tx, &user, session, given("nonce")).await?;
         user.set_password(&mut tx, &hash, Some(session)).await?;
     }
     user.merge_metadata(&mut tx, None, body["data"].as_object()).await?;
+    if let Some(sent) = sent {
+        let challenge = challenge.as_ref();
+        sent.record(&mut tx, &user, &EMAIL_CHANGE, challenge, auth.otp_expiry).await?;
+    } else if let Some(email) = email {
+        user.not_taken(&mut tx, &email).await?;
+        user.change_address(&mut tx, &email).await?;
+    }
     let user = user.reload(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(user).into_response())
+}
+
+impl Auth {
+    /// Where passwords are guarded so, a session older than a day needs a code from the mail as well.
+    async fn recently(
+        &self,
+        db: &mut PgConnection,
+        user: &User,
+        session: Uuid,
+        code: Option<&str>,
+    ) -> Result<(), AuthError> {
+        if !self.secure_password_change {
+            return Ok(());
+        }
+        let old = "select created_at < now() - interval '1 day' from auth.sessions where id = $1";
+        let old: Option<bool> =
+            sqlx::query_scalar(old).bind(session).fetch_optional(&mut *db).await?;
+        if old == Some(false) {
+            return Ok(());
+        }
+        let Some(code) = code else {
+            let message = "Password update requires reauthentication";
+            let status = StatusCode::BAD_REQUEST;
+            return Err(AuthError::new(status, "reauthentication_needed", message));
+        };
+        if self.reauthenticated(db, user, code).await? {
+            return Ok(());
+        }
+        let message = "Nonce has expired or is invalid";
+        Err(AuthError::unprocessable("reauthentication_not_valid", message))
+    }
 }

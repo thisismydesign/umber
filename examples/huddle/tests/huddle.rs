@@ -2,13 +2,16 @@ use std::path::Path;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use ferrumbase::Ferrumbase;
+use ferrumbase::{Config, Ferrumbase};
 use ferrumbase_testing::{App, PUBLISHABLE_KEY, answer, config};
 use serde_json::{Value, json};
 
 async fn huddle() -> App {
     let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-    App::on(&migrations, |_| {}, |app| huddle::extend(app, false)).await
+    let open = |config: &mut Config| {
+        (config.enable_signup, config.enable_anonymous) = (true, true);
+    };
+    App::on(&migrations, open, |app| huddle::extend(app, false)).await
 }
 
 async fn new_list(app: &App, token: &str) -> Value {
@@ -113,6 +116,53 @@ async fn shows_a_list_to_its_members_only_and_leaves_it_to_its_owner() {
     assert_eq!(join(&bo, &list["invite_code"]).await, 0);
     let feed = format!("/functions/v1/calendar/{}.ics", list["calendar_token"].as_str().unwrap());
     assert_eq!(app.call("GET", &feed).send().await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn gives_a_guest_what_is_on_their_own_lists_and_no_more() {
+    let app = huddle().await;
+    let (ada_id, ada) = app.user().await;
+    let list = new_list(&app, &ada).await;
+    let id = list["id"].as_str().unwrap();
+    let task = json!({ "list_id": id, "title": "Pack" });
+    assert_eq!(reach(&app, &ada, "POST", "tasks", task.clone()).await, 1);
+    let photo = format!("/storage/v1/object/photos/{id}/a.png");
+    let put = async |token: &str| {
+        let call = app.call("POST", &photo).token(token).header("content-type", "image/png");
+        call.body("png").send().await.status
+    };
+    let sign_up = app.call("POST", "/auth/v1/signup").key(PUBLISHABLE_KEY);
+    let guest = sign_up.json(json!({ "data": { "name": "Di" } })).send().await.json();
+    assert_eq!(guest["user"]["is_anonymous"], true);
+    let (guest_id, guest) = (guest["user"]["id"].clone(), guest["access_token"].as_str().unwrap());
+
+    let everything = format!("lists?id=eq.{id}");
+    let ada_there = format!("members?user_id=eq.{ada_id}");
+    let itself = json!({ "list_id": id, "user_id": guest_id });
+    let put_out = json!({ "list": id, "person": ada_id });
+    for (method, path, body) in [
+        ("GET", "lists", json!({})),
+        ("GET", "tasks", json!({})),
+        ("GET", "members", json!({})),
+        ("POST", "tasks", task.clone()),
+        ("POST", "members", itself),
+        ("POST", "rpc/remove_member", put_out.clone()),
+        ("PATCH", "tasks?done=is.false", json!({ "done": true })),
+        ("DELETE", &everything, json!({})),
+        ("DELETE", &ada_there, json!({})),
+    ] {
+        assert_eq!(reach(&app, guest, method, path, body).await, 0, "{method} {path}");
+    }
+    assert_eq!(put(guest).await, StatusCode::BAD_REQUEST);
+
+    // An invitation makes them a member like any other, though not the owner.
+    let code = json!({ "code": list["invite_code"] });
+    assert_eq!(reach(&app, guest, "POST", "rpc/join_list", code).await, 1);
+    assert_eq!(reach(&app, guest, "POST", "tasks", task).await, 1);
+    assert_eq!(put(guest).await, StatusCode::OK);
+    reach(&app, guest, "POST", "rpc/remove_member", put_out).await;
+    assert_eq!(reach(&app, guest, "DELETE", &everything, json!({})).await, 0);
+    assert_eq!(reach(&app, guest, "GET", "members", json!({})).await, 2);
 }
 
 #[tokio::test]

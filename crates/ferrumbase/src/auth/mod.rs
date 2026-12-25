@@ -5,6 +5,7 @@ mod limiter;
 mod links;
 mod mail;
 mod passwords;
+mod pkce;
 mod requests;
 mod sessions;
 mod templates;
@@ -40,6 +41,7 @@ pub use mail::Mail;
 
 /// How long attempts to sign in count against an address.
 const WINDOW: Duration = Duration::from_secs(300);
+const HOUR: Duration = Duration::from_secs(3600);
 
 pub struct Auth {
     /// As `supabase_auth_admin`, the one role that reads the `auth` schema.
@@ -47,6 +49,8 @@ pub struct Auth {
     jwt: Jwt,
     passwords: Passwords,
     limiter: Limiter,
+    /// Guests an hour, by address.
+    guests: Limiter,
     mailer: Option<Mailer>,
     /// This service's own public address, which its tokens name.
     issuer: String,
@@ -57,6 +61,8 @@ pub struct Auth {
     otp_expiry: u32,
     otp_length: u32,
     enable_signup: bool,
+    enable_anonymous: bool,
+    secure_password_change: bool,
 }
 
 type Shared = State<Arc<Auth>>;
@@ -68,7 +74,8 @@ impl Auth {
             jwt,
             passwords: Passwords::new(config.min_password_length),
             limiter: Limiter::new(config.auth_rate_limit, WINDOW),
-            mailer: config.mail.clone().map(|mail| Mailer::new(mail, config.max_connections)),
+            guests: Limiter::new(config.anonymous_rate_limit, HOUR),
+            mailer: config.mail.clone().map(Mailer::new),
             issuer: format!("{}/auth/v1", config.public_url),
             site_url: config.site_url.clone(),
             redirect_urls: config.redirect_urls.clone(),
@@ -77,6 +84,8 @@ impl Auth {
             otp_expiry: config.otp_expiry,
             otp_length: config.otp_length,
             enable_signup: config.enable_signup,
+            enable_anonymous: config.enable_anonymous,
+            secure_password_change: config.secure_password_change,
         }
     }
 
@@ -88,6 +97,8 @@ impl Auth {
             .route("/recover", post(requests::recover))
             .route("/resend", post(requests::resend))
             .route("/invite", post(requests::invite))
+            .route("/reauthenticate", get(requests::reauthenticate))
+            .route("/user", get(sessions::read_self).put(sessions::update_self))
             .route_layer(from_fn(requests::to_the_end))
             .route("/health", get(health))
             .route("/settings", get(settings))
@@ -95,7 +106,6 @@ impl Auth {
             .route("/.well-known/jwks.json", get(async || Json(json!({ "keys": [] }))))
             .route("/token", post(sessions::token))
             .route("/logout", post(sessions::logout))
-            .route("/user", get(sessions::read_self).put(sessions::update_self))
             .route(
                 "/verify",
                 get(links::follow)
@@ -105,8 +115,7 @@ impl Auth {
             )
             .route("/admin/users", get(users::list).post(users::create))
             .route("/admin/users/{id}", get(users::read).put(users::update).delete(users::delete))
-            .route("/admin/generate_link", post(links::generate))
-            .route("/reauthenticate", any(async || AuthError::unsupported("Reauthentication")));
+            .route("/admin/generate_link", post(links::generate));
         for path in ["/authorize", "/callback", "/user/identities/authorize"] {
             router = router.route(path, any(async || AuthError::unsupported("OAuth")));
         }
@@ -119,14 +128,18 @@ impl Auth {
         router.fallback(async || (StatusCode::NOT_FOUND, "404 page not found\n")).with_state(self)
     }
 
-    /// Calls from this process carry no address, and are not guesses.
     fn limit(&self, address: Option<ClientAddr>) -> Result<(), AuthError> {
-        if address.is_none_or(|address| self.limiter.allows(address.0, Instant::now())) {
-            return Ok(());
-        }
-        let status = StatusCode::TOO_MANY_REQUESTS;
-        Err(AuthError::new(status, "over_request_rate_limit", "Request rate limit reached"))
+        within(&self.limiter, address)
     }
+}
+
+/// Calls from this process carry no address, and are not guesses.
+fn within(limiter: &Limiter, address: Option<ClientAddr>) -> Result<(), AuthError> {
+    if address.is_none_or(|address| limiter.allows(address.0, Instant::now())) {
+        return Ok(());
+    }
+    let status = StatusCode::TOO_MANY_REQUESTS;
+    Err(AuthError::new(status, "over_request_rate_limit", "Request rate limit reached"))
 }
 
 async fn health() -> Json<Value> {
@@ -137,7 +150,7 @@ async fn health() -> Json<Value> {
 
 async fn settings(State(auth): Shared) -> Json<Value> {
     Json(json!({
-        "external": { "email": true, "phone": false, "anonymous_users": false },
+        "external": { "email": true, "phone": false, "anonymous_users": auth.enable_anonymous },
         "disable_signup": !auth.enable_signup,
         "mailer_autoconfirm": !auth.confirms(),
         "phone_autoconfirm": false,
@@ -212,24 +225,10 @@ impl FromRequestParts<Arc<Auth>> for SignedIn {
             let message = "invalid claim: missing sub claim";
             AuthError::new(StatusCode::FORBIDDEN, "bad_jwt", message)
         })?;
-        let gone = || {
-            let message = "Session from session_id claim in JWT does not exist";
-            AuthError::new(StatusCode::FORBIDDEN, "session_not_found", message)
-        };
-        let session = id("session_id").ok_or_else(gone)?;
+        let session = id("session_id").ok_or_else(AuthError::no_session)?;
         let mut db = auth.pool.acquire().await?;
-        let alive: bool = sqlx::query_scalar(
-            "select exists (select from auth.sessions
-               where id = $1 and user_id = $2 and coalesce(not_after > now(), true))",
-        )
-        .bind(session)
-        .bind(user)
-        .fetch_one(&mut *db)
-        .await?;
-        if !alive {
-            return Err(gone());
-        }
-        let user = User::by_id(&mut db, user).await?.ok_or_else(gone)?;
+        sessions::alive(&mut db, session, user).await?;
+        let user = User::by_id(&mut db, user).await?.ok_or_else(AuthError::no_session)?;
         Ok(Self { user, session })
     }
 }

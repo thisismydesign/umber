@@ -8,10 +8,11 @@ use serde_json::{Value, json};
 
 use super::error::AuthError;
 use super::links::ReturnTo;
-use super::mail::{CONFIRMATION, INVITE, MAGIC_LINK, RECOVERY};
+use super::mail::{CONFIRMATION, EMAIL_CHANGE, INVITE, MAGIC_LINK, REAUTHENTICATION, RECOVERY};
+use super::pkce::Challenge;
 use super::sessions::Device;
 use super::users::{NewUser, User, address};
-use super::{Admin, Auth, Input, Shared};
+use super::{Admin, Auth, Input, Shared, SignedIn};
 
 /// The address in a body, where `missing` says what is wrong when there is none.
 fn email(body: &Value, missing: &str) -> Result<String, AuthError> {
@@ -24,21 +25,20 @@ fn email(body: &Value, missing: &str) -> Result<String, AuthError> {
     address(&body["email"])
 }
 
-/// A client that asks for a code in the link could not use the session it would bring.
-pub fn without_pkce(body: &Value) -> Result<(), AuthError> {
-    match body["code_challenge"].as_str() {
-        Some(challenge) if !challenge.is_empty() => Err(AuthError::unsupported("PKCE")),
-        _ => Ok(()),
-    }
-}
-
-/// Goes on when the client hangs up, so that a mail that left has a token to match.
+/// Goes on when the client hangs up, so that a mail that left is recorded.
 pub async fn to_the_end(request: Request, next: Next) -> Response {
     tokio::spawn(next.run(request)).await.expect("handlers do not panic")
 }
 
-/// The same whether there was anyone to send to or not.
-fn sent() -> Response {
+/// The same whether there was anyone to send to or not, and whether they still have the address once it is sent.
+fn sent(posted: Result<User, AuthError>) -> Result<Response, AuthError> {
+    match posted {
+        Err(error) if error.code != "user_not_found" => Err(error),
+        _ => Ok(nothing()),
+    }
+}
+
+fn nothing() -> Response {
     Json(json!({})).into_response()
 }
 
@@ -51,11 +51,10 @@ pub async fn otp(
 ) -> Result<Response, AuthError> {
     let mailer = auth.mailer()?;
     let email = email(&body, "One of email or phone must be set")?;
-    without_pkce(&body)?;
+    let challenge = Challenge::read(&body)?;
     auth.limit(device.address)?;
-    let _turn = mailer.turn().await?;
-    let mut tx = auth.pool.begin().await?;
-    let user = User::by_email(&mut tx, &email).await?;
+    let _claim = mailer.claim(&email)?;
+    let user = auth.find(&email).await?;
     if user.is_none() && body["create_user"].as_bool() == Some(false) {
         let message = "Signups not allowed for otp";
         return Err(AuthError::unprocessable("otp_disabled", message));
@@ -64,8 +63,8 @@ pub async fn otp(
     if user.as_ref().is_none_or(|user| user.email_confirmed_at.is_none()) {
         auth.open_to_signup()?;
     }
-    let user = match user {
-        Some(user) => user,
+    let (user, new) = match user {
+        Some(user) => (user, None),
         None => {
             let new = NewUser {
                 email: &email,
@@ -74,14 +73,13 @@ pub async fn otp(
                 user_metadata: body["data"].as_object(),
                 ..NewUser::default()
             };
-            new.create(&mut tx).await?
+            let (user, new) = new.rehearse(&auth.pool).await?;
+            (user, Some(new))
         }
     };
     let confirmed = user.email_confirmed_at.is_some() || !auth.confirms();
     let kind = if confirmed { MAGIC_LINK } else { CONFIRMATION };
-    auth.send(&mut tx, &user, &kind, &return_to).await?;
-    tx.commit().await?;
-    Ok(sent())
+    sent(auth.post(&user, new, &kind, challenge.as_ref(), &return_to).await)
 }
 
 /// A link to sign in with and choose another password.
@@ -93,18 +91,16 @@ pub async fn recover(
 ) -> Result<Response, AuthError> {
     let mailer = auth.mailer()?;
     let email = email(&body, "Password recovery requires an email")?;
-    without_pkce(&body)?;
+    let challenge = Challenge::read(&body)?;
     auth.limit(device.address)?;
-    let _turn = mailer.turn().await?;
-    let mut tx = auth.pool.begin().await?;
-    if let Some(user) = User::by_email(&mut tx, &email).await? {
-        auth.send(&mut tx, &user, &RECOVERY, &return_to).await?;
-        tx.commit().await?;
+    let _claim = mailer.claim(&email)?;
+    match auth.find(&email).await? {
+        Some(user) => sent(auth.post(&user, None, &RECOVERY, challenge.as_ref(), &return_to).await),
+        None => Ok(nothing()),
     }
-    Ok(sent())
 }
 
-/// Another mail to confirm a sign-up by.
+/// Another mail to confirm a sign-up or a change of address by.
 pub async fn resend(
     State(auth): Shared,
     device: Device,
@@ -113,8 +109,7 @@ pub async fn resend(
 ) -> Result<Response, AuthError> {
     let mailer = auth.mailer()?;
     match body["type"].as_str().unwrap_or_default() {
-        "signup" => {}
-        "email_change" => return Err(AuthError::unsupported("Changing an address")),
+        "signup" | "email_change" => {}
         "sms" | "phone_change" => return Err(AuthError::unsupported("Signing in by phone")),
         _ => {
             let message = "Missing one of these types: signup, email_change, sms, phone_change";
@@ -122,16 +117,18 @@ pub async fn resend(
         }
     }
     let email = email(&body, "Type provided requires an email address")?;
-    without_pkce(&body)?;
+    let challenge = Challenge::read(&body)?;
     auth.limit(device.address)?;
-    let _turn = mailer.turn().await?;
-    let mut tx = auth.pool.begin().await?;
-    let user = User::by_email(&mut tx, &email).await?;
-    if let Some(user) = user.filter(|user| user.email_confirmed_at.is_none()) {
-        auth.send(&mut tx, &user, &CONFIRMATION, &return_to).await?;
-        tx.commit().await?;
+    let _claim = mailer.claim(&email)?;
+    let user = auth.find(&email).await?;
+    let (kind, user) = match body["type"].as_str() {
+        Some("signup") => (CONFIRMATION, user.filter(|user| user.email_confirmed_at.is_none())),
+        _ => (EMAIL_CHANGE, user.filter(|user| !user.new_email.is_empty())),
+    };
+    match user {
+        Some(user) => sent(auth.post(&user, None, &kind, challenge.as_ref(), &return_to).await),
+        None => Ok(nothing()),
     }
-    Ok(sent())
 }
 
 pub async fn invite(
@@ -142,23 +139,50 @@ pub async fn invite(
 ) -> Result<Response, AuthError> {
     let mailer = auth.mailer()?;
     let email = email(&body, "An email address is required")?;
-    let _turn = mailer.turn().await?;
-    let mut tx = auth.pool.begin().await?;
-    let user = match User::by_email(&mut tx, &email).await? {
+    let _claim = mailer.claim(&email)?;
+    let (user, new) = match auth.find(&email).await? {
         Some(user) if user.email_confirmed_at.is_some() => return Err(AuthError::email_exists()),
-        Some(user) => user,
+        Some(user) => (user, None),
         None => {
             let user_metadata = body["data"].as_object();
-            NewUser { email: &email, user_metadata, ..NewUser::default() }.create(&mut tx).await?
+            let new = NewUser { email: &email, user_metadata, ..NewUser::default() };
+            let (user, new) = new.rehearse(&auth.pool).await?;
+            (user, Some(new))
         }
     };
-    auth.send(&mut tx, &user, &INVITE, &return_to).await?;
-    let user = user.reload(&mut tx).await?;
-    tx.commit().await?;
+    let user = auth.post(&user, new, &INVITE, None, &return_to).await?;
     Ok(Json(user).into_response())
 }
 
+/// A code to show that whoever holds an old session is still its user.
+pub async fn reauthenticate(
+    State(auth): Shared,
+    signed_in: SignedIn,
+) -> Result<Response, AuthError> {
+    let (mailer, user) = (auth.mailer()?, signed_in.user);
+    if user.email.is_empty() {
+        let message = "Reauthentication requires the user to have an email or a phone number";
+        return Err(AuthError::invalid(message));
+    }
+    if user.email_confirmed_at.is_none() {
+        let message = "Please verify your email first.";
+        return Err(AuthError::unprocessable("email_not_confirmed", message));
+    }
+    let _claim = mailer.claim(&user.email)?;
+    let user = auth.again(&user).await?;
+    sent(auth.post(&user, None, &REAUTHENTICATION, None, "").await)
+}
+
 impl Auth {
+    pub async fn find(&self, email: &str) -> Result<Option<User>, sqlx::Error> {
+        User::by_email(&mut *self.pool.acquire().await?, email).await
+    }
+
+    /// The user as they are by now.
+    pub async fn again(&self, user: &User) -> Result<User, AuthError> {
+        user.reload(&mut *self.pool.acquire().await?).await
+    }
+
     pub fn open_to_signup(&self) -> Result<(), AuthError> {
         let message = "Signups not allowed for this instance";
         let closed = || AuthError::unprocessable("signup_disabled", message);

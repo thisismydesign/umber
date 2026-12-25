@@ -3,6 +3,8 @@
 import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 
+export { claims } from "./claims.ts";
+
 const required = (name: string) => {
   const value = process.env[name];
   if (!value) throw new Error(`Run through compat/run.ts: ${name} is not set`);
@@ -68,6 +70,3 @@ export async function http(path: string, init: Init = {}) {
   }
   return { status: response.status, headers: response.headers, body, text };
 }
-
-export const claims = (token: string) =>
-  JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());

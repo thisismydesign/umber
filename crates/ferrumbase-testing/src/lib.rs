@@ -67,12 +67,17 @@ impl Database {
 impl Drop for Database {
     fn drop(&mut self) {
         let sql = format!("drop database if exists {} with (force)", self.name);
+        let (done, dropped) = std::sync::mpsc::channel();
         // The test's own runtime may be stopping, so this brings another.
-        let done = std::thread::spawn(move || {
+        std::thread::spawn(move || {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             runtime.block_on(async { run(admin_url().as_str(), &sql).await });
+            done.send(())
         });
-        done.join().unwrap();
+        // PostgreSQL waits for every login under way, and one of the test's own needs the thread this blocks. The
+        // server goes on with the statement by itself.
+        let waited = dropped.recv_timeout(std::time::Duration::from_secs(1));
+        assert_ne!(waited, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
     }
 }
 

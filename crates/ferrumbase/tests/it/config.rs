@@ -60,6 +60,7 @@ fn reads_every_variable() {
         ("FERRUMBASE_REALTIME_MAX_CONNECTIONS", "8"),
         ("FERRUMBASE_REALTIME_MAX_EVENTS", "9"),
         ("FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE", "10"),
+        ("FERRUMBASE_OTP_LENGTH", "8"),
     ])
     .ok()
     .unwrap();
@@ -80,6 +81,42 @@ fn reads_every_variable() {
     assert_eq!(config.file_size_limit, 1024);
     assert_eq!((config.realtime_max_connections, config.realtime_max_events), (8, 9));
     assert_eq!(config.realtime_max_message_size, 10);
+    assert_eq!(config.otp_length, 8);
+    assert!(config.mail.is_none());
+}
+
+const SMTP: (&str, &str) = ("FERRUMBASE_SMTP_URL", "smtps://ada%40x:p%2Fw@smtp.example");
+const FROM: (&str, &str) = ("FERRUMBASE_MAIL_FROM", "An App <noreply@app.example>");
+
+#[test]
+fn reads_how_mail_is_sent() {
+    let mail = read(&[SMTP, FROM]).ok().unwrap().mail.unwrap();
+    assert_eq!((mail.autoconfirm, mail.frequency, mail.rate_limit), (false, 60, 30));
+    let templates = tempfile::tempdir().unwrap();
+    std::fs::write(templates.path().join("invite.html"), "{{ .Token }}").unwrap();
+    let directory = templates.path().to_str().unwrap();
+    let all = [
+        ("FERRUMBASE_SMTP_URL", "smtp://smtp.example:25"),
+        FROM,
+        ("FERRUMBASE_MAIL_AUTOCONFIRM", "true"),
+        ("FERRUMBASE_MAIL_FREQUENCY", "5"),
+        ("FERRUMBASE_MAIL_RATE_LIMIT", "0"),
+        ("FERRUMBASE_MAIL_TEMPLATES", directory),
+    ];
+    let mail = read(&all).ok().unwrap().mail.unwrap();
+    assert_eq!((mail.autoconfirm, mail.frequency, mail.rate_limit), (true, 5, 0));
+
+    for (name, contents, message) in [
+        ("invite.html", "{{ .Tken }}", "invite.html: cannot read {{ .Tken }}"),
+        ("invite.subject.txt", "{{ .Token", "invite.subject.txt: {{ without }}"),
+        ("invite.txt", "", "want <name>.html or <name>.subject.txt"),
+        ("welcome.html", "", "there is no such mail"),
+    ] {
+        let path = templates.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        assert!(error(&all).contains(message), "{name}: {}", error(&all));
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[test]
@@ -102,8 +139,30 @@ fn says_what_is_wrong_with_a_value() {
         ("FERRUMBASE_AUTH_URL", "https://auth", "want http://host:port"),
         ("FERRUMBASE_MAX_ROWS", "many", "invalid digit"),
         ("FERRUMBASE_ENABLE_SIGNUP", "yes", "`true` or `false`"),
+        ("FERRUMBASE_OTP_LENGTH", "4", "want 6 to 10"),
+        ("FERRUMBASE_SMTP_URL", "smtp://smtp.example", "FERRUMBASE_MAIL_FROM is required"),
+        ("FERRUMBASE_MAIL_AUTOCONFIRM", "false", "needs FERRUMBASE_SMTP_URL"),
     ] {
         let error = error(&[(name, value)]);
+        assert!(error.contains(message), "{name}={value}: {error}");
+    }
+}
+
+#[test]
+fn says_what_is_wrong_with_how_mail_is_sent() {
+    for (name, value, message) in [
+        ("FERRUMBASE_SMTP_URL", "smtp.example", "relative URL"),
+        ("FERRUMBASE_SMTP_URL", "smtp:x", "want smtp://user:password@host:port"),
+        ("FERRUMBASE_SMTP_URL", "https://smtp.example", "want smtp:// or smtps://"),
+        ("FERRUMBASE_SMTP_URL", "smtp://smtp.example?tls=maybe", "want smtp:// or smtps://"),
+        ("FERRUMBASE_SMTP_URL", "smtps://smtp.example?tls=none", "want smtp:// or smtps://"),
+        ("FERRUMBASE_MAIL_FROM", "An App", "FERRUMBASE_MAIL_FROM: An App"),
+        ("FERRUMBASE_MAIL_AUTOCONFIRM", "yes", "`true` or `false`"),
+        ("FERRUMBASE_MAIL_FREQUENCY", "1m", "invalid digit"),
+        ("FERRUMBASE_MAIL_RATE_LIMIT", "-1", "invalid digit"),
+        ("FERRUMBASE_MAIL_TEMPLATES", "/nowhere", "/nowhere: No such file"),
+    ] {
+        let error = error(&[SMTP, FROM, (name, value)]);
         assert!(error.contains(message), "{name}={value}: {error}");
     }
 }

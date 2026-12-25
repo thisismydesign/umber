@@ -10,6 +10,9 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::error::AuthError;
+use super::links::ReturnTo;
+use super::mail::CONFIRMATION;
+use super::requests::without_pkce;
 use super::users::{INSTANCE, NewUser, User, address};
 use super::{Auth, Input, Shared, SignedIn};
 use crate::gateway::ClientAddr;
@@ -251,7 +254,7 @@ impl Auth {
     }
 }
 
-fn banned() -> AuthError {
+pub fn banned() -> AuthError {
     AuthError::new(StatusCode::BAD_REQUEST, "user_banned", "User is banned")
 }
 
@@ -318,16 +321,14 @@ pub async fn token(
     }
 }
 
-/// With no mail to confirm an address by, an account counts as confirmed from the start.
+/// Opens a session at once, or sends a mail to confirm the address by.
 pub async fn sign_up(
     State(auth): Shared,
     device: Device,
+    ReturnTo(return_to): ReturnTo,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
-    if !auth.enable_signup {
-        let message = "Signups not allowed for this instance";
-        return Err(AuthError::unprocessable("signup_disabled", message));
-    }
+    auth.open_to_signup()?;
     if body["email"].as_str().is_none_or(str::is_empty) {
         let message = "Anonymous sign-ins are disabled";
         return Err(AuthError::unprocessable("anonymous_provider_disabled", message));
@@ -337,22 +338,63 @@ pub async fn sign_up(
     let password = body["password"].as_str().unwrap_or_default();
     auth.passwords.check(password)?;
     let hash = auth.passwords.hash(password).await;
-    let mut tx = auth.pool.begin().await?;
-    let taken = || AuthError::unprocessable("user_already_exists", "User already registered");
-    if User::by_email(&mut tx, &email).await?.is_some() {
-        return Err(taken());
-    }
-    let new = NewUser {
-        email: &email,
-        password_hash: Some(&hash),
-        confirmed: true,
-        user_metadata: body["data"].as_object(),
-        ..NewUser::default()
+    let confirms = auth.confirms();
+    let _turn = match &auth.mailer {
+        Some(mailer) if confirms => {
+            without_pkce(&body)?;
+            Some(mailer.turn().await?)
+        }
+        _ => None,
     };
-    let user = new.create(&mut tx).await?;
-    let issued = auth.open_session(&mut tx, &user, Method::Password, &device).await?;
+    let mut tx = auth.pool.begin().await?;
+    let user = match User::by_email(&mut tx, &email).await? {
+        Some(_) if !confirms => {
+            let message = "User already registered";
+            return Err(AuthError::unprocessable("user_already_exists", message));
+        }
+        Some(user) if user.email_confirmed_at.is_some() => {
+            return Ok(someone_new(&email, &body["data"]));
+        }
+        // Left as it is: nothing shows that the same person asks again.
+        Some(user) => user,
+        None => {
+            let new = NewUser {
+                email: &email,
+                password_hash: Some(&hash),
+                confirmed: !confirms,
+                signed_up: true,
+                user_metadata: body["data"].as_object(),
+                ..NewUser::default()
+            };
+            new.create(&mut tx).await?
+        }
+    };
+    if !confirms {
+        let issued = auth.open_session(&mut tx, &user, Method::Password, &device).await?;
+        tx.commit().await?;
+        return Ok(auth.answer(&issued));
+    }
+    auth.send(&mut tx, &user, &CONFIRMATION, &return_to).await?;
+    let mut user = user.reload(&mut tx).await?;
     tx.commit().await?;
-    Ok(auth.answer(&issued))
+    if user.invited_at.is_some() {
+        // What an administrator knows of them is not for whoever knows their address.
+        (user.user_metadata, user.identities) = (json!({}), Some(json!([])));
+    }
+    Ok(Json(user).into_response())
+}
+
+/// The answer to signing up with an address that is taken, which does not say so. As with GoTrue, only the empty
+/// `role` and `identities` tell.
+fn someone_new(email: &str, data: &Value) -> Response {
+    let now = Utc::now();
+    Json(json!({
+        "id": Uuid::new_v4(), "aud": "authenticated", "role": "", "email": email, "phone": "",
+        "confirmation_sent_at": now, "app_metadata": { "provider": "email", "providers": ["email"] },
+        "user_metadata": data.as_object().cloned().unwrap_or_default(), "identities": [],
+        "created_at": now, "updated_at": now, "is_anonymous": false,
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]

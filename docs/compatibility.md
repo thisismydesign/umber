@@ -10,8 +10,10 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Read and change the signed-in user: password, metadata | yes |
 | Administration: create, read, list, filter, change, ban, delete users; bcrypt hashes from elsewhere | yes |
 | `generateLink` for magic links, recovery, sign-up and invitations; `verifyOtp` by hash or code; opening the link | yes |
-| Public sign-up | off unless `FERRUMBASE_ENABLE_SIGNUP`; addresses count as confirmed |
-| Sending mail or SMS (`signInWithOtp`, `resetPasswordForEmail`, …), changing an address, phone, OAuth, SSO, MFA, anonymous users, passkeys, PKCE, soft deletion | `501` |
+| Public sign-up | off unless `FERRUMBASE_ENABLE_SIGNUP`; without mail, addresses count as confirmed |
+| Mail: confirming a sign-up, `signInWithOtp`, `resetPasswordForEmail`, `resend`, `inviteUserByEmail`; templates; limits | with `FERRUMBASE_SMTP_URL`, else `501` |
+| Mail about changes to an account, off in Supabase by default | no |
+| Changing an address, reauthentication, SMS and phone, OAuth, SSO, MFA, anonymous users, passkeys, PKCE, soft deletion | `501` |
 
 ## REST
 
@@ -78,6 +80,11 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Of a function's rows, a filter on a column whose name begins with `_` is taken for an argument and does not filter.
 - A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token. Status and code agree.
+- Mail goes over TLS or not at all, unless `?tls=none` says otherwise; GoTrue goes on without it when the server offers none.
+- Mail templates come from files, not URLs, and know `if`, `else`, `eq`, `ne`, `and`, `or` and `not`. Anything else, an unknown name, a condition in a comment, or a value inside a script, a style or an unquoted attribute stops the server at start. GoTrue sends its default, leaves the name empty, or escapes for the script.
+- Values in a mail's subject are written as they are; GoTrue escapes them as HTML. A list or an object in a mail is written as JSON.
+- The hourly limit on mail also holds when addresses confirm themselves. Signing up as someone unconfirmed is then refused; GoTrue opens a session without checking the password.
+- `/magiclink`, which clients no longer call, answers as `/otp` does. Fields that contradict each other, such as an address and a phone number, are not refused.
 - Auth keeps no audit log.
 - Realtime runs in one process: two servers on a database do not share channels.
 - Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind.
@@ -89,4 +96,4 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 
 ## Out of scope
 
-Studio, GraphQL, OAuth, MFA, sending mail and SMS, Edge Functions' JavaScript runtime.
+Studio, GraphQL, OAuth, MFA, sending SMS, Edge Functions' JavaScript runtime.

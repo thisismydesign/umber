@@ -11,6 +11,7 @@
   },
   "scripts": {
     "compat": "node compat/run.ts",
+    "compat:auth": "node --test compat/auth/*.test.ts",
     "compat:restart": "node --test compat/restart.test.ts",
     "compat:import": "node --test compat/import.test.ts",
     "compat:huddle": "node --test compat/huddle.test.ts",

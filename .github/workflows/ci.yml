@@ -78,6 +78,8 @@ jobs:
         env:
           SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
       - run: pnpm run compat ${{ matrix.backend }}
+      - run: pnpm run compat:auth
+        if: matrix.backend == 'native'
       - run: pnpm run compat:restart
         if: matrix.backend == 'native'
       - run: pnpm run compat:differential

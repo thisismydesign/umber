@@ -45,6 +45,8 @@ export type Options = {
   /** SQL to run once the migrations have. */
   seed?: string;
   env?: Record<string, string>;
+  /** The same for GoTrue, where it answers. */
+  gotrue?: Record<string, string>;
   /** Serve here rather than on a free port. */
   port?: number;
 };
@@ -159,7 +161,10 @@ async function startFerrumbase(
       processes.gotrue = await launch(
         join(ROOT, ".bin/gotrue/auth"),
         ["serve"],
-        gotrueEnv(at, url, as("supabase_auth_admin", SERVICE_PASSWORD)),
+        {
+          ...gotrueEnv(at, url, as("supabase_auth_admin", SERVICE_PASSWORD)),
+          ...options.gotrue,
+        },
         `http://127.0.0.1:${at}/health`,
       );
       upstream.FERRUMBASE_AUTH_URL = `http://127.0.0.1:${at}`;

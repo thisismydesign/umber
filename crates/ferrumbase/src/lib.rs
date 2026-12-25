@@ -40,6 +40,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 
+pub use auth::Mail;
 pub use bootstrap::{MigrateError, bootstrap, migrate};
 pub use client::{Context, ServiceError, Session, User};
 pub use config::{Backend, Config, ConfigError};

@@ -48,6 +48,15 @@ impl AuthError {
         Self::unprocessable("email_exists", message)
     }
 
+    /// What OAuth calls it, for answers that travel in a URL.
+    pub fn oauth(&self) -> &'static str {
+        match self.status {
+            StatusCode::BAD_REQUEST => "invalid_request",
+            StatusCode::FORBIDDEN => "access_denied",
+            _ => "server_error",
+        }
+    }
+
     pub fn unsupported(what: &str) -> Self {
         let message = format!("{what} is not supported by Ferrumbase");
         Self::new(StatusCode::NOT_IMPLEMENTED, "not_supported", message)

@@ -45,7 +45,8 @@ client ── /auth/v1 ──────┐
   - *Footprint* — 1.8 MB of binary.
 
 - **No default grants.** Supabase projects may give `anon` and `authenticated` every privilege on new tables. Here a role reaches what a migration grants it. Migrations that already grant explicitly behave the same on both.
-- **Sign-up is off by default.** There is no mail, so an address cannot be confirmed; an application that turns sign-up on accepts that.
+- **Sign-up is off by default.** Without a mail server an address cannot be confirmed; an application that turns sign-up on accepts that, or sets one.
+- **Mail is sent before the answer.** The account or token is stored only if the server took the mail, so nobody waits for one that never left. Half of Auth's connections at most wait for a mail server, so a slow one does not stop people signing in.
 - **URLs as typed.** hyper refuses `data->>key=eq.x` unless `>` is encoded, and agents send it as written. `serve` encodes it on the way in, only where a request line provably starts.
 - **Realtime cuts off who cannot keep up.** Each connection has a queue with an end. Waiting for it would hold up a whole channel, and leaving a message out would go unnoticed; a client that is cut off comes back and is told the state anew.
 - **Contents are written once.** Each upload is a new version; the row that points at it changes in the transaction policies approve, and the old version goes after the commit. A crash can leave an unreferenced file, never a row without one.

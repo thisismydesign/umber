@@ -113,6 +113,18 @@ impl User {
         Ok(())
     }
 
+    /// Every one-time token of theirs, in both places GoTrue looks for them.
+    pub async fn forget_tokens(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "with gone as (delete from auth.one_time_tokens where user_id = $1)
+             update auth.users set confirmation_token = '', recovery_token = '' where id = $1",
+        )
+        .bind(self.id)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
     /// Ends the user's other sessions too: whoever changes a password may no longer trust them.
     pub async fn set_password(
         &self,
@@ -127,10 +139,7 @@ impl User {
         .bind(hash)
         .execute(&mut *db)
         .await?;
-        sqlx::query("delete from auth.one_time_tokens where user_id = $1")
-            .bind(self.id)
-            .execute(&mut *db)
-            .await?;
+        self.forget_tokens(db).await?;
         sessions::end(db, self.id, except).await
     }
 
@@ -170,6 +179,8 @@ pub struct NewUser<'a> {
     pub email: &'a str,
     pub password_hash: Option<&'a str>,
     pub confirmed: bool,
+    /// By themselves, in which case GoTrue keeps their claims and their data as one, in both places.
+    pub signed_up: bool,
     pub role: Option<&'a str>,
     pub app_metadata: Option<&'a Map<String, Value>>,
     pub user_metadata: Option<&'a Map<String, Value>>,
@@ -194,19 +205,28 @@ impl NewUser<'_> {
         .bind(self.user_metadata.map(sqlx::types::Json))
         .execute(&mut *db)
         .await?;
+        let own = json!({
+            "sub": id, "email": self.email, "email_verified": false, "phone_verified": false,
+        });
+        let own = own
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, claim)| (name.clone(), claim.clone()));
+        let data = self.user_metadata.filter(|_| self.signed_up).cloned().unwrap_or_default();
+        let claims: Map<String, Value> = data.into_iter().chain(own).collect();
         sqlx::query(
             "insert into auth.identities (provider_id, user_id, provider, identity_data,
                last_sign_in_at, created_at, updated_at)
              values ($1::text, $1, 'email', $2, now(), now(), now())",
         )
         .bind(id)
-        .bind(json!({
-            "sub": id, "email": self.email, "email_verified": false, "phone_verified": false,
-        }))
+        .bind(sqlx::types::Json(&claims))
         .execute(&mut *db)
         .await?;
         let user = User::by_id(db, id).await?.ok_or_else(AuthError::no_user)?;
-        user.merge_metadata(db, self.app_metadata, self.user_metadata).await?;
+        let user_metadata = if self.signed_up { Some(&claims) } else { self.user_metadata };
+        user.merge_metadata(db, self.app_metadata, user_metadata).await?;
         if self.confirmed {
             user.confirm_email(db).await?;
         }
@@ -315,6 +335,7 @@ pub async fn create(
         email: &email,
         password_hash: hash.as_deref(),
         confirmed: body["email_confirm"].as_bool().unwrap_or(false),
+        signed_up: false,
         role: body["role"].as_str().filter(|role| !role.is_empty()),
         app_metadata: body["app_metadata"].as_object(),
         user_metadata: body["user_metadata"].as_object(),
@@ -395,6 +416,8 @@ pub async fn update(
         .bind(&email)
         .execute(&mut *tx)
         .await?;
+        // They show whose the old address is.
+        user.forget_tokens(&mut tx).await?;
     }
     if let Some(role) = body["role"].as_str().filter(|role| !role.is_empty()) {
         sqlx::query("update auth.users set role = $2 where id = $1")

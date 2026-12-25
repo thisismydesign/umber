@@ -11,6 +11,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker; then open http://127.0.
 | Feature | Where it is used |
 | --- | --- |
 | Auth | Accounts and sessions |
+| Mail | With `FERRUMBASE_SMTP_URL` and `FERRUMBASE_MAIL_FROM` set, an address is confirmed by mail, and "Mail me a link" signs in without a password |
 | Row security | A list and all on it, for its members only: `migrations/` |
 | REST | Tasks with who they are for and a count of comments, a computed `progress`, full-text search, CSV |
 | Functions in the database | `join_list`, which an invitation calls |
@@ -18,4 +19,4 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker; then open http://127.0.
 | Realtime | Who is here, who is typing, and others' changes as they happen |
 | Handlers in Rust | The calendar feed: `src/lib.rs` |
 
-`pnpm run compat:huddle` has two people use it in a browser.
+`pnpm run compat:huddle` has two people use it in a browser, and a third come in by mail.

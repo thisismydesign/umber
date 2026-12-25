@@ -3,17 +3,21 @@
 mod error;
 mod limiter;
 mod links;
+mod mail;
 mod passwords;
+mod requests;
 mod sessions;
+mod templates;
 mod users;
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
+use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
@@ -27,9 +31,15 @@ use crate::jwt::Jwt;
 use error::AuthError;
 use limiter::Limiter;
 pub use limiter::network;
+use mail::Mailer;
 use passwords::Passwords;
 use sessions::Device;
 use users::User;
+
+pub use mail::Mail;
+
+/// How long attempts to sign in count against an address.
+const WINDOW: Duration = Duration::from_secs(300);
 
 pub struct Auth {
     /// As `supabase_auth_admin`, the one role that reads the `auth` schema.
@@ -37,6 +47,7 @@ pub struct Auth {
     jwt: Jwt,
     passwords: Passwords,
     limiter: Limiter,
+    mailer: Option<Mailer>,
     /// This service's own public address, which its tokens name.
     issuer: String,
     site_url: String,
@@ -44,6 +55,7 @@ pub struct Auth {
     jwt_expiry: u32,
     refresh_reuse_interval: u32,
     otp_expiry: u32,
+    otp_length: u32,
     enable_signup: bool,
 }
 
@@ -55,24 +67,32 @@ impl Auth {
             pool,
             jwt,
             passwords: Passwords::new(config.min_password_length),
-            limiter: Limiter::new(config.auth_rate_limit),
+            limiter: Limiter::new(config.auth_rate_limit, WINDOW),
+            mailer: config.mail.clone().map(|mail| Mailer::new(mail, config.max_connections)),
             issuer: format!("{}/auth/v1", config.public_url),
             site_url: config.site_url.clone(),
             redirect_urls: config.redirect_urls.clone(),
             jwt_expiry: config.jwt_expiry,
             refresh_reuse_interval: config.refresh_reuse_interval,
             otp_expiry: config.otp_expiry,
+            otp_length: config.otp_length,
             enable_signup: config.enable_signup,
         }
     }
 
     pub fn router(self: Arc<Self>) -> Router {
         let mut router = Router::new()
+            .route("/signup", post(sessions::sign_up))
+            .route("/otp", post(requests::otp))
+            .route("/magiclink", post(requests::otp))
+            .route("/recover", post(requests::recover))
+            .route("/resend", post(requests::resend))
+            .route("/invite", post(requests::invite))
+            .route_layer(from_fn(requests::to_the_end))
             .route("/health", get(health))
             .route("/settings", get(settings))
             // Sessions are signed with a shared secret, which has no public half to publish.
             .route("/.well-known/jwks.json", get(async || Json(json!({ "keys": [] }))))
-            .route("/signup", post(sessions::sign_up))
             .route("/token", post(sessions::token))
             .route("/logout", post(sessions::logout))
             .route("/user", get(sessions::read_self).put(sessions::update_self))
@@ -85,10 +105,8 @@ impl Auth {
             )
             .route("/admin/users", get(users::list).post(users::create))
             .route("/admin/users/{id}", get(users::read).put(users::update).delete(users::delete))
-            .route("/admin/generate_link", post(links::generate));
-        for path in ["/otp", "/magiclink", "/recover", "/resend", "/invite", "/reauthenticate"] {
-            router = router.route(path, any(async || AuthError::unsupported("Sending mail")));
-        }
+            .route("/admin/generate_link", post(links::generate))
+            .route("/reauthenticate", any(async || AuthError::unsupported("Reauthentication")));
         for path in ["/authorize", "/callback", "/user/identities/authorize"] {
             router = router.route(path, any(async || AuthError::unsupported("OAuth")));
         }
@@ -121,7 +139,7 @@ async fn settings(State(auth): Shared) -> Json<Value> {
     Json(json!({
         "external": { "email": true, "phone": false, "anonymous_users": false },
         "disable_signup": !auth.enable_signup,
-        "mailer_autoconfirm": true,
+        "mailer_autoconfirm": !auth.confirms(),
         "phone_autoconfirm": false,
         "sms_provider": "",
         "saml_enabled": false,

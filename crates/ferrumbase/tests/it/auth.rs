@@ -137,7 +137,8 @@ async fn refuses_sessions_that_ended_otherwise() {
     assert_eq!(refusal(&app.refresh(refresh).await), refused(400, "user_banned"));
     let link = app.link(json!({ "type": "magiclink", "email": "ada@x.test" })).await;
     let opening = json!({ "type": "magiclink", "token_hash": link["hashed_token"] });
-    assert_eq!(refusal(&app.auth("/verify", opening).await), refused(400, "user_banned"));
+    assert_eq!(refusal(&app.auth("/verify", opening).await), refused(403, "user_banned"));
+    assert_eq!(app.sign_in("ada@x.test").await["error_code"], "user_banned");
     app.admin("PUT", &path, ban("none")).await;
     assert_eq!(app.refresh(refresh).await.status, StatusCode::OK);
 

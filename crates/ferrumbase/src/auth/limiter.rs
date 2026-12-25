@@ -5,19 +5,19 @@ use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-const WINDOW: Duration = Duration::from_secs(300);
 /// Past this many addresses, those whose window is over are forgotten.
 const CROWD: usize = 10_000;
 
 pub struct Limiter {
     /// 0 is no limit.
     max: u32,
+    window: Duration,
     attempts: Mutex<HashMap<IpAddr, (Instant, u32)>>,
 }
 
 impl Limiter {
-    pub fn new(max: u32) -> Self {
-        Self { max, attempts: Mutex::default() }
+    pub fn new(max: u32, window: Duration) -> Self {
+        Self { max, window, attempts: Mutex::default() }
     }
 
     /// Counts an attempt at `now`; false when it is one too many.
@@ -27,10 +27,10 @@ impl Limiter {
         }
         let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
         if attempts.len() >= CROWD {
-            attempts.retain(|_, (since, _)| now.duration_since(*since) < WINDOW);
+            attempts.retain(|_, (since, _)| now.duration_since(*since) < self.window);
         }
         let (since, count) = attempts.entry(network(address)).or_insert((now, 0));
-        if now.duration_since(*since) >= WINDOW {
+        if now.duration_since(*since) >= self.window {
             (*since, *count) = (now, 0);
         }
         *count = count.saturating_add(1);
@@ -50,9 +50,11 @@ pub fn network(address: IpAddr) -> IpAddr {
 mod tests {
     use super::*;
 
+    const WINDOW: Duration = Duration::from_secs(300);
+
     #[test]
     fn counts_each_address_within_its_window() {
-        let limiter = Limiter::new(2);
+        let limiter = Limiter::new(2, WINDOW);
         let start = Instant::now();
         let ask = |address: &str, after: u64| {
             limiter.allows(address.parse().unwrap(), start + Duration::from_secs(after))
@@ -62,13 +64,13 @@ mod tests {
         assert!(ask("10.0.0.1", 300));
         assert!(ask("2001:db8::1", 0) && ask("2001:db8::2", 0) && !ask("2001:db8::3", 0));
         assert!(!ask("::ffff:10.0.0.2", 3) || !ask("10.0.0.2", 3));
-        let none = Limiter::new(0);
+        let none = Limiter::new(0, WINDOW);
         assert!((0..1000).all(|_| none.allows("10.0.0.1".parse().unwrap(), start)));
     }
 
     #[test]
     fn forgets_addresses_that_stopped_asking() {
-        let limiter = Limiter::new(1);
+        let limiter = Limiter::new(1, WINDOW);
         let start = Instant::now();
         for n in 0..CROWD as u32 {
             limiter.allows(IpAddr::V4(n.into()), start);

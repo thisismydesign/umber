@@ -69,6 +69,24 @@ test("GoTrue and PostgREST take over the database, and hand it back", async () =
   await check(theirs);
 });
 
+test("a code made here opens in GoTrue, and only once", async () => {
+  await stack.restart(BACKEND);
+  const { auth } = createClient(stack.url, stack.secretKey, options);
+  const { email } = await settle();
+  const code = async () => {
+    const { data } = await auth.admin.generateLink({ type: "magiclink", email });
+    return { type: "email" as const, email, token: data.properties!.email_otp };
+  };
+  const spent = await code();
+  assert.equal((await client().auth.verifyOtp(spent)).error, null);
+  await stack.restart("gotrue_postgrest");
+  assert.equal((await client().auth.verifyOtp(spent)).error?.code, "otp_expired");
+  await stack.restart(BACKEND);
+  const kept = await code();
+  await stack.restart("gotrue_postgrest");
+  assert.equal((await client().auth.verifyOtp(kept)).error, null);
+});
+
 test("a new signing secret leaves sessions and links alone until they expire", async () => {
   const account = await settle();
   await stack.restart(BACKEND, {

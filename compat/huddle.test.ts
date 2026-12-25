@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
 import { type Browser, type Page, chromium } from "playwright-core";
-import { type Stack, start } from "./lib/stack.ts";
+import { startMail } from "./lib/mail.ts";
+import { type Options, type Stack, freePort, start } from "./lib/stack.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const shots = join(root, ".bin/huddle");
@@ -16,13 +17,17 @@ let ada: Page;
 let bo: Page;
 const problems: string[] = [];
 
-before(async () => {
-  stack = await start("native", {
+const huddle = (env: Record<string, string> = {}, options: Options = {}) =>
+  start("native", {
+    ...options,
     binary: join(root, "target/release/huddle"),
     migrate: join(root, "target/release/ferrumbase"),
     migrations: join(root, "examples/huddle/migrations"),
-    env: { FERRUMBASE_ENABLE_SIGNUP: "true" },
+    env: { FERRUMBASE_ENABLE_SIGNUP: "true", ...env },
   });
+
+before(async () => {
+  stack = await huddle();
   // Runners ship Chrome.
   browser = await chromium.launch({ channel: process.env.CI ? "chrome" : undefined });
   await mkdir(shots, { recursive: true });
@@ -33,7 +38,7 @@ after(async () => {
   await stack?.stop();
 });
 
-async function visit(name: string) {
+async function visit(name: string, url = stack.url) {
   const context = await browser.newContext({ viewport: { width: 1360, height: 800 } });
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
@@ -41,7 +46,7 @@ async function visit(name: string) {
   page.on("console", (line) => {
     if (line.type() === "error") problems.push(`${name}: ${line.text()}`);
   });
-  await page.goto(stack.url);
+  await page.goto(url);
   return page;
 }
 
@@ -152,6 +157,51 @@ test("signs out, and in again", async () => {
   await ada.getByLabel("Password").fill("a long password");
   await ada.getByRole("button", { name: "Sign in" }).click();
   await task(ada, "Book a train").waitFor();
+});
+
+test("lets somebody in by mail alone", async () => {
+  const mail = await startMail();
+  const port = await freePort();
+  const site = `http://127.0.0.1:${port}`;
+  const mailing = {
+    FERRUMBASE_SITE_URL: site,
+    FERRUMBASE_SMTP_URL: `smtp://127.0.0.1:${mail.port}?tls=none`,
+    FERRUMBASE_MAIL_FROM: "Huddle <huddle@example.test>",
+  };
+  const other = await huddle(mailing, { port });
+  try {
+    const cy = await visit("Cy", site);
+    const welcome = cy.getByRole("heading", { name: "Start a list" });
+    await signUp(cy, "Cy");
+    await cy.getByText("Check your mail to confirm the address.").waitFor();
+    // It slides in from below the window.
+    await cy.waitForFunction(
+      () => document.getElementById("toast")!.getBoundingClientRect().bottom < innerHeight,
+    );
+    assert.equal(await welcome.count(), 0);
+    await shot(cy, "mail");
+    const confirmation = await mail.next("cy@example.test");
+    assert.equal(confirmation.subject, "Confirm your email address");
+    await cy.goto(confirmation.link.href);
+    await welcome.waitFor();
+
+    await cy.getByRole("button", { name: "Sign out" }).click();
+    await cy.getByLabel("Email").fill("cy@example.test");
+    await cy.getByRole("button", { name: "Mail me a link" }).click();
+    await cy.getByText("Check your mail for the link.").waitFor();
+    const link = await mail.next("cy@example.test", 2);
+    assert.equal(link.subject, "Your sign-in link");
+    await cy.goto(link.link.href);
+    await cy.getByLabel("New list").fill("Groceries");
+    await cy.getByRole("button", { name: "Add list" }).click();
+    await cy.getByRole("heading", { name: "Groceries" }).waitFor();
+    // Named as at sign-up, so the account is the same.
+    await cy.locator('.people .avatar[title="Cy"]').waitFor();
+    await shot(cy, "mailed");
+  } finally {
+    await other.stop();
+    await mail.stop();
+  }
 });
 
 test("asks for nothing that fails", () => assert.deepEqual(problems, []));

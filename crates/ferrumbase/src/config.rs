@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use axum::http::Uri;
 use url::Url;
 
+use crate::auth::Mail;
+
 /// Who answers a service's requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Backend {
@@ -46,10 +48,14 @@ pub struct Config {
     pub refresh_reuse_interval: u32,
     /// Seconds a one-time token lasts.
     pub otp_expiry: u32,
+    /// Digits of a one-time code; 6 to 10.
+    pub otp_length: u32,
     pub min_password_length: usize,
-    /// Public sign-up confirms addresses without an email, so it is off unless asked for.
+    /// Without `mail`, addresses count as confirmed, so it is off unless asked for.
     pub enable_signup: bool,
-    /// Sign-in and verification attempts per client address in five minutes; 0 is no limit.
+    /// Nothing is sent without it.
+    pub mail: Option<Mail>,
+    /// Sign-ins, sign-ups, verifications and requests for mail per client address in five minutes; 0 is no limit.
     pub auth_rate_limit: u32,
     /// Take the client's address from `X-Forwarded-For`; only behind a proxy that sets it.
     pub trust_forwarded_for: bool,
@@ -101,8 +107,10 @@ impl Config {
             jwt_expiry: 3600,
             refresh_reuse_interval: 10,
             otp_expiry: 3600,
+            otp_length: 6,
             min_password_length: 8,
             enable_signup: false,
+            mail: None,
             auth_rate_limit: 30,
             trust_forwarded_for: false,
             storage_dir: "storage".into(),
@@ -180,6 +188,7 @@ impl Config {
             "FERRUMBASE_JWT_EXPIRY" => jwt_expiry,
             "FERRUMBASE_REFRESH_REUSE_INTERVAL" => refresh_reuse_interval,
             "FERRUMBASE_OTP_EXPIRY" => otp_expiry,
+            "FERRUMBASE_OTP_LENGTH" => otp_length,
             "FERRUMBASE_MIN_PASSWORD_LENGTH" => min_password_length,
             "FERRUMBASE_ENABLE_SIGNUP" => enable_signup,
             "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
@@ -193,6 +202,7 @@ impl Config {
             let rows = parse("FERRUMBASE_MAX_ROWS", &value)?;
             config.max_rows = (rows > 0).then_some(rows);
         }
+        config.mail = mail(&var)?;
         config.check()?;
         Ok(config)
     }
@@ -219,6 +229,9 @@ impl Config {
             if !matches!(url.scheme(), "http" | "https") {
                 return Err(ConfigError::Invalid(name, "want an http or https URL".into()));
             }
+        }
+        if !(6..=10).contains(&self.otp_length) {
+            return Err(ConfigError::Invalid("FERRUMBASE_OTP_LENGTH", "want 6 to 10".into()));
         }
         for allowed in &self.redirect_urls {
             // `https://app.example*` would also match `https://app.example.evil`.
@@ -249,6 +262,37 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn mail(var: &impl Fn(&'static str) -> Option<String>) -> Result<Option<Mail>, ConfigError> {
+    let Some(url) = var("FERRUMBASE_SMTP_URL") else {
+        let settings = [
+            "FERRUMBASE_MAIL_FROM",
+            "FERRUMBASE_MAIL_AUTOCONFIRM",
+            "FERRUMBASE_MAIL_FREQUENCY",
+            "FERRUMBASE_MAIL_RATE_LIMIT",
+            "FERRUMBASE_MAIL_TEMPLATES",
+        ];
+        return match settings.into_iter().find(|name| var(name).is_some()) {
+            Some(name) => Err(ConfigError::Invalid(name, "needs FERRUMBASE_SMTP_URL".into())),
+            None => Ok(None),
+        };
+    };
+    let from = var("FERRUMBASE_MAIL_FROM").ok_or(ConfigError::Missing("FERRUMBASE_MAIL_FROM"))?;
+    let mut mail = Mail::new(&url, &from)?;
+    if let Some(value) = var("FERRUMBASE_MAIL_AUTOCONFIRM") {
+        mail.autoconfirm = parse("FERRUMBASE_MAIL_AUTOCONFIRM", &value)?;
+    }
+    if let Some(value) = var("FERRUMBASE_MAIL_FREQUENCY") {
+        mail.frequency = parse("FERRUMBASE_MAIL_FREQUENCY", &value)?;
+    }
+    if let Some(value) = var("FERRUMBASE_MAIL_RATE_LIMIT") {
+        mail.rate_limit = parse("FERRUMBASE_MAIL_RATE_LIMIT", &value)?;
+    }
+    if let Some(directory) = var("FERRUMBASE_MAIL_TEMPLATES") {
+        mail.templates(directory.as_ref())?;
+    }
+    Ok(Some(mail))
 }
 
 pub(crate) fn with_user(url: &Url, role: &str) -> String {

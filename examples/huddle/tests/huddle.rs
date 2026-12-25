@@ -45,6 +45,72 @@ async fn shares_a_list_with_whoever_has_the_invitation() {
     assert_eq!(renamed.json(json!({ "name": "Mine" })).send().await.json(), json!([]));
 }
 
+/// Rows the caller got at; none when it was refused.
+async fn reach(app: &App, token: &str, method: &str, path: &str, body: Value) -> usize {
+    let call = app.call(method, &format!("/rest/v1/{path}")).token(token);
+    let call = call.header("prefer", "return=representation");
+    call.json(body).send().await.json().as_array().map_or(0, Vec::len)
+}
+
+#[tokio::test]
+async fn shows_a_list_to_its_members_only_and_leaves_it_to_its_owner() {
+    let app = huddle().await;
+    let ((ada_id, ada), (bo_id, bo), (cy_id, cy)) =
+        (app.user().await, app.user().await, app.user().await);
+    let list = new_list(&app, &ada).await;
+    let id = list["id"].as_str().unwrap();
+    let join = async |token: &str, code: &Value| {
+        reach(&app, token, "POST", "rpc/join_list", json!({ "code": code })).await
+    };
+    assert_eq!(join(&cy, &json!("a guess")).await, 0);
+    assert_eq!(
+        (join(&bo, &list["invite_code"]).await, join(&cy, &list["invite_code"]).await),
+        (1, 1)
+    );
+    let task = json!({ "list_id": id, "title": "Pack" });
+    assert_eq!(reach(&app, &ada, "POST", "tasks", task).await, 1);
+    let task = app.database.scalar("select id from public.tasks").await;
+    let remark = json!({ "task_id": task, "body": "Now?" });
+    assert_eq!(reach(&app, &cy, "POST", "comments", remark.clone()).await, 1);
+
+    // A member who is not the owner.
+    let everything = format!("lists?id=eq.{id}");
+    let others = format!("members?user_id=eq.{cy_id}");
+    assert_eq!(reach(&app, &bo, "DELETE", &everything, json!({})).await, 0);
+    assert_eq!(reach(&app, &bo, "DELETE", &others, json!({})).await, 0);
+    let name = json!({ "name": "Somebody" });
+    assert_eq!(reach(&app, &bo, "PATCH", &format!("profiles?id=eq.{cy_id}"), name).await, 0);
+
+    // One who left, and one who was put out, are strangers again.
+    assert_eq!(reach(&app, &ada, "DELETE", &others, json!({})).await, 1);
+    let own = format!("members?user_id=eq.{ada_id}");
+    assert_eq!(reach(&app, &ada, "DELETE", &own, json!({})).await, 0);
+    let left = format!("members?user_id=eq.{bo_id}");
+    app.call("DELETE", &format!("/rest/v1/{left}")).token(&bo).send().await;
+    let (_, outsider) = app.user().await;
+    for stranger in [&bo, &cy, &outsider] {
+        for (table, seen) in
+            [("lists", 0), ("members", 0), ("tasks", 0), ("comments", 0), ("profiles", 1)]
+        {
+            let rows = app.call("GET", &format!("/rest/v1/{table}")).token(stranger).send().await;
+            assert_eq!(rows.json().as_array().unwrap().len(), seen, "{table}");
+        }
+        assert_eq!(reach(&app, stranger, "POST", "comments", remark.clone()).await, 0);
+        assert_eq!(reach(&app, stranger, "PATCH", &everything, json!({ "name": "Mine" })).await, 0);
+    }
+
+    let renew = async |token: &str| {
+        let call = app.call("POST", "/rest/v1/rpc/renew_links").token(token);
+        call.json(json!({ "list": id })).send().await.status
+    };
+    assert_eq!(renew(&cy).await, StatusCode::NO_CONTENT);
+    assert_eq!(join(&cy, &list["invite_code"]).await, 1);
+    assert_eq!(renew(&ada).await, StatusCode::NO_CONTENT);
+    assert_eq!(join(&bo, &list["invite_code"]).await, 0);
+    let feed = format!("/functions/v1/calendar/{}.ics", list["calendar_token"].as_str().unwrap());
+    assert_eq!(app.call("GET", &feed).send().await.status, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn keeps_photos_to_the_lists_members() {
     let app = huddle().await;
@@ -59,6 +125,11 @@ async fn keeps_photos_to_the_lists_members() {
     assert_eq!(put(&ada).await, StatusCode::OK);
     let read = async |token: &str| app.call("GET", &path).token(token).send().await.status;
     assert_eq!((read(&ada).await, read(&bo).await), (StatusCode::OK, StatusCode::BAD_REQUEST));
+
+    // Clearing a photo removes the object, so a task may only name its own list's.
+    let other = new_list(&app, &bo).await;
+    let theft = json!({ "list_id": other["id"], "title": "Look", "photo": format!("{}/a.png", list["id"].as_str().unwrap()) });
+    assert_eq!(reach(&app, &bo, "POST", "tasks", theft).await, 0);
 }
 
 #[tokio::test]
@@ -96,7 +167,7 @@ async fn tells_a_calendar_what_is_due() {
 #[tokio::test]
 async fn serves_its_page_beside_the_api() {
     let backend = Ferrumbase::new(config("postgres://nobody@127.0.0.1:1/none")).unwrap();
-    let site = huddle::site(backend);
+    let site = huddle::extend(backend).router();
     let ask = async |path: &str| {
         let request = Request::get(path).body(Body::empty()).unwrap();
         String::from_utf8(answer(site.clone(), request).await.bytes).unwrap()

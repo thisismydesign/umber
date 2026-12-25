@@ -1,7 +1,7 @@
 // Two people use Huddle in a browser, against a disposable database.
 
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
@@ -40,7 +40,9 @@ after(async () => {
 
 async function visit(name: string, url = stack.url) {
   const context = await browser.newContext({ viewport: { width: 1360, height: 800 } });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: url });
   const page = await context.newPage();
+  page.on("dialog", (dialog) => dialog.accept());
   page.setDefaultTimeout(10_000);
   page.on("pageerror", (error) => problems.push(`${name}: ${error.message}`));
   page.on("console", (line) => {
@@ -58,18 +60,29 @@ async function signUp(page: Page, name: string) {
 }
 
 const task = (page: Page, title: string) => page.locator(".tasks li").filter({ hasText: title });
+const counted = (page: Page, count: string) => page.locator("nav").getByText(count).waitFor();
+/** What a button that copies puts on the clipboard. */
+const copied = async (page: Page, button: "Invite" | "Calendar") => {
+  await page.getByRole("button", { name: button }).click();
+  const what = button === "Invite" ? "Invitation" : "Calendar address";
+  await page.getByText(`${what} copied`).waitFor();
+  return page.evaluate(() => navigator.clipboard.readText());
+};
 const shot = (page: Page, name: string) => page.screenshot({ path: join(shots, `${name}.png`) });
+
+/** Must stay text. */
+const MARKUP = "Pack <img src=x onerror=document.title=1>";
 
 test("starts a list and puts tasks on it", async () => {
   await signUp(ada, "Ada");
   await ada.getByLabel("New list").fill("Trip to Rome");
   await ada.getByRole("button", { name: "Add list" }).click();
-  for (const title of ["Book a train", "Find a flat near Testaccio", "Pack, lightly"]) {
+  for (const title of ["Book a train", "Find a flat near Testaccio", MARKUP]) {
     await ada.getByLabel("New task").fill(title);
     await ada.getByRole("button", { name: "Add", exact: true }).click();
     await task(ada, title).waitFor();
   }
-  await ada.getByText("0/3").waitFor();
+  await counted(ada, "0/3");
 });
 
 test("gives a task notes, a day, somebody and a photo", async () => {
@@ -90,6 +103,11 @@ test("gives a task notes, a day, somebody and a photo", async () => {
     return image.naturalWidth;
   });
   assert.equal(width, 600);
+  await ada.getByRole("button", { name: "Mine" }).click();
+  await task(ada, "Find a flat").waitFor({ state: "detached" });
+  assert.equal(await ada.locator('.tasks li .avatar[title="Ada"]').count(), 1);
+  await ada.getByRole("button", { name: "Open" }).click();
+  await task(ada, "Find a flat").waitFor();
 });
 
 test("lets somebody in by invitation, and nobody without one", async () => {
@@ -97,27 +115,24 @@ test("lets somebody in by invitation, and nobody without one", async () => {
   await bo.getByRole("heading", { name: "Start a list" }).waitFor();
   assert.equal(await bo.locator("nav .list").count(), 0);
   await bo.goto(`${stack.url}/#join=${"0".repeat(32)}`);
-  await bo.reload();
   await bo.getByText("no longer good").waitFor();
-  const code = (await rest(ada, "lists?select=invite_code"))[0].invite_code;
-  await bo.goto(`${stack.url}/#join=${code}`);
-  await bo.reload();
+  await bo.goto(await copied(ada, "Invite"));
   await task(bo, "Book a train").locator("img").waitFor();
   assert.equal(await bo.locator(".people .avatar").count(), 2);
 });
 
 test("shows one what the other did", async () => {
   await task(bo, "Find a flat").getByRole("checkbox").check();
-  await bo.getByText("1/3").waitFor();
-  await bo.getByRole("button", { name: "Pack, lightly" }).click();
+  await counted(bo, "1/3");
+  await bo.getByRole("button", { name: MARKUP }).click();
   await bo.getByLabel("Comment").fill("One bag each?");
   await bo.getByLabel("Comment").press("Enter");
   await bo.getByRole("button", { name: "Cancel" }).click();
   // Nobody reloads anything.
-  await ada.getByText("1/3").waitFor();
+  await counted(ada, "1/3");
   assert.equal(await task(ada, "Find a flat").count(), 0);
-  await task(ada, "Pack, lightly").getByText("1 comment").waitFor();
-  await ada.getByRole("button", { name: "Pack, lightly" }).click();
+  await task(ada, MARKUP).getByText("1 comment").waitFor();
+  await ada.getByRole("button", { name: MARKUP }).click();
   await ada.getByText("One bag each?").waitFor();
   await ada.getByRole("button", { name: "Cancel" }).click();
   await shot(ada, "list");
@@ -140,20 +155,41 @@ test("shows who is here and who is typing", async () => {
 
 test("searches, and hands the list to a calendar", async () => {
   await ada.getByLabel("Search").fill("prices");
-  await task(ada, "Pack, lightly").waitFor({ state: "detached" });
+  await task(ada, MARKUP).waitFor({ state: "detached" });
   assert.equal(await ada.locator(".tasks li").count(), 1);
-  const token = (await rest(ada, "lists?select=calendar_token"))[0].calendar_token;
-  const feed = await fetch(`${stack.url}/functions/v1/calendar/${token}.ics`);
+  const feed = await fetch(await copied(ada, "Calendar"));
   assert.match(await feed.text(), /DTSTART;VALUE=DATE:20270301\r\nSUMMARY:Book a train/);
+  const saving = ada.waitForEvent("download");
+  await ada.getByRole("button", { name: "CSV" }).click();
+  const csv = await readFile(await (await saving).path(), "utf8");
+  assert.match(csv, /^title,notes,done,due\nBook a train,Before the prices go up,f,2027-03-01\n/);
+});
+
+test("puts somebody out for good", async () => {
+  await ada.getByLabel("Search").fill("");
+  const invitation = await copied(ada, "Invite");
+  await ada.getByRole("button", { name: "Remove Bo" }).click();
+  await bo.getByRole("heading", { name: "Start a list" }).waitFor();
+  await bo.goto(invitation);
+  await bo.getByText("no longer good").waitFor();
+  assert.equal(await bo.locator("nav .list").count(), 0);
+  // What Bo said is still there to read.
+  await ada.getByRole("button", { name: MARKUP }).click();
+  await ada.getByText("One bag each?").waitFor();
+  await ada.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await ada.title(), "Huddle");
 });
 
 test("signs out, and in again", async () => {
   await ada.getByRole("button", { name: "Sign out" }).click();
   await ada.getByLabel("Email").fill("ada@example.test");
+  assert.deepEqual(problems.splice(0), []);
   await ada.getByLabel("Password").fill("not it at all");
   await ada.getByRole("button", { name: "Sign in" }).click();
   await ada.getByText("Invalid login credentials").waitFor();
-  problems.splice(0, problems.length, ...problems.filter((line) => !line.includes("400")));
+  const [refusal, ...others] = problems.splice(0);
+  assert.match(refusal, /status of 400/);
+  assert.deepEqual(others, []);
   await ada.getByLabel("Password").fill("a long password");
   await ada.getByRole("button", { name: "Sign in" }).click();
   await task(ada, "Book a train").waitFor();
@@ -205,16 +241,6 @@ test("lets somebody in by mail alone", async () => {
 });
 
 test("asks for nothing that fails", () => assert.deepEqual(problems, []));
-
-/** As the page would, with its own session. */
-const rest = (page: Page, path: string) =>
-  page.evaluate(async (path) => {
-    const stored = Object.keys(localStorage).find((name) => name.endsWith("-auth-token"))!;
-    const { access_token } = JSON.parse(localStorage[stored]);
-    const { key } = await (await fetch("/config.json")).json();
-    const headers = { apikey: key, authorization: `Bearer ${access_token}` };
-    return (await fetch(`/rest/v1/${path}`, { headers })).json();
-  }, path);
 
 /** A picture of a gradient. */
 function png(width: number, height: number): Buffer {

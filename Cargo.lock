@@ -1043,6 +1043,7 @@ dependencies = [
  "ferrumbase-testing",
  "serde_json",
  "tokio",
+ "tracing",
  "tracing-subscriber",
  "uuid",
 ]

@@ -69,6 +69,7 @@ pub struct Ferrumbase {
     addressing: Arc<Addressing>,
     functions: Functions,
     connections: Connections,
+    site: Router,
     shutdown_grace: u32,
 }
 
@@ -109,6 +110,7 @@ impl Ferrumbase {
         let upstreams = config.function_upstreams.into_iter();
         Ok(Self {
             shutdown_grace: config.shutdown_grace,
+            site: Router::new().fallback(no_route),
             context: Context {
                 public_url: config.public_url.clone(),
                 site_url: config.site_url,
@@ -148,6 +150,12 @@ impl Ferrumbase {
         self
     }
 
+    /// Answers every path that is not the API's, such as the application's own pages.
+    pub fn site(mut self, site: Router) -> Self {
+        self.site = site;
+        self
+    }
+
     /// The whole backend as one router, to serve beside an application's own routes.
     ///
     /// [`Ferrumbase::serve`] also takes URLs that should have been percent-encoded, as `data->>key` should; a server
@@ -158,7 +166,7 @@ impl Ferrumbase {
         services
             .nest_service("/functions/v1", self.functions.router(self.jwt))
             .route("/healthz", get(move || health(pool)))
-            .fallback(no_route)
+            .fallback_service(self.site)
             .layer(from_fn_with_state(self.addressing, gateway::address))
             .layer(gateway::cors())
     }

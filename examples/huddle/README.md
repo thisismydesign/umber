@@ -12,7 +12,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker; then open http://127.0.
 | --- | --- |
 | Auth | Accounts and sessions |
 | Mail | With `FERRUMBASE_SMTP_URL` and `FERRUMBASE_MAIL_FROM` set, an address is confirmed by mail, and "Mail me a link" signs in without a password |
-| Row security | A list and all on it, for its members only: `migrations/` |
+| Row security | A list and all on it, for its members only; its owner removes them, and their links with them: `migrations/` |
 | REST | Tasks with who they are for and a count of comments, a computed `progress`, full-text search, CSV |
 | Functions in the database | `join_list`, which an invitation calls |
 | Storage | Photos in a private bucket, by signed link |

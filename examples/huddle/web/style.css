@@ -300,6 +300,14 @@ dialog form {
     border-bottom: 1px solid var(--line);
   }
 }
+button.bare {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.people button + button {
+  margin-left: -6px;
+}
 .avatar.away {
   opacity: 0.35;
 }

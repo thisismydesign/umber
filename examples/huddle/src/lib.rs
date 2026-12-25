@@ -11,20 +11,15 @@ use ferrumbase::{Access, Caller, Context, Ferrumbase};
 use serde_json::json;
 use uuid::Uuid;
 
-/// Mounts the calendar at `/functions/v1/calendar/<token>`.
+/// Mounts the page, and the calendar at `/functions/v1/calendar/<token>`.
 pub fn extend(app: Ferrumbase) -> Ferrumbase {
-    app.function("calendar", Access::Public, |context| {
+    let site = site(app.context());
+    app.site(site).function("calendar", Access::Public, |context| {
         Router::new().route("/{token}", get(calendar)).with_state(context)
     })
 }
 
-/// The page beside the API it uses, on one address.
-pub fn site(app: Ferrumbase) -> Router {
-    let app = extend(app);
-    pages(app.context()).fallback_service(app.router())
-}
-
-fn pages(context: &Context) -> Router {
+fn site(context: &Context) -> Router {
     let config = Json(json!({ "key": context.publishable_key }));
     let typed = |kind: &'static str| [(header::CONTENT_TYPE, kind)];
     let (script, style) = (|| typed("text/javascript"), || typed("text/css"));
@@ -59,7 +54,10 @@ async fn calendar(State(context): State<Context>, Path(token): Path<String>) -> 
             (kind, feed(&name, &tasks)).into_response()
         }
         Ok(None) => (StatusCode::NOT_FOUND, "No such calendar").into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "no calendar");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
     }
 }
 

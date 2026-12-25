@@ -45,8 +45,8 @@ create table public.tasks (
   due date,
   assignee uuid references public.profiles (id) on delete set null,
   created_by uuid default auth.uid() references public.profiles (id) on delete set null,
-  -- The object's name in the `photos` bucket.
-  photo text,
+  -- The object's name in the `photos` bucket; only the list's own, since clearing it removes the object.
+  photo text check (starts_with(photo, list_id::text || '/')),
   created_at timestamptz not null default now(),
   search tsvector generated always as (to_tsvector('simple', title || ' ' || notes)) stored
 );
@@ -66,6 +66,9 @@ create index on public.comments (task_id, id);
 create function public.is_member(list uuid) returns boolean
 language sql stable security definer set search_path = ''
 as $$ select exists (select from public.members where list_id = list and user_id = auth.uid()) $$;
+create function public.owns(list uuid) returns boolean
+language sql stable security definer set search_path = ''
+as $$ select exists (select from public.lists where id = list and owner = auth.uid()) $$;
 create function public.shares_a_list_with(person uuid) returns boolean
 language sql stable security definer set search_path = ''
 as $$
@@ -93,6 +96,16 @@ as $$
   insert into public.members (list_id, user_id)
     select id, auth.uid() from public.lists where invite_code = code on conflict do nothing;
   select * from public.lists where invite_code = code;
+$$;
+
+-- Whoever had the old invitation or calendar address has nothing.
+create function public.renew_links(list uuid) returns void
+language sql security definer set search_path = ''
+as $$
+  update public.lists set
+    invite_code = replace(gen_random_uuid()::text, '-', ''),
+    calendar_token = replace(gen_random_uuid()::text, '-', '')
+  where id = list and owner = auth.uid();
 $$;
 
 -- A computed column: `select=*,progress`.
@@ -123,8 +136,9 @@ create policy "owners remove a list" on public.lists
   for delete to authenticated using (owner = auth.uid());
 create policy "members see each other" on public.members
   for select to authenticated using (public.is_member(list_id));
+-- An owner removes anyone else, and stays.
 create policy "members leave" on public.members
-  for delete to authenticated using (user_id = auth.uid());
+  for delete to authenticated using (case when public.owns(list_id) then user_id <> auth.uid() else user_id = auth.uid() end);
 create policy "members keep the tasks" on public.tasks
   for all to authenticated using (public.is_member(list_id)) with check (public.is_member(list_id));
 create policy "members read the comments" on public.comments
@@ -141,7 +155,7 @@ grant select, delete, insert (id, list_id, title, notes, due, assignee, photo),
 grant select, insert (task_id, body) on public.comments to authenticated;
 grant all on all tables in schema public to service_role;
 revoke all on all functions in schema public from public, anon;
-grant execute on function public.is_member(uuid), public.shares_a_list_with(uuid), public.owns_photo_folder(text),
+grant execute on function public.is_member(uuid), public.owns(uuid), public.renew_links(uuid), public.shares_a_list_with(uuid), public.owns_photo_folder(text),
   public.join_list(text), public.progress(public.lists) to authenticated, service_role;
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

@@ -155,6 +155,7 @@ async function loadLists() {
       .select("id,name,owner,invite_code,calendar_token,progress")
       .order("created_at"),
   );
+  state.list &&= state.lists.find((list) => list.id === state.list.id) ?? state.list;
 }
 
 async function open(id) {
@@ -169,16 +170,25 @@ async function open(id) {
   render();
 }
 
+/** Whether an answer still belongs to what is on screen. */
+const current = () => {
+  const { list, view, search } = state;
+  return () => list.id === state.list?.id && view === state.view && search === state.search;
+};
+
 async function loadMembers() {
+  const wanted = current();
   const query = db
     .from("members")
     .select("user_id,profile:profiles(name)")
     .eq("list_id", state.list.id)
     .order("joined_at");
-  state.members = await ok(query);
+  const members = await ok(query);
+  if (wanted()) state.members = members;
 }
 
 async function loadTasks() {
+  const wanted = current();
   let query = db
     .from("tasks")
     .select("*,assigned:profiles!assignee(name),comments(count)")
@@ -190,14 +200,13 @@ async function loadTasks() {
   if (state.view === "mine") query = query.eq("assignee", state.me.id);
   if (state.search)
     query = query.textSearch("search", state.search, { type: "websearch", config: "simple" });
-  state.tasks = await ok(query);
-  await loadThumbnails();
+  const tasks = await ok(query);
+  await loadThumbnails(tasks);
+  if (wanted()) state.tasks = tasks;
 }
 
-async function loadThumbnails() {
-  const wanted = state.tasks
-    .map((task) => task.photo)
-    .filter((name) => name && !thumbnails.has(name));
+async function loadThumbnails(tasks) {
+  const wanted = tasks.map((task) => task.photo).filter((name) => name && !thumbnails.has(name));
   await Promise.all(
     wanted.map(async (name) => {
       const { data } = await db.storage.from("photos").createSignedUrl(name, 3600);
@@ -226,9 +235,12 @@ function follow(list) {
       state.typing.set(name, setTimeout(over, 2500));
       renderTyping();
     })
-    .on("broadcast", { event: "changed" }, () => {
+    .on("broadcast", { event: "changed" }, async () => {
       report("Realtime", "changed");
-      refreshed().catch(() => {});
+      // Somebody may have been removed, this person among them.
+      await loadLists().catch(() => {});
+      if (!state.lists.some((known) => known.id === list)) return open().catch(() => {});
+      await Promise.all([loadMembers(), refreshed()]).then(render, () => {});
     })
     .subscribe((status) => {
       report("Realtime", `channel ${status}`);
@@ -296,7 +308,25 @@ async function attach(task, file) {
   await ok(db.storage.from("photos").upload(name, file, { contentType: file.type }));
   await ok(db.from("tasks").update({ photo: name }).eq("id", task.id));
   if (task.photo) await db.storage.from("photos").remove([task.photo]);
+  task.photo = name;
   await changed();
+}
+
+/** Out for good: the links they may have kept stop working. */
+async function removeMember({ user_id, profile }) {
+  if (!confirm(`Remove ${profile.name} from ${state.list.name}?`)) return;
+  await ok(db.from("members").delete().match({ list_id: state.list.id, user_id }));
+  await ok(db.rpc("renew_links", { list: state.list.id }));
+  await loadMembers();
+  await changed();
+}
+
+async function leaveList() {
+  if (!confirm(`Leave ${state.list.name}?`)) return;
+  await ok(db.from("members").delete().match({ list_id: state.list.id, user_id: state.me.id }));
+  tell("changed");
+  await loadLists();
+  await open();
 }
 
 async function download() {
@@ -376,9 +406,17 @@ const welcome = () =>
 
 function board() {
   const list = state.list;
-  const people = state.members.map(({ user_id, profile }) =>
-    avatar(user_id, profile.name, state.online.has(user_id)),
-  );
+  const owned = list.owner === state.me.id;
+  const people = state.members.map((member) => {
+    const face = avatar(member.user_id, member.profile.name, state.online.has(member.user_id));
+    if (!owned || member.user_id === list.owner) return face;
+    const remove = () => removeMember(member).catch(() => {});
+    return h(
+      "button",
+      { className: "bare", label: `Remove ${member.profile.name}`, onclick: remove },
+      face,
+    );
+  });
   const add = h(
     "form",
     { className: "row add" },
@@ -444,6 +482,8 @@ function board() {
         "Calendar",
       ),
       h("button", { className: "quiet", onclick: () => download().catch(() => {}) }, "CSV"),
+      !owned &&
+        h("button", { className: "quiet", onclick: () => leaveList().catch(() => {}) }, "Leave"),
     ),
     add,
     h("p", { id: "typing" }),
@@ -479,7 +519,7 @@ async function details(task) {
   const comments = await ok(
     db
       .from("comments")
-      .select("id,body,created_at,by:profiles(id,name)")
+      .select("id,body,author,by:profiles(name)")
       .eq("task_id", task.id)
       .order("id"),
   );
@@ -496,7 +536,12 @@ async function details(task) {
     "ol",
     { className: "comments" },
     comments.map((comment) =>
-      h("li", {}, avatar(comment.by.id, comment.by.name), h("p", {}, comment.body)),
+      h(
+        "li",
+        {},
+        avatar(comment.author, comment.by?.name ?? "Somebody who left"),
+        h("p", {}, comment.body),
+      ),
     ),
   );
   const say = h("input", { placeholder: "Comment, then Enter", label: "Comment", maxLength: 2000 });
@@ -595,6 +640,8 @@ async function start(session) {
 
 const invited = new URLSearchParams(location.hash.slice(1)).get("join");
 if (invited) sessionStorage.setItem("join", invited);
+// An invitation opened in this tab changes nothing but the end of the address.
+addEventListener("hashchange", () => location.hash.startsWith("#join=") && location.reload());
 $("wire-toggle").onclick = () => {
   const hidden = $("wire").classList.toggle("hidden");
   $("wire-toggle").textContent = hidden ? "Show" : "Hide";

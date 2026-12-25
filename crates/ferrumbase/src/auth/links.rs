@@ -15,6 +15,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::error::AuthError;
+use super::oauth::in_fragment;
 use super::pkce::{self, PREFIX};
 use super::sessions::{Device, Issued, OTP, banned};
 use super::users::{NewUser, User, address};
@@ -274,14 +275,12 @@ impl Auth {
                 tx.commit().await?;
                 return Ok(Opened::Half);
             }
-            user.change_address(&mut tx, &user.new_email).await?;
+            user.change_address(&mut tx, &user.new_email, true).await?;
         } else {
             user.forget_tokens(&mut tx).await?;
             // Having the token shows the address is theirs.
             user.confirm_email(&mut tx).await?;
-        }
-        if stored == CONFIRMATION {
-            user.identify(&mut tx, &user.email, true).await?;
+            user.verify_identities(&mut tx).await?;
         }
         let opened = if pkce {
             Opened::Code(pkce::code(&mut tx, user.id, kind).await?)
@@ -434,11 +433,7 @@ pub async fn follow(
         ],
         Ok(Opened::Code(code)) => vec![("code", code)],
         Ok(Opened::Half) => vec![("message", HALF.into())],
-        Err(error) => vec![
-            ("error", error.oauth().into()),
-            ("error_code", error.code.into()),
-            ("error_description", error.message),
-        ],
+        Err(error) => error.told(),
     };
     let address = link.redirect_to.and_then(|wanted| auth.allowed(&wanted));
     let mut address = address.unwrap_or_else(|| auth.site_url.clone());
@@ -446,15 +441,13 @@ pub async fn follow(
         address = with_query(&address, &told);
     }
     if told[0].0 != "code" {
-        let mut fragment = url::form_urlencoded::Serializer::new(String::new());
-        address =
-            format!("{address}#{}", fragment.extend_pairs(told).append_pair("sb", "").finish());
+        address = in_fragment(&address, &told);
     }
     Ok((StatusCode::SEE_OTHER, [(header::LOCATION, address)]).into_response())
 }
 
 /// `address` with these in its query, in place of any of the same name.
-fn with_query(address: &str, pairs: &[(&str, String)]) -> String {
+pub fn with_query(address: &str, pairs: &[(&'static str, String)]) -> String {
     let mut url = url::Url::parse(address).expect("only addresses that can be read are allowed");
     let kept: Vec<(String, String)> = url
         .query_pairs()

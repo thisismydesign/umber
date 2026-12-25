@@ -123,7 +123,15 @@ async fn trades_no_token_from_before_for_a_raised_session() {
     let app = App::with(|config| config.refresh_reuse_interval = 60, |app| app).await;
     let ada = Person::new(&app).await;
     let (factor, secret) = ada.enroll("phone").await;
+    // Somebody else, in a session of hers, is on the way to a provider they mean to add.
+    app.database
+        .run(
+            "insert into auth.flow_state (id, provider_type, authentication_method, linking_target_id)
+             select gen_random_uuid(), 'google', 'oauth', id from auth.users",
+        )
+        .await;
     let raised = ada.verify(&factor, &code(&secret, 0)).await.json();
+    assert_eq!(app.database.scalar("select count(*) from auth.flow_state").await, 0);
     let before = refresh(&app, &ada.session).await;
     assert_eq!(refusal(&before), refused(400, "refresh_token_not_found"));
     let next = refresh(&app, &raised).await;

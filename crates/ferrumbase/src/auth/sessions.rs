@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use rand::RngExt;
@@ -21,6 +21,7 @@ use crate::gateway::ClientAddr;
 const PASSWORD: &str = "password";
 const ANONYMOUS: &str = "anonymous";
 pub const OTP: &str = "otp";
+pub const OAUTH: &str = "oauth";
 pub const TOTP: &str = "totp";
 /// Those that count as a second factor.
 const SECOND: [&str; 4] = [TOTP, "mfa/phone", "mfa/webauthn", "mfa/recovery_code"];
@@ -119,15 +120,18 @@ impl Auth {
     }
 
     pub fn answer(&self, issued: &Issued) -> Response {
-        Json(json!({
+        Json(self.session(issued)).into_response()
+    }
+
+    pub fn session(&self, issued: &Issued) -> Value {
+        json!({
             "access_token": issued.access_token,
             "token_type": "bearer",
             "expires_in": self.jwt_expiry,
             "expires_at": issued.expires_at,
             "refresh_token": issued.refresh_token,
             "user": issued.user,
-        }))
-        .into_response()
+        })
     }
 
     /// GoTrue may have sealed it.
@@ -348,13 +352,15 @@ pub async fn token(
     State(auth): Shared,
     Query(grant): Query<Grant>,
     device: Device,
+    headers: HeaderMap,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
     match grant.grant_type.as_deref() {
         Some("password") => auth.password_grant(&body, device).await,
         Some("refresh_token") => auth.refresh_grant(&body, device).await,
         Some("pkce") => auth.code_grant(&body, device).await,
-        Some("id_token" | "web3") => Err(AuthError::unsupported("This grant type")),
+        Some("id_token") => auth.id_token_grant(&body, &headers, device).await,
+        Some("web3") => Err(AuthError::unsupported("This grant type")),
         _ => {
             let status = StatusCode::BAD_REQUEST;
             Err(AuthError::new(status, "invalid_credentials", "unsupported_grant_type"))
@@ -564,7 +570,7 @@ pub async fn update_self(
         sent.record(&mut tx, &user, &EMAIL_CHANGE, challenge, auth.otp_expiry).await?;
     } else if let Some(email) = email {
         user.not_taken(&mut tx, &email).await?;
-        user.change_address(&mut tx, &email).await?;
+        user.change_address(&mut tx, &email, false).await?;
     }
     let user = user.reload(&mut tx).await?;
     tx.commit().await?;

@@ -1,0 +1,413 @@
+//! Which account somebody another provider vouches for belongs to.
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::error::AuthError;
+use super::mail::CONFIRMATION;
+use super::providers::{Profile, Provider};
+use super::sessions::{self, banned};
+use super::users::{NewUser, User};
+use super::{Auth, Shared, SignedIn, pkce};
+
+/// What became of them.
+enum Admitted {
+    User(User),
+    /// They must open a mail first, which nobody has sent yet. None is for somebody new.
+    Unconfirmed(Option<User>),
+}
+
+fn unverified(provider: &Provider, then: &str) -> AuthError {
+    let message = format!("Unverified email with {}. {then}", provider.name);
+    AuthError::unprocessable("provider_email_needs_verification", message)
+}
+
+fn no_email() -> AuthError {
+    let message = "Error getting user email from external provider";
+    AuthError::new(StatusCode::INTERNAL_SERVER_ERROR, "unexpected_failure", message)
+}
+
+/// Whose identity this is. Whoever asks takes turns with others who do, since there may be no row yet to wait for.
+async fn owner(
+    db: &mut PgConnection,
+    provider: &Provider,
+    profile: &Profile,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1 || ' ' || $2, 0))")
+        .bind(&provider.name)
+        .bind(&profile.subject)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query_scalar(
+        "select user_id from auth.identities where provider = $1 and provider_id = $2",
+    )
+    .bind(&provider.name)
+    .bind(&profile.subject)
+    .fetch_optional(db)
+    .await
+}
+
+async fn held(db: &mut PgConnection, user: Uuid) -> Result<Option<User>, AuthError> {
+    sqlx::query("select from auth.users where id = $1 for no key update")
+        .bind(user)
+        .execute(&mut *db)
+        .await?;
+    let user = User::by_id(db, user).await?;
+    match user.as_ref().is_some_and(User::is_banned) {
+        true => Err(AuthError { status: StatusCode::FORBIDDEN, ..banned() }),
+        false => Ok(user),
+    }
+}
+
+impl User {
+    async fn add_identity(
+        &self,
+        db: &mut PgConnection,
+        provider: &Provider,
+        profile: &Profile,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "insert into auth.identities (provider_id, user_id, provider, identity_data,
+               last_sign_in_at, created_at, updated_at)
+             values ($1, $2, $3, $4, now(), now(), now())
+             on conflict (provider_id, provider) do update set identity_data = excluded.identity_data,
+               last_sign_in_at = now(), updated_at = now()",
+        )
+        .bind(&profile.subject)
+        .bind(self.id)
+        .bind(&provider.name)
+        .bind(sqlx::types::Json(&profile.claims))
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    /// Notes what they can sign in with, the first of it first.
+    pub async fn update_providers(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "update auth.users set raw_app_meta_data = coalesce(raw_app_meta_data, '{}')
+               || jsonb_build_object('provider', providers->0, 'providers', providers)
+             from (
+               select jsonb_agg(provider order by since, provider) as providers from (
+                 select provider, min(created_at) as since from auth.identities
+                 where user_id = $1 group by provider
+               ) each
+             ) them
+             where id = $1 and providers is not null",
+        )
+        .bind(self.id)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    /// Leaves whoever `profile` is as the only one who can sign in: nobody showed that the rest was theirs.
+    async fn hand_over(
+        &self,
+        db: &mut PgConnection,
+        provider: &Provider,
+        profile: &Profile,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "with others as (
+               delete from auth.identities where user_id = $1 and (provider, provider_id) <> ($2, $3)
+             )
+             update auth.users set encrypted_password = '', email_change = '',
+               email_change_confirm_status = 0, raw_user_meta_data = $4 where id = $1",
+        )
+        .bind(self.id)
+        .bind(&provider.name)
+        .bind(&profile.subject)
+        .bind(sqlx::types::Json(&profile.claims))
+        .execute(&mut *db)
+        .await?;
+        self.forget_tokens(db).await?;
+        sessions::end(db, self.id, None).await
+    }
+}
+
+impl Auth {
+    /// The account of whoever `profile` is, or `target`, who adds them to theirs. Everything is written, but not yet
+    /// committed.
+    pub async fn enter(
+        &self,
+        provider: &Provider,
+        profile: &Profile,
+        target: Option<Uuid>,
+        return_to: &str,
+    ) -> Result<(Transaction<'static, Postgres>, User), AuthError> {
+        let mut tx = self.pool.begin().await?;
+        let admitted = match target {
+            Some(target) => Admitted::User(self.link(&mut tx, target, provider, profile).await?),
+            None => self.admit(&mut tx, provider, profile).await?,
+        };
+        let known = match admitted {
+            Admitted::User(user) => return Ok((tx, user)),
+            Admitted::Unconfirmed(known) => known,
+        };
+        tx.rollback().await?;
+        let email = known.as_ref().map(|user| user.email.clone());
+        let email =
+            email.or(profile.email().map(|email| email.address.clone())).unwrap_or_default();
+        let _claim = self.mailer()?.claim(&email)?;
+        let (user, new) = match known {
+            Some(user) => (user, None),
+            None => {
+                let (user, new) = newcomer(provider, profile, &email).rehearse(&self.pool).await?;
+                (user, Some(new))
+            }
+        };
+        self.post(&user, new, &CONFIRMATION, None, return_to).await?;
+        let then = format!("A confirmation email has been sent to your {} email", provider.name);
+        Err(unverified(provider, &then))
+    }
+
+    async fn admit(
+        &self,
+        db: &mut PgConnection,
+        provider: &Provider,
+        profile: &Profile,
+    ) -> Result<Admitted, AuthError> {
+        let verified = profile.emails.iter().filter(|email| email.verified);
+        let verified: Vec<&str> = verified.map(|email| email.address.as_str()).collect();
+        let first = profile.email().map(|email| email.address.as_str()).unwrap_or_default();
+        let user = match owner(db, provider, profile).await? {
+            Some(owner) => Some(held(db, owner).await?.ok_or_else(AuthError::no_user)?),
+            // Only an address that both the provider and the account answer for says they are the same person.
+            None => {
+                let same: Option<Uuid> = sqlx::query_scalar(
+                    "select id from auth.users
+                     where not is_sso_user and deleted_at is null and id in (
+                       select id from auth.users where email = any($1) and not is_sso_user
+                       union all
+                       select user_id from auth.identities
+                       where email = any($1) and identity_data->>'email_verified' = 'true'
+                     ) and (email = any($1) or email_confirmed_at is not null)
+                     order by email is not distinct from $2 desc, email = any($1) desc nulls last, created_at
+                     limit 1",
+                )
+                .bind(&verified)
+                .bind(first)
+                .fetch_optional(&mut *db)
+                .await?;
+                match same {
+                    Some(same) => {
+                        let user = held(db, same).await?.ok_or_else(AuthError::no_user)?;
+                        self.proven(db, &user, &verified, provider).await?;
+                        Some(user)
+                    }
+                    None => None,
+                }
+            }
+        };
+        let Some(user) = user else {
+            return self.admit_newcomer(db, provider, profile).await;
+        };
+        let pending = !user.email.is_empty() && user.email_confirmed_at.is_none();
+        if pending && self.confirms() && !verified.contains(&user.email.as_str()) {
+            return Ok(Admitted::Unconfirmed(Some(user)));
+        }
+        user.add_identity(db, provider, profile).await?;
+        if pending {
+            user.hand_over(db, provider, profile).await?;
+            user.confirm_email(db).await?;
+        }
+        user.merge_metadata(db, None, Some(&profile.claims)).await?;
+        user.update_providers(db).await?;
+        Ok(Admitted::User(user.reload(db).await?))
+    }
+
+    async fn admit_newcomer(
+        &self,
+        db: &mut PgConnection,
+        provider: &Provider,
+        profile: &Profile,
+    ) -> Result<Admitted, AuthError> {
+        self.open_to_signup()?;
+        let new = match profile.email() {
+            Some(email) => {
+                if !email.verified {
+                    if User::by_email(db, &email.address).await?.is_some() {
+                        let then =
+                            format!("Verify the email with {} in order to sign in", provider.name);
+                        return Err(unverified(provider, &then));
+                    }
+                    if self.confirms() {
+                        return Ok(Admitted::Unconfirmed(None));
+                    }
+                }
+                NewUser { confirmed: true, ..newcomer(provider, profile, &email.address) }
+            }
+            None if provider.email_optional => newcomer(provider, profile, ""),
+            None => return Err(no_email()),
+        };
+        Ok(Admitted::User(new.create(db).await?))
+    }
+
+    /// An address is only somebody's once a mail, a provider or an administrator said so. How it came to be confirmed is
+    /// not known: whoever signed up while no mail was sent may have anyone's.
+    async fn proven(
+        &self,
+        db: &mut PgConnection,
+        user: &User,
+        verified: &[&str],
+        provider: &Provider,
+    ) -> Result<(), AuthError> {
+        // One that waits to be confirmed is handed over instead.
+        if user.email_confirmed_at.is_none() {
+            return Ok(());
+        }
+        let proven: bool = sqlx::query_scalar(
+            "select exists (select from auth.identities where user_id = $1 and email = any($2)
+               and identity_data->>'email_verified' = 'true')",
+        )
+        .bind(user.id)
+        .bind(verified)
+        .fetch_one(db)
+        .await?;
+        let message = format!(
+            "There is an account with this email address already. Sign in to it to link {}",
+            provider.name
+        );
+        proven.then_some(()).ok_or_else(|| AuthError::unprocessable("email_exists", message))
+    }
+
+    async fn link(
+        &self,
+        db: &mut PgConnection,
+        target: Uuid,
+        provider: &Provider,
+        profile: &Profile,
+    ) -> Result<User, AuthError> {
+        // First, as when somebody signs in, who then waits for the user.
+        let owner = owner(db, provider, profile).await?;
+        let user = held(db, target).await?.ok_or_else(|| {
+            AuthError::unprocessable("user_not_found", "Linking target user not found")
+        })?;
+        if let Some(owner) = owner {
+            let whose = if owner == user.id { "" } else { " to another user" };
+            let message = format!("Identity is already linked{whose}");
+            return Err(AuthError::unprocessable("identity_already_exists", message));
+        }
+        user.add_identity(db, provider, profile).await?;
+        if user.email.is_empty() {
+            let email = match profile.email() {
+                Some(email) if email.verified || !self.confirms() => Some(&email.address),
+                Some(_) => {
+                    let then =
+                        format!("Verify the email with {} in order to link it", provider.name);
+                    return Err(unverified(provider, &then));
+                }
+                None if provider.email_optional => None,
+                None => return Err(no_email()),
+            };
+            sqlx::query("update auth.users set email = $2, is_anonymous = false where id = $1")
+                .bind(user.id)
+                .bind(email)
+                .execute(&mut *db)
+                .await?;
+            if email.is_some() {
+                user.confirm_email(db).await?;
+            }
+        }
+        user.update_providers(db).await?;
+        user.reload(db).await
+    }
+
+    /// Whether they may change what they sign in with.
+    pub(super) fn may_link(&self, signed_in: &SignedIn) -> Result<(), AuthError> {
+        if !self.manual_linking {
+            let message = "Manual linking is disabled";
+            return Err(AuthError::new(StatusCode::NOT_FOUND, "manual_linking_disabled", message));
+        }
+        if signed_in.user.has_factor() && !signed_in.aal2 {
+            let message = "AAL2 session is required to change identities when MFA is enabled.";
+            return Err(AuthError::new(StatusCode::UNAUTHORIZED, "insufficient_aal", message));
+        }
+        Ok(())
+    }
+}
+
+impl Auth {
+    /// The same, asked where the link is written, and held until it is: what ends a session may have come between.
+    pub(super) async fn may_still_link(
+        &self,
+        db: &mut PgConnection,
+        signed_in: &SignedIn,
+    ) -> Result<(), AuthError> {
+        let user = held(db, signed_in.user.id).await?.ok_or_else(AuthError::no_session)?;
+        let aal2 = sessions::alive(db, signed_in.session, user.id).await? && signed_in.aal2;
+        self.may_link(&SignedIn { user, session: signed_in.session, aal2 })
+    }
+}
+
+/// Theirs is all that is known of them.
+fn newcomer<'a>(provider: &'a Provider, profile: &'a Profile, email: &'a str) -> NewUser<'a> {
+    NewUser {
+        email,
+        by: Some((&provider.name, &profile.subject)),
+        user_metadata: Some(&profile.claims),
+        ..NewUser::default()
+    }
+}
+
+pub async fn unlink(
+    State(auth): Shared,
+    signed_in: SignedIn,
+    Path(id): Path<String>,
+) -> Result<Response, AuthError> {
+    auth.may_link(&signed_in)?;
+    let id: Uuid = id.parse().map_err(|_| {
+        let message = "identity_id must be an UUID";
+        AuthError::new(StatusCode::NOT_FOUND, "validation_failed", message)
+    })?;
+    let mut tx = auth.pool.begin().await?;
+    let user = held(&mut tx, signed_in.user.id).await?.ok_or_else(AuthError::no_user)?;
+    let identities = user.identities.as_ref().and_then(Value::as_array).cloned();
+    let (gone, kept): (Vec<_>, Vec<_>) = identities
+        .unwrap_or_default()
+        .into_iter()
+        .partition(|identity| identity["identity_id"] == json!(id));
+    if gone.len() + kept.len() <= 1 {
+        let message = "User must have at least 1 identity after unlinking";
+        return Err(AuthError::unprocessable("single_identity_not_deletable", message));
+    }
+    if gone.is_empty() {
+        return Err(AuthError::unprocessable("identity_not_found", "Identity doesn't exist"));
+    }
+    sqlx::query("delete from auth.identities where id = $1").bind(id).execute(&mut *tx).await?;
+    if !user.email.is_empty() && !kept.iter().any(|identity| identity["email"] == user.email) {
+        let email: Option<String> = sqlx::query_scalar(
+            "select email from auth.identities i
+             where user_id = $1 and identity_data->>'email_verified' = 'true' and not exists (
+               select from auth.users u where u.email = i.email and u.id <> $1 and not is_sso_user
+             ) order by created_at limit 1",
+        )
+        .bind(user.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let email = email.ok_or_else(|| {
+            let message = "Unable to unlink identity due to email conflict";
+            AuthError::unprocessable("email_conflict_identity_not_deletable", message)
+        })?;
+        sqlx::query(
+            "update auth.users set email = $2, email_change = '', email_change_confirm_status = 0,
+               updated_at = now() where id = $1",
+        )
+        .bind(user.id)
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
+        // They show whose the old address is.
+        user.forget_tokens(&mut tx).await?;
+        pkce::forget(&mut tx, user.id).await?;
+    }
+    user.update_providers(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!({})).into_response())
+}

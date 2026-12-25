@@ -3,17 +3,22 @@
 mod error;
 mod factors;
 mod guesses;
+mod identities;
 mod limiter;
 mod links;
 mod mail;
+mod oauth;
+mod oidc;
 mod passwords;
 mod pkce;
+mod providers;
 mod requests;
 mod sealed;
 mod sessions;
 mod templates;
 mod totp;
 mod users;
+mod web;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,7 +26,7 @@ use std::time::{Duration, Instant};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
@@ -43,6 +48,7 @@ use sessions::Device;
 use users::User;
 
 pub use mail::Mail;
+pub use providers::OAuthProviders;
 pub use sealed::EncryptionKeys;
 
 /// How long attempts to sign in count against an address.
@@ -75,6 +81,8 @@ pub struct Auth {
     totp_verify: bool,
     max_factors: u32,
     encryption_keys: EncryptionKeys,
+    providers: OAuthProviders,
+    manual_linking: bool,
 }
 
 type Shared = State<Arc<Auth>>;
@@ -103,6 +111,8 @@ impl Auth {
             totp_verify: config.mfa_totp_verify,
             max_factors: config.mfa_max_factors,
             encryption_keys: config.encryption_keys.clone(),
+            providers: config.oauth_providers.clone(),
+            manual_linking: config.enable_manual_linking,
         }
     }
 
@@ -116,12 +126,16 @@ impl Auth {
             .route("/invite", post(requests::invite))
             .route("/reauthenticate", get(requests::reauthenticate))
             .route("/user", get(sessions::read_self).put(sessions::update_self))
+            .route("/callback", get(oauth::callback).post(oauth::callback))
+            .route("/token", post(sessions::token))
             .route_layer(from_fn(requests::to_the_end))
+            .route("/authorize", get(oauth::authorize))
+            .route("/user/identities/authorize", get(oauth::link))
+            .route("/user/identities/{id}", delete(identities::unlink))
             .route("/health", get(health))
             .route("/settings", get(settings))
             // Sessions are signed with a shared secret, which has no public half to publish.
             .route("/.well-known/jwks.json", get(async || Json(json!({ "keys": [] }))))
-            .route("/token", post(sessions::token))
             .route("/logout", post(sessions::logout))
             .route(
                 "/verify",
@@ -143,8 +157,9 @@ impl Auth {
             .route("/factors/{id}", delete(factors::unenroll))
             .route("/factors/{id}/challenge", post(factors::challenge))
             .route("/factors/{id}/verify", post(factors::verify));
-        for path in ["/authorize", "/callback", "/user/identities/authorize"] {
-            router = router.route(path, any(async || AuthError::unsupported("OAuth")));
+        for path in ["/admin/custom-providers", "/admin/custom-providers/{*rest}"] {
+            let refuse = async || AuthError::unsupported("Changing providers while running");
+            router = router.route(path, any(refuse));
         }
         for path in ["/factors/recovery-codes", "/factors/recovery-codes/{*rest}"] {
             router = router.route(path, any(async || AuthError::unsupported("Recovery codes")));
@@ -178,8 +193,41 @@ async fn health() -> Json<Value> {
 }
 
 async fn settings(State(auth): Shared) -> Json<Value> {
+    let known = [
+        "apple",
+        "azure",
+        "bitbucket",
+        "discord",
+        "facebook",
+        "figma",
+        "fly",
+        "github",
+        "gitlab",
+        "google",
+        "kakao",
+        "keycloak",
+        "linkedin",
+        "linkedin_oidc",
+        "notion",
+        "phone",
+        "slack",
+        "slack_oidc",
+        "snapchat",
+        "spotify",
+        "twitch",
+        "twitter",
+        "workos",
+        "zoom",
+    ];
+    let mut external = json!({ "email": true, "anonymous_users": auth.enable_anonymous });
+    for name in known {
+        external[name] = json!(false);
+    }
+    for name in auth.providers.names() {
+        external[name] = json!(true);
+    }
     Json(json!({
-        "external": { "email": true, "phone": false, "anonymous_users": auth.enable_anonymous },
+        "external": external,
         "disable_signup": !auth.enable_signup,
         "mailer_autoconfirm": !auth.confirms(),
         "phone_autoconfirm": false,
@@ -210,9 +258,8 @@ impl<S: Send + Sync> FromRequest<S> for Input {
 }
 
 /// The claims of the token a request brings.
-fn claims(parts: &Parts, auth: &Auth) -> Result<Value, AuthError> {
-    let token = parts
-        .headers
+fn claims(headers: &HeaderMap, auth: &Auth) -> Result<Value, AuthError> {
+    let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
         .ok_or_else(|| {
@@ -230,7 +277,9 @@ impl FromRequestParts<Arc<Auth>> for Admin {
 
     async fn from_request_parts(parts: &mut Parts, auth: &Arc<Auth>) -> Result<Self, AuthError> {
         // A token that is no good is as little an administrator's as a user's is.
-        match claims(parts, auth).ok().and_then(|claims| claims["role"].as_str().map(str::to_owned))
+        match claims(&parts.headers, auth)
+            .ok()
+            .and_then(|claims| claims["role"].as_str().map(str::to_owned))
         {
             Some(role) if role == "service_role" => Ok(Self),
             _ => Err(AuthError::new(StatusCode::FORBIDDEN, "not_admin", "User not allowed")),
@@ -250,7 +299,13 @@ impl FromRequestParts<Arc<Auth>> for SignedIn {
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, auth: &Arc<Auth>) -> Result<Self, AuthError> {
-        let claims = claims(parts, auth)?;
+        Self::read(auth, &parts.headers).await
+    }
+}
+
+impl SignedIn {
+    async fn read(auth: &Auth, headers: &HeaderMap) -> Result<Self, AuthError> {
+        let claims = claims(headers, auth)?;
         let id = |claim: &str| claims[claim].as_str().and_then(|id| id.parse::<Uuid>().ok());
         let user = id("sub").ok_or_else(|| {
             let message = "invalid claim: missing sub claim";

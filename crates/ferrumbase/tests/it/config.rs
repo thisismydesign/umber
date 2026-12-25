@@ -55,6 +55,7 @@ fn reads_every_variable() {
         ("FERRUMBASE_OTP_EXPIRY", "120"),
         ("FERRUMBASE_MIN_PASSWORD_LENGTH", "12"),
         ("FERRUMBASE_ENABLE_SIGNUP", "true"),
+        ("FERRUMBASE_ENABLE_MANUAL_LINKING", "true"),
         ("FERRUMBASE_AUTH_RATE_LIMIT", "7"),
         ("FERRUMBASE_TRUST_FORWARDED_FOR", "true"),
         ("FERRUMBASE_FILE_SIZE_LIMIT", "1024"),
@@ -88,7 +89,7 @@ fn reads_every_variable() {
     assert_eq!(config.shutdown_grace, 4);
     assert_eq!((config.refresh_reuse_interval, config.otp_expiry), (5, 120));
     assert_eq!((config.min_password_length, config.auth_rate_limit), (12, 7));
-    assert!(config.enable_signup && config.trust_forwarded_for);
+    assert!(config.enable_signup && config.enable_manual_linking && config.trust_forwarded_for);
     assert_eq!(config.file_size_limit, 1024);
     assert_eq!((config.resumable_expiry, config.resumable_limit), (60, 4096));
     assert_eq!((config.realtime_max_connections, config.realtime_max_events), (8, 9));

@@ -98,6 +98,22 @@ const avatar = (id, name, here = true) =>
     initials(name),
   );
 
+/** A button for each provider the server knows, beside the ways in of its own. */
+function providers(text, go) {
+  const own = ["email", "phone", "anonymous_users"];
+  const names = { github: "GitHub", gitlab: "GitLab" };
+  const known = Object.keys(settings.external).filter((name) => settings.external[name]);
+  const title = (name) => names[name] ?? name[0].toUpperCase() + name.slice(1);
+  return known
+    .filter((name) => !own.includes(name))
+    .map((provider) => {
+      const options = { redirectTo: location.href };
+      const onclick = () => ok(go({ provider, options })).catch(() => {});
+      const label = `${text} ${title(provider.replace("custom:", ""))}`;
+      return h("button", { type: "button", className: "quiet", onclick }, label);
+    });
+}
+
 function signIn() {
   const form = h("form", { className: "card" });
   const field = (name, type, label, extra = {}) =>
@@ -143,6 +159,7 @@ function signIn() {
       !settings.disable_signup && button("up", "Create account"),
       !settings.mailer_autoconfirm && button("link", "Mail me a link"),
       settings.external.anonymous_users && button("guest", "Look around as a guest"),
+      providers("Sign in with", (wanted) => db.auth.signInWithOAuth(wanted)),
     ),
   );
   $("app").replaceChildren(form);
@@ -472,6 +489,7 @@ function keep() {
       "div",
       { className: "row" },
       h("button", {}, "Keep it"),
+      providers("Keep it with", (wanted) => db.auth.linkIdentity(wanted)),
       h(
         "button",
         { type: "button", className: "quiet", onclick: () => $("task").close() },
@@ -867,7 +885,14 @@ async function start(session) {
   await open(joined?.id);
 }
 
-const invited = new URLSearchParams(location.hash.slice(1)).get("join");
+const told = new URLSearchParams(location.hash.slice(1));
+// Why somebody who went to a provider, or opened a link, is not signed in.
+if (told.has("error")) {
+  toast(told.get("error_description") || "That did not work.");
+  // Left there, it would come back with the next try.
+  history.replaceState(null, "", location.pathname);
+}
+const invited = told.get("join");
 // A link in a mail opens another tab.
 if (invited) localStorage.setItem("join", invited);
 // An invitation opened in this tab changes nothing but the end of the address.

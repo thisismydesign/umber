@@ -1,11 +1,12 @@
 //! PKCE: a link brings a code instead of a session, and the code is worth nothing without the secret that the client
 //! which asked for the link kept to itself.
 
+use axum::Json;
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -22,8 +23,8 @@ const EXPIRY: f64 = 300.0;
 
 /// What a client shows of its secret when it asks for a link.
 pub struct Challenge<'a> {
-    challenge: &'a str,
-    method: String,
+    pub challenge: &'a str,
+    pub method: String,
 }
 
 impl<'a> Challenge<'a> {
@@ -112,10 +113,12 @@ pub async fn code(db: &mut PgConnection, user: Uuid, kind: &str) -> Result<Strin
     })
 }
 
-/// Ends the codes that links have brought `user` and nobody has traded yet.
+/// Ends the codes that links have brought `user` and nobody has traded yet, and what would add a provider to their
+/// account.
 pub async fn forget(db: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "delete from auth.flow_state where user_id = $1 and auth_code_issued_at is not null",
+        "delete from auth.flow_state
+         where (user_id = $1 and auth_code_issued_at is not null) or linking_target_id = $1",
     )
     .bind(user)
     .execute(db)
@@ -147,16 +150,18 @@ impl Auth {
         .bind(code)
         .execute(&mut *tx)
         .await?;
-        let flow: Option<(Uuid, Option<Uuid>, String, String, String, bool)> = sqlx::query_as(
+        type Row = (Uuid, Option<Uuid>, String, String, String, bool, [String; 2]);
+        let flow: Option<Row> = sqlx::query_as(
             "select id, user_id, code_challenge, code_challenge_method::text, authentication_method,
-               coalesce(auth_code_issued_at > now() - make_interval(secs => $2), false)
+               coalesce(auth_code_issued_at > now() - make_interval(secs => $2), false),
+               array[coalesce(provider_access_token, ''), coalesce(provider_refresh_token, '')]
              from auth.flow_state where auth_code = $1 and code_challenge is not null for update",
         )
         .bind(code)
         .bind(EXPIRY)
         .fetch_optional(&mut *tx)
         .await?;
-        let (flow, user, challenge, hashing, method, fresh) = flow.ok_or_else(missing)?;
+        let (flow, user, challenge, hashing, method, fresh, theirs) = flow.ok_or_else(missing)?;
         if !fresh {
             let message = "invalid flow state, flow state has expired";
             return Err(AuthError::unprocessable("flow_state_expired", message));
@@ -176,6 +181,12 @@ impl Auth {
         let user = User::by_id(&mut tx, user.unwrap_or_default()).await?.ok_or_else(missing)?;
         let issued = self.open_session(&mut tx, &user, &method, &device).await?;
         tx.commit().await?;
-        Ok(self.answer(&issued))
+        let mut session = self.session(&issued);
+        for (name, token) in ["provider_token", "provider_refresh_token"].into_iter().zip(theirs) {
+            if !token.is_empty() {
+                session[name] = json!(token);
+            }
+        }
+        Ok(Json(session).into_response())
     }
 }

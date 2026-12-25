@@ -12,7 +12,7 @@ const PASSWORD: &str = "a long password";
 
 /// The mails given to a server that takes everything, and all it was told.
 #[derive(Clone, Default)]
-struct Sink {
+pub struct Sink {
     mails: Arc<Mutex<Vec<String>>>,
     lines: Arc<Mutex<String>>,
     /// Mails under way, now and at most.
@@ -20,7 +20,7 @@ struct Sink {
 }
 
 impl Sink {
-    async fn listen(&self) -> String {
+    pub async fn listen(&self) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let sink = self.clone();
@@ -71,12 +71,12 @@ impl Sink {
         Ok(())
     }
 
-    fn all(&self) -> Vec<String> {
+    pub fn all(&self) -> Vec<String> {
         self.mails.lock().unwrap().clone()
     }
 
     /// The last mail's link, below the server's own address.
-    fn link(&self) -> String {
+    pub fn link(&self) -> String {
         let mail = self.all().pop().unwrap().replace("=\r\n", "").replace("=3D", "=");
         let link = mail.split("href=\"http://127.0.0.1:8000").nth(1).unwrap();
         link.split('"').next().unwrap().replace("&amp;", "&")

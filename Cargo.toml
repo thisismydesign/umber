@@ -23,6 +23,7 @@ futures-util = "0.3"
 gif = "0.14"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "rustls-native-certs"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png"] }
 image-webp = "0.2"
@@ -39,6 +40,7 @@ postrust-engine = "=4.0.0"
 qrcodegen = "1"
 rand = "0.10"
 ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"

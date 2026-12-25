@@ -26,6 +26,12 @@ after(async () => {
   rmSync(files, { recursive: true, force: true });
 });
 
+async function query(url: string, sql: string, values: unknown[] = []) {
+  const client = new pg.Client(url);
+  await client.connect();
+  return client.query(sql, values).finally(() => client.end());
+}
+
 test("users, sessions, rows, files and links come along", async () => {
   const supabase = await start("supabase");
   stacks.push(supabase);
@@ -36,6 +42,16 @@ test("users, sessions, rows, files and links come along", async () => {
     email_confirm: true,
     user_metadata: { name: "Ada" },
   });
+  // Somebody who opened the mail when GoTrue did not note it yet.
+  const old = "old@example.test";
+  assert.equal(
+    (await admin.auth.admin.createUser({ email: old, email_confirm: true })).error,
+    null,
+  );
+  await query(
+    supabase.databaseUrl,
+    `update auth.users set confirmation_sent_at = email_confirmed_at - interval '1 minute' where email = '${old}'`,
+  );
   const db = createClient(supabase.url, supabase.publishableKey, options);
   const { data } = await db.auth.signInWithPassword({ email, password });
   await db.from("lists").insert({ title: "Kept", tags: ["a"] });
@@ -44,14 +60,12 @@ test("users, sessions, rows, files and links come along", async () => {
   const link = (await db.storage.from("images").createSignedUrl(path, 600)).data!.signedUrl;
 
   // The stack comes with authenticators switched off, so this one was set up before.
-  const database = new pg.Client(supabase.databaseUrl);
-  await database.connect();
-  await database.query(
+  await query(
+    supabase.databaseUrl,
     `insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret)
      values (gen_random_uuid(), $1, 'totp', 'verified', now(), now(), $2)`,
     [made.data.user!.id, secret],
   );
-  await database.end();
 
   const ours = await start("native");
   stacks.push(ours);
@@ -64,9 +78,19 @@ test("users, sessions, rows, files and links come along", async () => {
       TARGET_DATABASE_URL: ours.databaseUrl,
       SOURCE_STORAGE_DIR: files,
       TARGET_STORAGE_DIR: ours.storageDir,
+      TRUST_CONFIRMED_ADDRESSES: "1",
     },
     stdio: "inherit",
   });
+
+  const shown = await query(
+    ours.databaseUrl,
+    "select email, identity_data->>'email_verified' = 'true' as shown from auth.identities order by email",
+  );
+  assert.deepEqual(shown.rows, [
+    { email, shown: false },
+    { email: old, shown: true },
+  ]);
 
   const moved = createClient(ours.url, ours.publishableKey, options);
   const signedIn = await moved.auth.signInWithPassword({ email, password });

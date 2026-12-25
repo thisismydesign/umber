@@ -1,0 +1,438 @@
+// Signing in with other providers, all of which one server here plays.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type Bench, onBoth, refusal } from "../lib/auth.ts";
+import { claims } from "../lib/claims.ts";
+import type { Person } from "../lib/provider.ts";
+
+const password = "a long password";
+const BUILT_IN = ["github", "gitlab", "discord", "facebook", "keycloak", "azure"];
+const HOME = "http://localhost:3000";
+
+type Client = ReturnType<Bench["client"]>;
+
+/** A client that keeps its secrets as a server does in cookies. */
+function browser(bench: Bench) {
+  const kept = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+    removeItem: (key: string) => void kept.delete(key),
+  };
+  return bench.client({ flowType: "pkce", storage });
+}
+
+const hop = async (address: string) => {
+  const response = await fetch(address, { redirect: "manual" });
+  return { status: response.status, to: response.headers.get("location") ?? "" };
+};
+const read = (address: string) => ({
+  asked: Object.fromEntries(new URL(address).searchParams),
+  told: Object.fromEntries(new URLSearchParams(new URL(address).hash.slice(1))),
+});
+
+/** Where a provider sends whoever followed `address` to it. */
+async function visit(address: string) {
+  const sent = await hop(address);
+  assert.equal(sent.status, 302);
+  return (await hop(sent.to)).to;
+}
+
+/** From the button to where it all ends. */
+async function go(bench: Bench, provider: string, person: Person, db?: Client, more = {}) {
+  const options = { skipBrowserRedirect: true, queryParams: { login_hint: person.id }, ...more };
+  const { data, error } = await (db ?? bench.client()).auth.signInWithOAuth({
+    provider: provider as "github",
+    options,
+  });
+  assert.equal(error, null);
+  const back = await visit(data.url!);
+  const end = await hop(back);
+  assert.equal(end.status, 302);
+  return { back, to: end.to, ...read(end.to) };
+}
+
+async function enter(bench: Bench, provider: string, person: Person) {
+  const { told } = await go(bench, provider, person);
+  const { data, error } = await bench.client().auth.getUser(told.access_token);
+  assert.equal(error, null, told.error_description);
+  return { told, user: data.user! };
+}
+
+const names = (user: { identities?: { provider: string }[] }) =>
+  user.identities!.map((identity) => identity.provider);
+
+onBoth(
+  "signing in with a provider",
+  { signup: true, linking: true, mail: { frequency: 0 }, providers: BUILT_IN },
+  (bench) => {
+    for (const provider of BUILT_IN) {
+      test(provider, async () => {
+        const person = bench.provider.add({ email: bench.anyEmail() });
+        const { told, user } = await enter(bench, provider, person);
+        assert.match(told.provider_token, new RegExp(`^${provider}-`));
+        assert.equal(told.provider_refresh_token, "for later");
+        assert.equal(told.token_type, "bearer");
+        assert.equal(claims(told.access_token).amr[0].method, "oauth");
+
+        assert.equal(user.email, person.email);
+        assert.ok(user.email_confirmed_at);
+        assert.equal(user.is_anonymous, false);
+        assert.deepEqual(user.app_metadata, { provider, providers: [provider] });
+        assert.equal(user.user_metadata.sub, person.id);
+        assert.equal(user.user_metadata.email_verified, true);
+        const [identity] = user.identities!;
+        assert.equal(identity.id, person.id);
+        if (provider !== "azure") {
+          const own = bench.provider.url;
+          const picture = `${own}/${person.id}.png`;
+          const moving = `https://cdn.discordapp.com/avatars/${person.id}/a_1.gif`;
+          const common = {
+            ...{ sub: person.id, provider_id: person.id, name: "Gil", full_name: "Gil" },
+            ...{ email: person.email, email_verified: true, phone_verified: false },
+          };
+          const expected: Record<string, object> = {
+            github: {
+              ...{ ...common, iss: `${own}/github/api/v3`, avatar_url: picture },
+              ...{ user_name: "gil", preferred_username: "gil" },
+            },
+            gitlab: { ...common, iss: `${own}/gitlab`, avatar_url: picture, picture },
+            discord: {
+              ...{ ...common, iss: `${own}/discord/api`, name: "Gil#0007" },
+              ...{ avatar_url: moving, picture: moving, custom_claims: { global_name: "Gil!" } },
+            },
+            facebook: {
+              ...{ ...common, name: "Gil Smith", full_name: "Gil Smith", nickname: "Gil" },
+              iss: `${own}/facebook/me?fields=email,first_name,last_name,name,picture`,
+              ...{ slug: "Gil", avatar_url: picture, picture },
+            },
+            keycloak: {
+              ...{ ...common, iss: `${own}/keycloak`, custom_claims: { groups: ["staff"] } },
+            },
+          };
+          assert.deepEqual(identity.identity_data, expected[provider]);
+          assert.deepEqual(user.user_metadata, expected[provider]);
+        }
+        // The same person the next time.
+        assert.equal((await enter(bench, provider, person)).user.id, user.id);
+      });
+    }
+
+    test("what a provider is asked", async () => {
+      const person = bench.provider.add();
+      await go(bench, "github", person, undefined, {
+        ...{ scopes: "repo gist", redirectTo: "http://localhost:4000/callback" },
+        queryParams: { login_hint: person.id, prompt: "consent", client_id: "another" },
+      });
+      const asked = bench.provider.asked;
+      assert.equal(asked.get("prompt"), "consent");
+      assert.deepEqual(asked.getAll("client_id"), ["a-client"]);
+      assert.equal(asked.get("scope"), "user:email repo gist");
+      assert.equal(asked.get("redirect_uri"), `${bench.stack.url}/auth/v1/callback`);
+    });
+
+    test("a code for a client that keeps a secret", async () => {
+      const db = browser(bench);
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const redirectTo = "http://localhost:4000/callback?next=%2Fhome";
+      const { to, asked, told } = await go(bench, "github", person, db, { redirectTo });
+      assert.ok(to.startsWith("http://localhost:4000/callback?"));
+      assert.equal(asked.next, "/home");
+      assert.deepEqual(told, {});
+      const stranger = await bench.post("/token?grant_type=pkce", {
+        ...{ auth_code: asked.code, code_verifier: "a".repeat(43) },
+      });
+      assert.equal(stranger.body.error_code, "bad_code_verifier");
+      const { data, error } = await db.auth.exchangeCodeForSession(asked.code);
+      assert.equal(error, null);
+      assert.match(data.session!.provider_token!, /^github-/);
+      assert.equal(data.session!.provider_refresh_token, "for later");
+      assert.equal(data.user!.email, person.email);
+      assert.equal(claims(data.session!.access_token).amr[0].method, "oauth");
+    });
+
+    test("no provider, or not one of ours", async () => {
+      for (const provider of ["nope", "google", ""]) {
+        const response = await fetch(`${bench.stack.url}/auth/v1/authorize?provider=${provider}`);
+        const body: any = await response.json();
+        assert.deepEqual([response.status, body.error_code], [400, "validation_failed"]);
+        assert.match(body.msg, /^Unsupported provider: /);
+      }
+      const settings = await fetch(`${bench.stack.url}/auth/v1/settings`, {
+        headers: { apikey: bench.stack.publishableKey },
+      });
+      const { external }: any = await settings.json();
+      assert.deepEqual([external.github, external.google, external.email], [true, false, true]);
+    });
+
+    test("coming back with nothing to show", async () => {
+      const callback = `${bench.stack.url}/auth/v1/callback`;
+      const nobody = "00000000-0000-4000-8000-000000000000";
+      for (const [state, code] of [
+        ["", "bad_oauth_callback"],
+        ["?state=x&code=1", "bad_oauth_state"],
+        [`?state=${nobody}&code=1`, "bad_oauth_state"],
+      ]) {
+        const { status, to } = await hop(callback + state);
+        assert.equal(status, 303);
+        assert.ok(to.startsWith(`${HOME}?`) || to.startsWith(`${HOME}/?`), to);
+        assert.equal(read(to).asked.error_code, code);
+        assert.equal(read(to).asked.error, "invalid_request");
+      }
+
+      const { data } = await bench.client().auth.signInWithOAuth({
+        ...{ provider: "github" },
+        options: { queryParams: { login_hint: bench.provider.add().id } },
+      });
+      const back = await visit(data.url!);
+      const state = new URL(back).searchParams.get("state");
+      const refused = `&error=access_denied&error_description=No+thanks`;
+      const denied = read((await hop(`${callback}?state=${state}${refused}`)).to);
+      assert.equal(denied.told.error, "access_denied");
+      assert.equal(denied.asked.error_description, "No thanks");
+      const without = read((await hop(`${callback}?state=${state}`)).to);
+      assert.equal(without.told.error_code, "bad_oauth_callback");
+      // Somebody who thinks better of it may still go on, once.
+      assert.ok(read((await hop(back)).to).told.access_token);
+      assert.ok(read((await hop(back)).to).asked.error_code);
+    });
+
+    test("a code that is no good", async () => {
+      const { data } = await bench.client().auth.signInWithOAuth({
+        ...{ provider: "github" },
+        options: { queryParams: { login_hint: bench.provider.add().id } },
+      });
+      const back = new URL(await visit(data.url!));
+      back.searchParams.set("code", "made-up");
+      const { told } = read((await hop(back.href)).to);
+      assert.deepEqual([told.error, told.error_code], ["server_error", "unexpected_failure"]);
+      assert.match(told.error_description, /^Unable to exchange external code/);
+    });
+
+    test("an address that is somebody's already", async () => {
+      const email = bench.anyEmail();
+      const made = await bench.admin.createUser({ email, password, email_confirm: true });
+      const { user } = await enter(bench, "github", bench.provider.add({ email }));
+      assert.equal(user.id, made.data.user!.id);
+      assert.deepEqual(user.app_metadata, { provider: "email", providers: ["email", "github"] });
+      assert.equal(user.user_metadata.user_name, "gil");
+      const { error } = await bench.client().auth.signInWithPassword({ email, password });
+      assert.equal(error, null);
+
+      // Only who the provider says has it, though.
+      const other = bench.provider.add({ email, verified: false });
+      const { told } = await go(bench, "github", other);
+      assert.equal(told.error, "access_denied");
+      assert.equal(told.error_code, "provider_email_needs_verification");
+      assert.equal(told.error_description, "Unverified email with github. Verify the email with github in order to sign in"); // prettier-ignore
+    });
+
+    test("somebody who signed up with the address of another", async () => {
+      const email = bench.anyEmail();
+      const thief = bench.client().auth;
+      assert.equal((await thief.signUp({ email, password, options: { data: { by: "thief" } } })).error, null); // prettier-ignore
+      const { user } = await enter(bench, "github", bench.provider.add({ email }));
+      assert.deepEqual(names(user), ["github"]);
+      assert.deepEqual(user.app_metadata, { provider: "github", providers: ["github"] });
+      assert.equal(user.user_metadata.by, undefined);
+      const { error } = await thief.signInWithPassword({ email, password });
+      assert.equal(error?.code, "invalid_credentials");
+    });
+
+    test("an address the provider does not vouch for", async () => {
+      const person = bench.provider.add({ email: bench.anyEmail(), verified: false });
+      for (const nth of [1, 2]) {
+        const { told } = await go(bench, "github", person);
+        assert.equal(told.error_code, "provider_email_needs_verification");
+        assert.match(told.error_description, /A confirmation email has been sent to your github/);
+        await bench.mail.next(person.email!, nth);
+      }
+      const { link } = await bench.mail.next(person.email!, 2);
+      assert.ok(read((await hop(link.href)).to).told.access_token);
+      const { user } = await enter(bench, "github", person);
+      assert.equal(user.email, person.email);
+      assert.deepEqual(names(user), ["github"]);
+    });
+
+    test("nobody without an address", async () => {
+      const { told } = await go(bench, "github", bench.provider.add({ email: undefined }));
+      assert.equal(told.error_description, "Error getting user email from external provider");
+    });
+
+    test("nobody who is banned", async () => {
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const { user } = await enter(bench, "github", person);
+      await bench.admin.updateUserById(user.id, { ban_duration: "1h" });
+      const { told } = await go(bench, "github", person);
+      assert.deepEqual([told.error, told.error_code], ["access_denied", "user_banned"]);
+    });
+
+    test("adding a provider and taking it away", async () => {
+      const email = bench.anyEmail();
+      await bench.admin.createUser({ email, password, email_confirm: true });
+      const db = bench.client();
+      await db.auth.signInWithPassword({ email, password });
+      const link = async (person: Person) => {
+        const options = { queryParams: { login_hint: person.id } };
+        const { data, error } = await db.auth.linkIdentity({ provider: "github", options });
+        assert.equal(error, null);
+        return read((await hop((await hop(data!.url!)).to)).to).told;
+      };
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      assert.match((await link(person)).provider_token, /^github-/);
+      const { data } = await db.auth.getUserIdentities();
+      assert.deepEqual(names(data!), ["email", "github"]);
+      const { user } = (await db.auth.getUser()).data;
+      assert.equal(user!.email, email);
+      assert.deepEqual(user!.app_metadata, { provider: "email", providers: ["email", "github"] });
+      assert.equal((await enter(bench, "github", person)).user.id, user!.id);
+
+      const again = await link(person);
+      assert.equal(again.error_code, "identity_already_exists");
+      assert.equal(again.error_description, "Identity is already linked");
+      const taken = bench.provider.add({ email: bench.anyEmail() });
+      await enter(bench, "github", taken);
+      const { error_description } = await link(taken);
+      assert.equal(error_description, "Identity is already linked to another user");
+
+      // Their address becomes the one that is left.
+      const [first, second] = data!.identities;
+      assert.equal((await db.auth.unlinkIdentity(first)).error, null);
+      const left = (await db.auth.getUser()).data.user!;
+      assert.equal(left.email, person.email);
+      assert.deepEqual(left.app_metadata, { provider: "github", providers: ["github"] });
+      const last = await db.auth.unlinkIdentity(second);
+      assert.equal(last.error?.code, "single_identity_not_deletable");
+      const { user_id, ...rest } = second;
+      const gone = { ...rest, user_id, identity_id: "00000000-0000-4000-8000-000000000000" };
+      await link(bench.provider.add({ email: bench.anyEmail() }));
+      assert.deepEqual(refusal((await db.auth.unlinkIdentity(gone)).error), [422, "identity_not_found"]); // prettier-ignore
+    });
+  },
+);
+
+onBoth(
+  "a guest with a provider",
+  { signup: true, anonymous: true, linking: true, mail: { frequency: 0 }, providers: ["github"] },
+  (bench) => {
+    test("becomes a member, and stays who they are", async () => {
+      const db = bench.client();
+      const guest = (await db.auth.signInAnonymously()).data.user!;
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const options = { queryParams: { login_hint: person.id } };
+      const { data } = await db.auth.linkIdentity({ provider: "github", options });
+      const { told } = read((await hop((await hop(data!.url!)).to)).to);
+      assert.equal(claims(told.access_token).is_anonymous, false);
+      const user = (await db.auth.getUser(told.access_token)).data.user!;
+      assert.deepEqual([user.id, user.email], [guest.id, person.email]);
+      assert.ok(user.email_confirmed_at);
+      assert.deepEqual(user.app_metadata, { provider: "github", providers: ["github"] });
+    });
+  },
+);
+
+onBoth("providers without sign-up", { mail: {}, providers: ["github"] }, (bench) => {
+  test("let in only who has an account", async () => {
+    const email = bench.anyEmail();
+    const { told } = await go(bench, "github", bench.provider.add({ email }));
+    assert.deepEqual([told.error, told.error_code], ["access_denied", "signup_disabled"]);
+    await bench.admin.createUser({ email, email_confirm: true });
+    assert.equal((await enter(bench, "github", bench.provider.add({ email }))).user.email, email);
+  });
+
+  test("and nobody adds one where that is off", async () => {
+    const email = bench.anyEmail();
+    await bench.admin.createUser({ email, password, email_confirm: true });
+    const db = bench.client();
+    await db.auth.signInWithPassword({ email, password });
+    const { error } = await db.auth.linkIdentity({ provider: "github" });
+    assert.deepEqual(refusal(error), [404, "manual_linking_disabled"]);
+  });
+});
+
+onBoth(
+  "any OpenID issuer",
+  { signup: true, linking: true, mail: {}, providers: ["custom:acme"] },
+  (bench) => {
+    const grant = (body: object) =>
+      bench.post("/token?grant_type=id_token", { provider: "custom:acme", ...body });
+
+    // GoTrue wants `https` of one it discovers, which a test has no certificate for.
+    test("through the browser", { skip: bench.onGotrue }, async () => {
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const { user } = await enter(bench, "custom:acme", person);
+      assert.equal(user.email, person.email);
+      assert.equal(user.user_metadata.iss, bench.provider.issuer);
+      assert.equal(bench.provider.asked.get("scope"), "openid email profile");
+      assert.equal(bench.provider.asked.get("code_challenge_method"), "S256");
+    });
+
+    test("with an ID token", async () => {
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const { status, body } = await grant({ id_token: bench.provider.idToken(person) });
+      assert.equal(status, 200);
+      assert.equal(body.user.email, person.email);
+      assert.equal(claims(body.access_token).amr[0].method, "oauth");
+      const provider = "custom:acme";
+      assert.deepEqual(body.user.app_metadata, { provider, providers: [provider] });
+      const { iat, exp, ...rest } = body.user.user_metadata;
+      assert.equal(typeof iat, typeof exp);
+      assert.deepEqual(rest, {
+        ...{ iss: bench.provider.issuer, sub: person.id, aud: ["a-client"], name: "Gil" },
+        ...{ email: person.email, email_verified: true, phone_verified: false },
+      });
+      const { data, error } = await bench.client().auth.signInWithIdToken({
+        ...{ provider: provider as "google", token: bench.provider.idToken(person) },
+      });
+      assert.equal(error, null);
+      assert.equal(data.user!.id, body.user.id);
+    });
+
+    test("only a good one", async () => {
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const token = (claims: object) => ({
+        id_token: bench.provider.idToken(person, { ...claims }),
+      });
+      const neither = "Passed nonce and nonce in id_token should either both exist or not.";
+      const hashed = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"; // sha256 of x
+      for (const [body, description, error = "invalid request"] of [
+        [{}, "id_token required"],
+        [{ id_token: "x", provider: "" }, "provider or client_id and issuer required"],
+        [{ id_token: "x" }, "Bad ID token"],
+        [token({ exp: 1 }), "Bad ID token"],
+        [token({ iss: "https://elsewhere.test" }), "Bad ID token"],
+        [{ ...token({ at_hash: "AAAA" }), access_token: "another" }, "Bad ID token"],
+        [token({ aud: "another" }), "Unacceptable audience in id_token: [another]"],
+        [token({ sub: "" }), "Missing sub claim in id_token"],
+        [token({ nonce: hashed }), neither],
+        [{ ...token({}), nonce: "x" }, neither],
+        [{ ...token({ nonce: hashed }), nonce: "y" }, "Nonces mismatch", "invalid nonce"],
+      ] as const) {
+        const answer = await grant(body);
+        assert.equal(answer.status, 400);
+        assert.deepEqual(answer.body, { error, error_description: description });
+      }
+      const forged = bench.provider.idToken(person).replace(/.{8}$/, "AAAAAAAA");
+      assert.equal((await grant({ id_token: forged })).body.error_description, "Bad ID token");
+      const nobody = await grant({ provider: "nope", id_token: "x" });
+      assert.deepEqual([nobody.status, nobody.body.error_code], [400, "validation_failed"]);
+      assert.equal((await grant({ ...token({ nonce: hashed }), nonce: "x" })).status, 200);
+    });
+
+    test("added to an account", async () => {
+      const email = bench.anyEmail();
+      await bench.admin.createUser({ email, password, email_confirm: true });
+      const db = bench.client();
+      await db.auth.signInWithPassword({ email, password });
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const { error } = await db.auth.linkIdentity({
+        ...{ provider: "custom:acme" as "google", token: bench.provider.idToken(person) },
+      });
+      assert.equal(error, null);
+      const { user } = (await db.auth.getUser()).data;
+      assert.equal(user!.email, email);
+      assert.deepEqual(names(user!), ["email", "custom:acme"]);
+    });
+  },
+);

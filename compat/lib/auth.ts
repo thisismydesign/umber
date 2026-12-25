@@ -10,7 +10,8 @@ import { after, before, describe } from "node:test";
 import { type AuthError, createClient } from "@supabase/supabase-js";
 import pg from "pg";
 import { type MailServer, startMail } from "./mail.ts";
-import { type Backend, type Stack, start } from "./stack.ts";
+import { CLIENT, type Provider, SECRET, startProvider } from "./provider.ts";
+import { type Backend, type Stack, freePort, start } from "./stack.ts";
 
 export type Template = { subject: string; body: string };
 export type AuthSettings = {
@@ -20,6 +21,10 @@ export type AuthSettings = {
   securePasswordChange?: boolean;
   /** Both allowed unless told otherwise. */
   totp?: { enroll: boolean; verify: boolean };
+  /** Who else vouches for people, by name; `custom:acme` is any OpenID issuer. */
+  providers?: string[];
+  /** People may add providers to an account they are signed in to. */
+  linking?: boolean;
   mail?: {
     autoconfirm?: boolean;
     /** Seconds between two mails to one user. */
@@ -35,10 +40,16 @@ export type AuthSettings = {
   ferrumbase?: Record<string, string>;
 };
 
-type Services = { mail: MailServer; directory: string; pages: string };
+type Services = {
+  mail: MailServer;
+  directory: string;
+  pages: string;
+  provider: Provider;
+  url: string;
+};
 
 function ferrumbase(
-  { signup, mail, anonymous, securePasswordChange, totp, ...own }: AuthSettings,
+  { signup, mail, anonymous, securePasswordChange, totp, providers, linking, ...own }: AuthSettings,
   at: Services,
 ) {
   const env: Record<string, string> = {
@@ -47,7 +58,15 @@ function ferrumbase(
     FERRUMBASE_SECURE_PASSWORD_CHANGE: String(securePasswordChange ?? false),
     FERRUMBASE_MFA_TOTP_ENROLL: String(totp?.enroll ?? true),
     FERRUMBASE_MFA_TOTP_VERIFY: String(totp?.verify ?? true),
+    FERRUMBASE_ENABLE_MANUAL_LINKING: String(linking ?? false),
+    FERRUMBASE_OAUTH_PROVIDERS: (providers ?? []).join(),
   };
+  for (const provider of providers ?? []) {
+    const name = `FERRUMBASE_OAUTH_${provider.replace(":", "_").toUpperCase()}`;
+    env[`${name}_CLIENT_ID`] = CLIENT;
+    env[`${name}_CLIENT_SECRET`] = SECRET;
+    env[`${name}_URL`] = `${at.provider.url}/${provider.replace("custom:", "")}`;
+  }
   if (mail) {
     env.FERRUMBASE_SMTP_URL = `smtp://127.0.0.1:${at.mail.port}?tls=none`;
     env.FERRUMBASE_MAIL_FROM = "Compat Ünit <noreply@example.test>";
@@ -61,7 +80,7 @@ function ferrumbase(
 }
 
 function gotrue(
-  { signup, mail, anonymous, securePasswordChange, totp, ...own }: AuthSettings,
+  { signup, mail, anonymous, securePasswordChange, totp, providers, linking, ...own }: AuthSettings,
   at: Services,
 ) {
   const env: Record<string, string> = {
@@ -70,7 +89,18 @@ function gotrue(
     GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION: String(securePasswordChange ?? false),
     GOTRUE_MFA_TOTP_ENROLL_ENABLED: String(totp?.enroll ?? true),
     GOTRUE_MFA_TOTP_VERIFY_ENABLED: String(totp?.verify ?? true),
+    GOTRUE_SECURITY_MANUAL_LINKING_ENABLED: String(linking ?? false),
   };
+  for (const provider of providers ?? []) {
+    const name = `GOTRUE_EXTERNAL_${provider.toUpperCase()}`;
+    // It keeps others in its database; see `introduce`.
+    if (provider.startsWith("custom:")) continue;
+    env[`${name}_ENABLED`] = "true";
+    env[`${name}_CLIENT_ID`] = CLIENT;
+    env[`${name}_SECRET`] = SECRET;
+    env[`${name}_REDIRECT_URI`] = `${at.url}/auth/v1/callback`;
+    env[`${name}_URL`] = `${at.provider.url}/${provider}`;
+  }
   if (mail) {
     env.GOTRUE_SMTP_HOST = "127.0.0.1";
     env.GOTRUE_SMTP_PORT = String(at.mail.port);
@@ -95,6 +125,7 @@ const options = { auth: { persistSession: false, autoRefreshToken: false } };
 /** What a suite works with, once it runs. */
 export class Bench {
   stack!: Stack;
+  provider!: Provider;
   mail!: MailServer;
   onGotrue: boolean;
 
@@ -140,6 +171,8 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
       let pages: Server;
       before(async () => {
         bench.mail = await startMail();
+        bench.provider = await startProvider();
+        const at = await freePort();
         const templates = settings.mail?.templates ?? {};
         for (const [name, { subject, body }] of Object.entries(templates)) {
           writeFileSync(join(directory, `${name}.subject.txt`), `${subject}\n`);
@@ -150,22 +183,40 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
         });
         await new Promise<void>((done) => pages.listen(0, "127.0.0.1", done));
         const { port } = pages.address() as { port: number };
-        const at = { mail: bench.mail, directory, pages: `http://127.0.0.1:${port}` };
+        const services = {
+          ...{ mail: bench.mail, provider: bench.provider, directory },
+          ...{ pages: `http://127.0.0.1:${port}`, url: `http://127.0.0.1:${at}` },
+        };
         bench.stack = await start(backend, {
-          env: ferrumbase(settings, at),
-          gotrue: gotrue(settings, at),
+          env: ferrumbase(settings, services),
+          gotrue: gotrue(settings, services),
+          port: at,
         });
+        if (settings.providers?.includes("custom:acme") && bench.onGotrue) await introduce(bench);
       });
       after(async () => {
         await bench.stack?.stop();
         pages.closeAllConnections();
         pages.close();
         await bench.mail.stop();
+        bench.provider.stop();
         rmSync(directory, { recursive: true });
       });
       tests(bench);
     });
   }
+}
+
+/** GoTrue wants `https` of an issuer, which a test has no certificate for. */
+async function introduce(bench: Bench) {
+  await bench.sql(
+    "alter table auth.custom_oauth_providers drop constraint custom_oauth_providers_oidc_issuer_https",
+  );
+  await bench.sql(
+    `insert into auth.custom_oauth_providers (provider_type, identifier, name, client_id, client_secret, issuer, scopes)
+     values ('oidc', 'custom:acme', 'Acme', $1, $2, $3, '{email,profile}')`,
+    ...[CLIENT, SECRET, bench.provider.issuer],
+  );
 }
 
 export const refusal = (error: AuthError | null) => [error?.status, error?.code];

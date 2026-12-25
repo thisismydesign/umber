@@ -1,0 +1,111 @@
+//! What Auth asks of other servers.
+
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::http::{Request, header};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioExecutor;
+use serde_json::Value;
+
+/// Somebody is waiting for the page.
+const PATIENCE: Duration = Duration::from_secs(10);
+const LIMIT: usize = 1024 * 1024;
+
+#[derive(Clone)]
+pub struct Web(Client<HttpsConnector<HttpConnector>, Full<Bytes>>);
+
+impl Web {
+    /// Trusts whom the machine trusts.
+    pub fn new() -> std::io::Result<Self> {
+        #[expect(deprecated, reason = "the database and the mail server are reached with it too")]
+        let ring = rustls::crypto::ring::default_provider();
+        let connector = HttpsConnectorBuilder::new().with_provider_and_native_roots(ring)?;
+        let connector = connector.https_or_http();
+        Ok(Self(Client::builder(TokioExecutor::new()).build(connector.enable_http1().build())))
+    }
+
+    /// The answer, if it is one; otherwise what is wrong, for the log.
+    async fn ask(&self, request: Request<Full<Bytes>>) -> Result<Value, String> {
+        let url = request.uri().clone();
+        let answered = async {
+            let response = self.0.request(request).await.map_err(|e| format!("{e:?}"))?;
+            let status = response.status();
+            let body = Limited::new(response.into_body(), LIMIT).collect().await;
+            let body = body.map_err(|e| e.to_string())?.to_bytes();
+            if !status.is_success() {
+                // Everybody who asks finds it in the log again.
+                let said: String = String::from_utf8_lossy(&body).chars().take(300).collect();
+                return Err(format!("{status}: {said}"));
+            }
+            serde_json::from_slice(&body).map_err(|e| e.to_string())
+        };
+        let answered = tokio::time::timeout(PATIENCE, answered).await;
+        let answered = answered.unwrap_or_else(|_| Err("no answer in time".into()));
+        answered.map_err(|problem| {
+            format!("{}{}: {problem}", url.host().unwrap_or_default(), url.path())
+        })
+    }
+
+    pub async fn get(&self, url: &str, token: Option<&str>) -> Result<Value, String> {
+        let mut request = Request::get(url);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        self.ask(finish(request, Bytes::new())?).await
+    }
+
+    /// `basic` is a name and a password.
+    pub async fn post(
+        &self,
+        url: &str,
+        form: &[(&str, &str)],
+        basic: Option<(&str, &str)>,
+    ) -> Result<Value, String> {
+        let encode =
+            |text: &str| url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
+        let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(form).finish();
+        let mut request =
+            Request::post(url).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some((name, password)) = basic {
+            let both = STANDARD.encode(format!("{}:{}", encode(name), encode(password)));
+            request = request.header(header::AUTHORIZATION, format!("Basic {both}"));
+        }
+        self.ask(finish(request, body.into())?).await
+    }
+}
+
+/// GitHub answers nobody who does not say who they are.
+fn finish(
+    request: axum::http::request::Builder,
+    body: Bytes,
+) -> Result<Request<Full<Bytes>>, String> {
+    let request =
+        request.header(header::ACCEPT, "application/json").header(header::USER_AGENT, "ferrumbase");
+    request.body(Full::new(body)).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn repeats_little_of_what_went_wrong() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let answer = async || (StatusCode::SERVICE_UNAVAILABLE, "é".repeat(100_000));
+        let router = axum::Router::new().fallback(answer);
+        tokio::spawn(axum::serve(listener, router).into_future());
+        let problem = Web::new().unwrap().get(&url, None).await.unwrap_err();
+        assert!(problem.starts_with("127.0.0.1/: 503 Service Unavailable: éé"));
+        assert!(problem.chars().count() < 400);
+    }
+}

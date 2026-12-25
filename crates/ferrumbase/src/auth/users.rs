@@ -225,8 +225,14 @@ impl User {
         Ok(())
     }
 
-    /// Makes `to` their confirmed address, by which a guest becomes a member.
-    pub async fn change_address(&self, db: &mut PgConnection, to: &str) -> Result<(), sqlx::Error> {
+    /// Makes `to` their confirmed address, by which a guest becomes a member. `proven` says that a mail to it was
+    /// opened, and not only that nobody asks for one.
+    pub async fn change_address(
+        &self,
+        db: &mut PgConnection,
+        to: &str,
+        proven: bool,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "update auth.users set email = $2, email_change = '', email_change_confirm_status = 0,
                is_anonymous = false, updated_at = now() where id = $1",
@@ -238,7 +244,7 @@ impl User {
         self.forget_tokens(db).await?;
         pkce::forget(db, self.id).await?;
         self.confirm_email(db).await?;
-        self.identify(db, to, true).await
+        self.identify(db, to, proven).await
     }
 
     /// Records that they may sign in with an address.
@@ -261,14 +267,25 @@ impl User {
         .bind(verified)
         .execute(&mut *db)
         .await?;
-        sqlx::query(
-            "update auth.users set raw_app_meta_data = coalesce(raw_app_meta_data, '{}')
-               || '{\"provider\": \"email\", \"providers\": [\"email\"]}'
-             where id = $1 and raw_app_meta_data->'providers' is null",
+        self.update_providers(db).await
+    }
+
+    /// Records that their address is theirs, as a mail that was opened or an administrator shows.
+    pub async fn verify_identities(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+        let noted = sqlx::query(
+            "update auth.identities set updated_at = now(),
+               identity_data = identity_data || '{\"email_verified\": true}'
+             where user_id = $1 and email = $2",
         )
         .bind(self.id)
-        .execute(db)
-        .await?;
+        .bind(&self.email)
+        .execute(&mut *db)
+        .await?
+        .rows_affected();
+        // An import may have left them without one.
+        if noted == 0 && !self.email.is_empty() {
+            self.identify(db, &self.email, true).await?;
+        }
         Ok(())
     }
 
@@ -325,8 +342,10 @@ impl User {
 #[derive(Clone, Copy, Default)]
 pub struct NewUser<'a> {
     pub id: Option<Uuid>,
-    /// None makes a guest.
+    /// None makes a guest, unless they come `by` a provider.
     pub email: &'a str,
+    /// The provider that vouches for them, and who they are there; `user_metadata` is then what it says of them.
+    pub by: Option<(&'a str, &'a str)>,
     pub password_hash: Option<&'a str>,
     pub confirmed: bool,
     /// By themselves, in which case GoTrue keeps their claims and their data as one, in both places.
@@ -350,14 +369,17 @@ impl NewUser<'_> {
 
     pub async fn create(self, db: &mut PgConnection) -> Result<User, AuthError> {
         let id = self.id.unwrap_or_else(Uuid::new_v4);
+        let own_id = id.to_string();
+        let (provider, id_there) = self.by.unwrap_or(("email", &own_id));
+        let guest = self.email.is_empty() && self.by.is_none();
         // GoTrue cannot read a null in the token columns, so they are empty from the start.
         sqlx::query(
             "insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
                raw_app_meta_data, raw_user_meta_data, created_at, updated_at, confirmation_token,
                recovery_token, email_change_token_new, email_change, is_anonymous)
              values ($1, $2, 'authenticated', $3, nullif($4, ''), $5,
-               case when $4 = '' then '{}' else '{\"provider\": \"email\", \"providers\": [\"email\"]}' end::jsonb,
-               coalesce($6, '{}'), now(), now(), '', '', '', '', $4 = '')",
+               case when $7 then '{}' else jsonb_build_object('provider', $8::text, 'providers', array[$8]) end,
+               coalesce($6, '{}'), now(), now(), '', '', '', '', $7)",
         )
         .bind(INSTANCE)
         .bind(id)
@@ -365,27 +387,35 @@ impl NewUser<'_> {
         .bind(self.email)
         .bind(self.password_hash.unwrap_or_default())
         .bind(self.user_metadata.map(sqlx::types::Json))
+        .bind(guest)
+        .bind(provider)
         .execute(&mut *db)
         .await?;
-        if self.email.is_empty() {
+        if guest {
             return User::by_id(db, id).await?.ok_or_else(AuthError::no_user);
         }
         let own = json!({
-            "sub": id, "email": self.email, "email_verified": false, "phone_verified": false,
+            "sub": id, "email": self.email, "phone_verified": false,
+            // Whoever signs up may have anyone's; an administrator confirms only what they know.
+            "email_verified": self.confirmed && !self.signed_up,
         });
         let own = own
             .as_object()
             .into_iter()
             .flatten()
             .map(|(name, claim)| (name.clone(), claim.clone()));
-        let data = self.user_metadata.filter(|_| self.signed_up).cloned().unwrap_or_default();
+        let all = self.signed_up || self.by.is_some();
+        let data = self.user_metadata.filter(|_| all).cloned().unwrap_or_default();
+        let own = own.filter(|_| self.by.is_none());
         let claims: Map<String, Value> = data.into_iter().chain(own).collect();
         sqlx::query(
             "insert into auth.identities (provider_id, user_id, provider, identity_data,
                last_sign_in_at, created_at, updated_at)
-             values ($1::text, $1, 'email', $2, now(), now(), now())",
+             values ($1, $2, $3, $4, now(), now(), now())",
         )
+        .bind(id_there)
         .bind(id)
+        .bind(provider)
         .bind(sqlx::types::Json(&claims))
         .execute(&mut *db)
         .await?;
@@ -498,6 +528,7 @@ pub async fn create(
     let new = NewUser {
         id,
         email: &email,
+        by: None,
         password_hash: hash.as_deref(),
         confirmed: body["email_confirm"].as_bool().unwrap_or(false),
         signed_up: false,
@@ -604,7 +635,9 @@ pub async fn update(
     let (app, own) = (body["app_metadata"].as_object(), body["user_metadata"].as_object());
     user.merge_metadata(&mut tx, app, own).await?;
     if body["email_confirm"].as_bool() == Some(true) {
+        let user = user.reload(&mut tx).await?;
         user.confirm_email(&mut tx).await?;
+        user.verify_identities(&mut tx).await?;
     }
     let user = user.reload(&mut tx).await?;
     tx.commit().await?;

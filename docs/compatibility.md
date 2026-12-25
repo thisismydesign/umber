@@ -18,7 +18,11 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Guests: `signInAnonymously`, and keeping the account with `updateUser` | off unless `FERRUMBASE_ENABLE_ANONYMOUS`; never deleted by themselves |
 | Second factor: authenticator apps (TOTP) to enroll, challenge, verify and unenroll; `aal` and `amr` in the token; administration | yes |
 | Phones, security keys and recovery codes as a second factor | `501` |
-| SMS and phone, OAuth, SSO, passkeys, soft deletion | `501` |
+| `signInWithOAuth` with Apple, Azure, Discord, Facebook, GitHub, GitLab, Google, Keycloak and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session | with `FERRUMBASE_OAUTH_PROVIDERS` |
+| `signInWithIdToken` for those that make ID tokens: Apple, Azure, Facebook, Google, Keycloak and `custom:<name>` | yes |
+| `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `FERRUMBASE_ENABLE_MANUAL_LINKING` |
+| Other providers, changing them while the server runs, an invitation accepted with one | refused |
+| SMS and phone, SSO, passkeys, soft deletion | `501` |
 
 ## REST
 
@@ -131,6 +135,18 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Somebody with a second factor who came in by password and has not used it ends only their own session when signing out, whatever the scope. GoTrue lets the password alone end every other one.
 - The authenticator's QR code is drawn coarser, as one shape; its address is the same.
 - With `FERRUMBASE_ENCRYPTION_KEYS`, the secrets of authenticators are sealed the way GoTrue seals them. Password hashes GoTrue sealed are read; those written here are not sealed.
+- An address a provider does not vouch for never opens or joins an account that has it. GoTrue takes its word when addresses confirm themselves, and otherwise leaves an account without an address behind.
+- A provider opens an account with the same address only if one of the account's identities shows that a mail, a provider or an administrator vouched for the address. A provider whose person has another address by now no longer does. One that was confirmed because no mail is sent, at sign-up or by a guest, is good for signing in, but whoever made it need not be the owner: they sign in and link. With GoTrue whoever signed up first with somebody's address stays in the account they then share.
+- So that this can be told, opening any mail and an administrator's `email_confirm` set `email_verified` in the identities with that address; GoTrue sets it for a confirmed sign-up and a change of address.
+- When Apple, Azure or Facebook says that an address is not verified, it is not; GoTrue ignores that. Apple says so of accounts an organisation manages.
+- When somebody's verified addresses belong to several accounts, they get the one with their primary address; GoTrue refuses. Addresses an account only has from an unverified identity do not count.
+- Who has signed in with a provider before needs no address from it.
+- Linking and unlinking takes the second factor of whoever has one, and a link that is under way ends with a new password, a second factor or signing out everywhere. An ID token links only where `FERRUMBASE_ENABLE_MANUAL_LINKING` allows it. A guest cannot link an account whose address its provider does not vouch for; GoTrue sends a mail and refuses all the same.
+- Unlinking never gives an account an address that is not verified.
+- Every provider but Apple and Facebook is sent a PKCE challenge; GoTrue does so only for some. Azure, Google and Keycloak are asked for `openid email profile`, and need no scopes to be named. A parameter given twice is sent once. `redirect_to` is not passed on to them.
+- Azure is told apart by the tenant in the token, and a tenant may be configured by its domain. Tokens of its version 1 are refused.
+- ID tokens are signed with RS256, ES256 or PS256, and name their provider; `issuer` with `client_id` instead is `501`.
+- A code from a provider is tried once: when that fails, signing in starts over.
 - Auth keeps no audit log.
 - Realtime runs in one process: two servers on a database do not share channels.
 - Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind.
@@ -154,4 +170,4 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 
 ## Out of scope
 
-Studio, GraphQL, OAuth, sending SMS.
+Studio, GraphQL, sending SMS.

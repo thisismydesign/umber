@@ -14,7 +14,17 @@ pub struct AuthError {
     pub message: String,
 }
 
+/// What a browser brings back in an address.
+pub type Told = [(&'static str, String)];
+
+/// What the ID token grant calls it when something is wrong with the request.
+const GRANT: &str = "invalid request";
+
 impl AuthError {
+    pub fn grant(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, GRANT, message)
+    }
+
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self { status, code, message: message.into() }
     }
@@ -54,12 +64,21 @@ impl AuthError {
     }
 
     /// What OAuth calls it, for answers that travel in a URL.
-    pub fn oauth(&self) -> &'static str {
-        match self.status {
-            StatusCode::BAD_REQUEST => "invalid_request",
-            StatusCode::FORBIDDEN => "access_denied",
+    fn oauth(&self) -> &'static str {
+        match (self.status, self.code) {
+            (_, "signup_disabled" | "provider_email_needs_verification") => "access_denied",
+            (StatusCode::BAD_REQUEST, _) => "invalid_request",
+            (StatusCode::FORBIDDEN, _) => "access_denied",
             _ => "server_error",
         }
+    }
+
+    pub fn told(self) -> Vec<(&'static str, String)> {
+        vec![
+            ("error", self.oauth().into()),
+            ("error_code", self.code.into()),
+            ("error_description", self.message),
+        ]
     }
 
     pub fn unsupported(what: &str) -> Self {
@@ -90,6 +109,10 @@ impl From<JwtError> for AuthError {
 
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
+        if self.code.starts_with("invalid ") {
+            let body = json!({ "error": self.code, "error_description": self.message });
+            return (self.status, Json(body)).into_response();
+        }
         let mut body = json!({
             "code": self.status.as_u16(), "error_code": self.code, "msg": self.message,
         });

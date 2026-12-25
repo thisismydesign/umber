@@ -22,6 +22,42 @@ async fn prepares_a_database_as_often_as_asked() {
     );
 }
 
+/// As versions of GoTrue left them that did not say so.
+#[tokio::test]
+async fn takes_the_word_of_an_old_project_only_when_asked() {
+    let database = Database::ready().await;
+    let (monday, tuesday, friday) = ("'2026-01-05'", "'2026-01-06'", "'2026-01-09'");
+    for (name, sent, invited, confirmed, made, changed) in [
+        ("opened", monday, "null", tuesday, monday, monday),
+        ("invited", "null", monday, tuesday, monday, monday),
+        // GoTrue once made up for identities that were missing.
+        ("backfilled", monday, "null", tuesday, friday, friday),
+        ("waiting", monday, "null", "null", monday, monday),
+        ("unasked", "null", "null", tuesday, monday, monday),
+        ("let-in", monday, "null", monday, monday, monday),
+    ] {
+        let user = format!(
+            "with made as (
+               insert into auth.users (id, email, confirmation_sent_at, invited_at, email_confirmed_at)
+               values (gen_random_uuid(), '{name}@x.test', {sent}, {invited}, {confirmed}) returning id, email
+             )
+             insert into auth.identities (provider_id, user_id, provider, identity_data, created_at, updated_at)
+             select id::text, id, 'email', jsonb_build_object('email', email, 'email_verified', false),
+               {made}, {changed} from made"
+        );
+        database.run(&user).await;
+    }
+    let shown = "select coalesce(jsonb_agg(split_part(email, '@', 1) order by email), '[]')
+                 from auth.identities where identity_data->>'email_verified' = 'true'";
+    bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    assert_eq!(database.scalar(shown).await, json!([]));
+    let trust = include_str!("../../../../scripts/trust-confirmed-addresses.sql");
+    for _ in 0..2 {
+        database.run(trust).await;
+        assert_eq!(database.scalar(shown).await, json!(["backfilled", "invited", "opened"]));
+    }
+}
+
 #[tokio::test]
 async fn gives_roles_no_more_than_they_need() {
     let database = Database::ready().await;

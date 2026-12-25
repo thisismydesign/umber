@@ -7,6 +7,8 @@
 #   SOURCE_STORAGE_DIR   storage-api's files, down to its bucket: …/volumes/storage/stub/stub; leave out for none
 #   TARGET_STORAGE_DIR   FERRUMBASE_STORAGE_DIR
 #   SCHEMAS              the application's schemas, space-separated; default "public"
+#   TRUST_CONFIRMED_ADDRESSES=1  lets people who confirmed by mail add a provider without another step; read
+#                        docs/deploy.md first
 #
 # Users keep their ids, passwords and sessions. Give the server the same JWT secret, and storage links that are
 # already out keep working too.
@@ -52,6 +54,9 @@ for schema in ${SCHEMAS:-public}; do
   # `set role` and search_path of the dump end with it.
   echo "\\i $work/$schema.sql" >> "$work/import.sql"
 done
+if [ -n "${TRUST_CONFIRMED_ADDRESSES:-}" ]; then
+  cat "$(dirname "$0")/trust-confirmed-addresses.sql" >> "$work/import.sql"
+fi
 echo "commit;" >> "$work/import.sql"
 
 # Files first: without rows they are harmless, and this can run again.

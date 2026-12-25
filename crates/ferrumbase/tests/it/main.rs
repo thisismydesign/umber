@@ -9,6 +9,7 @@ mod functions;
 mod gateway;
 mod images;
 mod mail;
+mod oauth;
 mod realtime;
 mod rest;
 mod resumable;

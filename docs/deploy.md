@@ -100,6 +100,8 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MFA_TOTP_VERIFY` | `true` | They may use the ones they have |
 | `FERRUMBASE_MFA_MAX_FACTORS` | `10` | Second factors per person |
 | `FERRUMBASE_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators in the database; see [Keys](#keys) |
+| `FERRUMBASE_OAUTH_PROVIDERS` | | Who else people may sign in with, such as `google,github,custom:acme`; see [Providers](#providers) |
+| `FERRUMBASE_ENABLE_MANUAL_LINKING` | `false` | People may add providers to the account they are signed in to, and take them away |
 | `FERRUMBASE_SMTP_URL` | | Sends mail: `smtps://user:password@host`, or `smtp://` for STARTTLS, which is then required; `?tls=none` goes without. Percent-encode the user and password. TLS needs the system's CA certificates, which `postgres:17` does not have |
 | `FERRUMBASE_MAIL_FROM` | required with it | `Name <address>` |
 | `FERRUMBASE_MAIL_AUTOCONFIRM` | `false` | Addresses count as confirmed at sign-up, without a mail |
@@ -127,6 +129,24 @@ WantedBy=multi-user.target
 With `FERRUMBASE_SMTP_URL` set, signing up waits for the address to be confirmed, and links to sign in, recover a password, change an address and accept an invitation are sent.
 
 `FERRUMBASE_MAIL_TEMPLATES` names a directory whose files take the place of Supabase's defaults: `confirmation`, `invite`, `magic_link`, `recovery`, `email_change` and `reauthentication`, each as `<name>.html`, `<name>.subject.txt` or both. They are read at start, and hold what Supabase's templates hold: `{{ .ConfirmationURL }}`, `{{ .Token }}`, `{{ .TokenHash }}`, `{{ .SiteURL }}`, `{{ .RedirectTo }}`, `{{ .Email }}`, `{{ .NewEmail }}`, `{{ .Data.name }}` and `{{ if … }}`. [Compatibility](compatibility.md) lists what they may not.
+
+## Providers
+
+`FERRUMBASE_OAUTH_PROVIDERS` lists `apple`, `azure`, `discord`, `facebook`, `github`, `gitlab`, `google`, `keycloak`, and as `custom:<name>` any issuer of OpenID Connect. Register `<FERRUMBASE_PUBLIC_URL>/auth/v1/callback` with each as where it returns to, then set, with the name in capitals and `_` for anything but letters and digits, as in `FERRUMBASE_OAUTH_CUSTOM_ACME_URL`:
+
+| | |
+| --- | --- |
+| `FERRUMBASE_OAUTH_<NAME>_CLIENT_ID` | Required. More than one, for ID tokens that a phone's app gets under an id of its own; the browser goes with the first |
+| `FERRUMBASE_OAUTH_<NAME>_CLIENT_SECRET` | Required. Apple's is a token you sign with its key and renew within six months |
+| `FERRUMBASE_OAUTH_<NAME>_URL` | Required for `keycloak`, `https://id.example/realms/<realm>`, and for `custom:`, whose issuer it is. For others an installation of your own, and for `azure` a tenant, `https://login.microsoftonline.com/<tenant>`; without it anyone's, personal accounts too |
+| `FERRUMBASE_OAUTH_<NAME>_EMAIL_OPTIONAL` | `true` lets people in who give no address |
+
+- **Linking.** Nothing ties the way to a provider and back to the browser that left, as with GoTrue. With `FERRUMBASE_ENABLE_MANUAL_LINKING`, somebody signed in can begin `linkIdentity`, send the address it gives to another person, and if that person goes there while signed in to the provider, within five minutes, the person's identity joins the sender's account. From then on "Sign in with …" takes that person to an account the sender reads too, unless they had one with the provider before. Leave it off where that matters.
+- Whoever has a provider's word for an address gets the account that has it, if the address was shown to be that account's: by a mail, a provider or an administrator, not by signing up while no mail was sent. Others hear that there is an account. They sign in to it and link, or open a mail such as `resetPasswordForEmail` sends, or an administrator updates them with `email_confirm: true`.
+- Azure's word is its tenant's administrator's: name your tenant, or have the application send the claim `xms_edov`.
+- Signing up by provider needs `FERRUMBASE_ENABLE_SIGNUP`; people who have an account need nothing.
+- The application gets the provider's tokens once, with the session. They are not kept.
+- Providers are reached over TLS, which needs the system's CA certificates. `postgres:17` has none, and the server does not start without. What an issuer says about itself is asked anew once it is an hour old, and used for up to a day while it does not answer.
 
 ## Edge Functions
 
@@ -173,6 +193,14 @@ Set `FERRUMBASE_FUNCTIONS_DIR`; `config.toml` is read from beside it. A function
 3. Give the server Supabase's JWT secret and the same API keys, so that storage links already out keep working and clients change only the URL, or nothing if the address moves too.
 
 What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour. Refresh tokens carry over. Passwords do too, unless they were imported as Argon2 or scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Whoever has only a phone or a security key as a second factor needs an administrator to remove it.
+
+Whoever signed in with a provider there goes on doing so. For somebody who had a password or a mailed link, "Sign in with …" for the first time is refused here until their address is shown to be theirs; see [Providers](#providers). `TRUST_CONFIRMED_ADDRESSES=1` takes the old project's word for those it confirmed after sending a mail; for a database taken over in place, `psql -f scripts/trust-confirmed-addresses.sql` does the same. The rows do not tell these cases from an opened mail, and each lets whoever holds the account share it with the owner of the address:
+
+- an address an administrator's call gave an account without confirming it (`updateUserById(id, { email })`), before GoTrue 2.196;
+- a guest who took an address, or somebody who signed up with an invited one, while the project asked for no mail;
+- somebody who was sent a mail but let in without opening it, by hand in SQL or because the project stopped asking.
+
+If none of that was ever so in your project, it is safe.
 
 To go back, point clients at the old address again; what was written since stays behind. Until then nothing there has changed.
 

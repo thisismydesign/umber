@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::http::Uri;
 use url::Url;
 
-use crate::auth::{EncryptionKeys, Mail};
+use crate::auth::{EncryptionKeys, Mail, OAuthProviders};
 use crate::functions::EdgeFunctions;
 
 /// Who answers a service's requests.
@@ -71,6 +71,10 @@ pub struct Config {
     pub mfa_max_factors: u32,
     /// Seal the secrets of second factors in the database.
     pub encryption_keys: EncryptionKeys,
+    /// Who else people may sign in with.
+    pub oauth_providers: OAuthProviders,
+    /// People may add providers to an account they are signed in to, and take them away.
+    pub enable_manual_linking: bool,
     /// Nothing is sent without it.
     pub mail: Option<Mail>,
     /// Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per client address in five minutes; 0 is no limit.
@@ -142,6 +146,8 @@ impl Config {
             mfa_totp_verify: true,
             mfa_max_factors: 10,
             encryption_keys: EncryptionKeys::default(),
+            oauth_providers: OAuthProviders::default(),
+            enable_manual_linking: false,
             mail: None,
             auth_rate_limit: 30,
             trust_forwarded_for: false,
@@ -255,6 +261,7 @@ impl Config {
             "FERRUMBASE_MFA_TOTP_ENROLL" => mfa_totp_enroll,
             "FERRUMBASE_MFA_TOTP_VERIFY" => mfa_totp_verify,
             "FERRUMBASE_MFA_MAX_FACTORS" => mfa_max_factors,
+            "FERRUMBASE_ENABLE_MANUAL_LINKING" => enable_manual_linking,
             "FERRUMBASE_AUTH_RATE_LIMIT" => auth_rate_limit,
             "FERRUMBASE_TRUST_FORWARDED_FOR" => trust_forwarded_for,
             "FERRUMBASE_FILE_SIZE_LIMIT" => file_size_limit,
@@ -271,6 +278,7 @@ impl Config {
         if let Some(value) = var("FERRUMBASE_ENCRYPTION_KEYS") {
             config.encryption_keys = EncryptionKeys::parse(&value)?;
         }
+        config.oauth_providers = OAuthProviders::from_vars(&lookup)?;
         config.mail = mail(&var)?;
         config.check()?;
         Ok(config)
@@ -401,6 +409,6 @@ where
     value.trim().parse().map_err(|e: T::Err| ConfigError::Invalid(name, e.to_string()))
 }
 
-fn list(value: &str) -> Vec<String> {
+pub(crate) fn list(value: &str) -> Vec<String> {
     value.split(',').map(str::trim).filter(|item| !item.is_empty()).map(str::to_owned).collect()
 }

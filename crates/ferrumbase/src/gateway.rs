@@ -162,7 +162,9 @@ pub async fn authorize(
 fn is_public(method: &Method, path: &str) -> bool {
     let read = method == Method::GET || method == Method::HEAD;
     match path {
-        "/auth/v1/verify" | "/auth/v1/callback" | "/auth/v1/authorize" => read,
+        "/auth/v1/verify" | "/auth/v1/authorize" => read,
+        // Apple has the browser post its answer.
+        "/auth/v1/callback" => read || method == Method::POST,
         "/auth/v1/.well-known/jwks.json" | "/auth/v1/health" | "/storage/v1/status" => read,
         _ if path.starts_with("/storage/v1/object/public/") => read,
         _ if path.starts_with("/storage/v1/object/sign/") => read,

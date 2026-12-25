@@ -10,6 +10,7 @@ import sharp from "sharp";
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 import { Authenticator } from "./lib/authenticator.ts";
 import { startMail } from "./lib/mail.ts";
+import { CLIENT, SECRET, startProvider } from "./lib/provider.ts";
 import { type Options, type Stack, freePort, start } from "./lib/stack.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -302,17 +303,21 @@ test("signs out, and in again", async () => {
 });
 
 /** Somebody who follows an invitation as a guest, and then asks to keep the account. */
-async function guest(page: Page, name: string, invitation: string, list: string) {
+async function guest(page: Page, name: string, invitation: string, list: string, by?: string) {
   await page.goto(invitation);
   await page.getByLabel("Your name").fill(name);
   await page.getByRole("button", { name: "Look around as a guest" }).click();
   await page.getByRole("heading", { name: list }).waitFor();
   assert.equal(await page.getByRole("button", { name: /^Remove / }).count(), 0);
   await page.getByRole("button", { name: "Keep this account" }).click();
+  if (by) {
+    await shot(page, `guest-${name.toLowerCase()}`);
+    return page.getByRole("button", { name: `Keep it with ${by}` }).click();
+  }
   await page.getByLabel("Email").fill(`${name.toLowerCase()}@example.test`);
   await page.getByLabel("Password").fill("a long password");
   await shot(page, `guest-${name.toLowerCase()}`);
-  await page.getByRole("button", { name: "Keep it" }).click();
+  await page.getByRole("button", { name: "Keep it", exact: true }).click();
 }
 
 test("lets a guest follow an invitation, and stay", async () => {
@@ -449,6 +454,56 @@ test("lets somebody in by mail alone", async () => {
   } finally {
     await other.stop();
     await mail.stop();
+  }
+});
+
+test("lets somebody in whom another provider knows", async () => {
+  const provider = await startProvider();
+  const port = await freePort();
+  const site = `http://127.0.0.1:${port}`;
+  const other = await huddle(
+    {
+      FERRUMBASE_SITE_URL: site,
+      FERRUMBASE_ENABLE_MANUAL_LINKING: "true",
+      FERRUMBASE_OAUTH_PROVIDERS: "github",
+      FERRUMBASE_OAUTH_GITHUB_CLIENT_ID: CLIENT,
+      FERRUMBASE_OAUTH_GITHUB_CLIENT_SECRET: SECRET,
+      FERRUMBASE_OAUTH_GITHUB_URL: `${provider.url}/github`,
+    },
+    { port },
+  );
+  try {
+    provider.add({ name: "Gil" });
+    provider.add({ name: "Hal" });
+    provider.add({ name: "Nobody", email: undefined });
+    const gil = await visit("Gil", site);
+    const button = gil.getByRole("button", { name: "Sign in with GitHub" });
+    await button.waitFor();
+    await shot(gil, "provider");
+    await button.click();
+    await gil.getByRole("link", { name: "Continue as Nobody" }).click();
+    await gil.getByText("Error getting user email from external provider").waitFor();
+    await button.click();
+    await gil.getByRole("link", { name: "Continue as Gil" }).click();
+    await gil.getByLabel("New list").fill("Picnic");
+    await gil.getByRole("button", { name: "Add list" }).click();
+    await gil.getByRole("heading", { name: "Picnic" }).waitFor();
+    await gil.locator('.people .avatar[title="Gil"]').waitFor();
+    // Neither the session nor the provider's token stays in the address.
+    assert.doesNotMatch(gil.url(), /token/);
+    await shot(gil, "provided");
+
+    // The same button is there for a guest who stays.
+    const hal = await visit("Hal", site);
+    await guest(hal, "Hal", await copied(gil, "Invite"), "Picnic", "GitHub");
+    await hal.getByRole("link", { name: "Continue as Hal" }).click();
+    await hal.getByRole("heading", { name: "Picnic" }).waitFor();
+    const keep = hal.getByRole("button", { name: "Keep this account" });
+    await keep.waitFor({ state: "detached" });
+    await Promise.all([gil, hal].map((page) => page.context().close()));
+  } finally {
+    await other.stop();
+    provider.stop();
   }
 });
 

@@ -15,7 +15,7 @@ use super::error::AuthError;
 use super::guesses::Guesser;
 use super::sessions::{self, Device, TOTP};
 use super::users::{self, User};
-use super::{Admin, Auth, Input, Shared, SignedIn, too_often, totp};
+use super::{Admin, Auth, Input, Shared, SignedIn, pkce, too_often, totp};
 
 /// Seconds a challenge waits for its code, and an app that was never used for its first.
 const EXPIRY: f64 = 300.0;
@@ -427,6 +427,8 @@ impl Auth {
         .bind(user.id)
         .execute(&mut *db)
         .await?;
+        // Nor do they add a provider they left for before.
+        pkce::forget(db, user.id).await?;
         // Without a trace, or a token from before would still be traded for what the session has become.
         sqlx::query("delete from auth.refresh_tokens where session_id = $1")
             .bind(session)

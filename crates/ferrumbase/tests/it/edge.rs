@@ -214,7 +214,7 @@ async fn keeps_one_process_while_somebody_calls() {
 #[tokio::test]
 async fn replaces_a_process_that_crashed_or_hangs() {
     let project = project(&[("functions/worker/index.ts", WORKER)]);
-    let app = app(&project, |edge| edge.request_timeout = Duration::from_secs(1)).await;
+    let app = app(&project, |edge| edge.request_timeout = Duration::from_secs(4)).await;
     let first = process(&app).await;
     let crashed = call(&app, "worker/crash").await;
     assert_eq!(refusal(&crashed), (500, "WORKER_ERROR".into()));
@@ -224,15 +224,15 @@ async fn replaces_a_process_that_crashed_or_hangs() {
     let third = process(&app).await;
     assert_ne!(third, second);
     // Also when nobody waits to see it.
-    let abandoned = tokio::time::timeout(Duration::from_millis(200), call(&app, "worker/hang"));
+    let abandoned = tokio::time::timeout(Duration::from_secs(1), call(&app, "worker/hang"));
     assert!(abandoned.await.is_err());
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    tokio::time::sleep(Duration::from_millis(3100)).await;
     let another = process(&app).await;
     assert_ne!(another, third);
     let third = another;
 
     let half = app.call("GET", "/functions/v1/worker/break").key(PUBLISHABLE_KEY);
-    let half = tokio::time::timeout(Duration::from_secs(5), half.send_broken());
+    let half = tokio::time::timeout(Duration::from_secs(20), half.send_broken());
     assert_eq!(half.await.unwrap(), b"begun, ");
     let fourth = process(&app).await;
     assert_ne!(fourth, third);

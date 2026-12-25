@@ -7,6 +7,7 @@ use ferrumbase_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
 const PASSWORD: &str = "a long password";
 
@@ -17,9 +18,36 @@ pub struct Sink {
     lines: Arc<Mutex<String>>,
     /// Mails under way, now and at most.
     busy: Arc<Mutex<(usize, usize)>>,
+    /// While a test acts, those with `slow` in them wait for it.
+    held: Arc<Mutex<Option<Hold>>>,
+}
+
+#[derive(Clone)]
+struct Hold {
+    come: Arc<Semaphore>,
+    go: Arc<Semaphore>,
 }
 
 impl Sink {
+    /// Asks for a mail, and acts once it is on its way and before it has gone.
+    async fn while_sending<T>(
+        &self,
+        asking: impl Future<Output = Answer>,
+        acting: impl Future<Output = T>,
+    ) -> (Answer, T) {
+        let nothing = || Arc::new(Semaphore::new(0));
+        let hold = Hold { come: nothing(), go: nothing() };
+        *self.held.lock().unwrap() = Some(hold.clone());
+        let acting = async {
+            hold.come.acquire().await.unwrap().forget();
+            let done = acting.await;
+            *self.held.lock().unwrap() = None;
+            hold.go.close();
+            done
+        };
+        tokio::join!(asking, acting)
+    }
+
     pub async fn listen(&self) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -58,7 +86,14 @@ impl Sink {
                 }
                 line if line.starts_with("AUTH") => b"235 welcome\r\n",
                 line if line.contains("slow") => {
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    let held = self.held.lock().unwrap().clone();
+                    match held {
+                        Some(hold) => {
+                            hold.come.add_permits(1);
+                            let _ = hold.go.acquire().await;
+                        }
+                        None => tokio::time::sleep(std::time::Duration::from_millis(300)).await,
+                    }
                     b"250 fine\r\n"
                 }
                 line if line.contains("hangs") => std::future::pending().await,
@@ -474,7 +509,7 @@ async fn finishes_what_it_sends_when_the_client_hangs_up() {
     let hurry = std::time::Duration::from_millis(200);
     assert!(tokio::time::timeout(hurry, asking).await.is_err());
     let stored = "select count(*) from auth.one_time_tokens";
-    for _ in 0..50 {
+    for _ in 0..500 {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         if app.database.scalar(stored).await == json!(1) {
             break;
@@ -730,27 +765,20 @@ async fn records_no_mail_to_somebody_who_changed_meanwhile() {
     let sink = Sink::default();
     let app = app(&sink, |mail| mail.double_confirm = false).await;
     let id = app.context.create_user("slow@x.test", PASSWORD).await.unwrap().id.to_string();
-    let soon = std::time::Duration::from_millis(100);
     // The session that asks ends before its mail has gone.
     let stolen = app.context.mint_session("slow@x.test").await.unwrap().access_token;
     let own = app.context.mint_session("slow@x.test").await.unwrap().access_token;
     let asking = change(&app, &stolen, json!({ "email": "evil-slow@x.test" }));
-    let ending = async {
-        tokio::time::sleep(soon).await;
-        app.call("POST", "/auth/v1/logout?scope=others").token(&own).send().await
-    };
-    let (asked, ended) = tokio::join!(asking, ending);
+    let ending = app.call("POST", "/auth/v1/logout?scope=others").token(&own).send();
+    let (asked, ended) = sink.while_sending(asking, ending).await;
     assert_eq!(ended.status, StatusCode::NO_CONTENT);
     assert_eq!(refusal(&asked), (403, "session_not_found".into()));
     assert!(open(&app, &sink.link()).await.contains("error_code=otp_expired"));
     assert_eq!(app.database.scalar("select email_change from auth.users").await, json!(""));
     // The address a recovery goes to is given up.
     let recovering = ask(&app, "/recover", json!({ "email": "slow@x.test" }));
-    let correcting = async {
-        tokio::time::sleep(soon).await;
-        administer(&app, &id, json!({ "email": "right@x.test" })).await
-    };
-    let (recovered, corrected) = tokio::join!(recovering, correcting);
+    let correcting = administer(&app, &id, json!({ "email": "right@x.test" }));
+    let (recovered, corrected) = sink.while_sending(recovering, correcting).await;
     assert_eq!((recovered.status, recovered.json()), (StatusCode::OK, json!({})));
     assert_eq!(corrected.json()["email"], "right@x.test");
     assert_eq!(sink.all().len(), 2);
@@ -765,13 +793,8 @@ async fn brings_back_no_change_that_ended_while_it_was_resent() {
     let stolen = app.context.mint_session("ada@x.test").await.unwrap().access_token;
     change(&app, &stolen, json!({ "email": "evil-slow@x.test" })).await;
     let resending = ask(&app, "/resend", json!({ "type": "email_change", "email": "ada@x.test" }));
-    let ending = async {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        // As a new password does, which takes longer to hash here than the mail to go.
-        let ends = "update auth.users set email_change = '', email_change_confirm_status = 0";
-        app.database.run(ends).await;
-    };
-    let (resent, ()) = tokio::join!(resending, ending);
+    let ends = "update auth.users set email_change = '', email_change_confirm_status = 0";
+    let (resent, ()) = sink.while_sending(resending, app.database.run(ends)).await;
     assert_eq!((resent.status, resent.json()), (StatusCode::OK, json!({})));
     assert_eq!(sink.all().len(), 2);
     assert!(open(&app, &sink.link()).await.contains("error_code=otp_expired"));

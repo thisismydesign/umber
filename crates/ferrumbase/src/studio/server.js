@@ -5,7 +5,7 @@ import { ask, button, h, shown, size, table } from "./dom.js";
 
 export async function functions() {
   const all = await get(
-    "/pg/functions?excluded_schemas=auth,storage,extensions,realtime,vault,graphql,graphql_public",
+    "/pg/functions?excluded_schemas=auth,storage,extensions,realtime,vault,graphql,graphql_public,net,cron,pgmq,supabase_functions,ferrumbase",
   );
   const served = Object.entries(server.functions);
   return [

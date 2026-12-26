@@ -23,7 +23,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button
 | Storage                   | Photos in a private bucket, by signed link: cut to small squares for the list, whole in the task; large ones go up in pieces and resume      |
 | S3                        | `backup.ts` copies the photos that are not there yet into a directory, with Amazon's own client                                              |
 | Realtime                  | Who is here and who is typing, in a private channel for a list's members; the database itself tells it of every change                       |
-| Scheduled jobs            | Tasks done over 90 days ago go at night: `migrations/20261228000000_tidy.sql`                                                                |
+| Jobs, queues, the vault   | Tasks done over 90 days ago go at night, and photos with their tasks: `migrations/20261229000000_photos_go_too.sql`                          |
 | Edge Functions            | "Digest", a list's open tasks as text for a chat: `supabase/functions/digest`, TypeScript as Supabase runs it                                |
 | Types                     | `supabase/database.types.ts`, which `ferrumbase gen types typescript` wrote, checks the digest's queries                                     |
 | Handlers in Rust          | The calendar feed: `src/lib.rs`                                                                                                              |

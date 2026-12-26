@@ -24,4 +24,5 @@ mod s3;
 mod sms;
 mod storage;
 mod studio;
+mod vault;
 mod web3;

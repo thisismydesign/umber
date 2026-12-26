@@ -67,6 +67,8 @@ export const S3_KEY = {
   accessKeyId: "625729a08b95bf1b7ff351a663f3a23c",
   secretAccessKey: "850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907",
 };
+/** Opens the vault, and what Auth seals. */
+export const ENCRYPTION_KEYS = `compat=${Buffer.alloc(32, 7).toString("base64url")}`;
 const SERVICE_PASSWORD = "disposable";
 
 export async function start(backend: Backend, options: Options = {}): Promise<Stack> {
@@ -203,7 +205,7 @@ async function startFerrumbase(
         [],
         {
           PGRST_DB_URI: env.DATABASE_URL,
-          PGRST_DB_SCHEMAS: "public",
+          PGRST_DB_SCHEMAS: options.env?.FERRUMBASE_SCHEMAS ?? "public",
           PGRST_DB_EXTRA_SEARCH_PATH: "public,extensions",
           PGRST_DB_MAX_ROWS: "1000",
           PGRST_DB_ANON_ROLE: "anon",

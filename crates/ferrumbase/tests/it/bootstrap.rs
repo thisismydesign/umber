@@ -272,6 +272,37 @@ async fn says_where_each_of_its_functions_looks() {
 }
 
 #[tokio::test]
+async fn leaves_what_clients_call_for_queues_to_the_application() {
+    let database = Database::ready().await;
+    let here = "select jsonb_agg(p.oid::regprocedure::text || prorettype::regtype || coalesce(proacl::text, '') || prosrc
+      order by p.oid) from pg_proc p where pronamespace = to_regnamespace('pgmq_public')";
+    assert!(database.scalar(here).await.to_string().contains("pgmq_public.pop"));
+    database
+        .run(
+            "drop function pgmq_public.pop(text), pgmq_public.archive(text, bigint);
+             create function pgmq_public.archive(text, bigint) returns text language sql as 'select null';
+             create or replace function pgmq_public.send(queue_name text, message jsonb, sleep_seconds integer default 0)
+               returns setof bigint language sql as 'select 1 / 0';
+             revoke execute on function pgmq_public.read(text, integer, integer) from public",
+        )
+        .await;
+    let before = database.scalar(here).await;
+    bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    assert_eq!(database.scalar(here).await, before);
+    database.run("drop schema pgmq_public cascade").await;
+    bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    assert_eq!(database.scalar(here).await, json!(null));
+}
+
+#[tokio::test]
+async fn reads_messages_whatever_they_say_without_a_condition() {
+    let database = Database::ready().await;
+    database.run("select pgmq.create('n'); select pgmq.send('n', '1')").await;
+    let read = "select to_jsonb(msg_id) from pgmq.read_with_poll('n', 0, 1, 1, 100, null)";
+    assert_eq!(database.scalar(read).await, json!(1));
+}
+
+#[tokio::test]
 async fn leaves_out_what_it_made_itself() {
     let database = Database::ready().await;
     let directory = TempDir::new().unwrap();
@@ -346,30 +377,4 @@ async fn says_which_file_it_cannot_read() {
     let nowhere = "postgres://nobody@127.0.0.1:1/none";
     let error = bootstrap(nowhere, &database.service_url).await.unwrap_err();
     assert!(error.to_string().starts_with("database: "));
-}
-
-#[tokio::test]
-async fn has_the_shape_of_a_vault_but_keeps_no_secret() {
-    let database = Database::ready().await;
-    // As a migration writes it that used the vault before a later one stopped.
-    database
-        .run(
-            "create function read_secret(wanted text) returns text language sql security definer
-               as $$ select decrypted_secret from vault.decrypted_secrets where name = wanted $$;
-             delete from vault.secrets where name like 'x:%';
-             drop function read_secret(text);",
-        )
-        .await;
-    let mut admin = PgConnection::connect(&database.admin_url).await.unwrap();
-    for refused in [
-        "select vault.create_secret('s', 'name')",
-        "select vault.update_secret(gen_random_uuid(), 's')",
-        "insert into vault.secrets (secret) values ('s')",
-    ] {
-        let error = ferrumbase::sqlx::raw_sql(refused).execute(&mut admin).await.unwrap_err();
-        assert!(
-            error.to_string().contains("not_supported")
-                || error.to_string().contains("not supported")
-        );
-    }
 }

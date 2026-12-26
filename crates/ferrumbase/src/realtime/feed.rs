@@ -117,7 +117,7 @@ impl Feed {
 
     /// Until nobody is in a channel.
     async fn follow(&self, position: &mut Position) -> Result<(), Error> {
-        let own = db::pool(&self.url, 1)?;
+        let own = db::pool(&self.url, 1, &Default::default())?;
         let mut listener = answered(PgListener::connect_with(&own)).await?;
         // A new connection would not hold the lock.
         listener.eager_reconnect(false);

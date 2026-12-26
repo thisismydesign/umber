@@ -128,32 +128,16 @@ create or replace function storage.operation() returns text language sql stable 
   select pg_catalog.current_setting('storage.operation', true)
 $$;
 
--- There is no vault here: a secret in a table would be a secret in every backup. These have its shape, so that
--- migrations which once used it and later dropped it still run; anything that would store a secret is refused.
-create schema if not exists vault;
-create table if not exists vault.secrets (
-  id uuid primary key default gen_random_uuid(),
-  name text unique,
-  description text not null default '',
-  secret text not null constraint vault_is_not_supported check (false),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
+-- What once took the place of a vault and kept nothing.
 do $$
 begin
-  if to_regclass('vault.decrypted_secrets') is null then
-    create view vault.decrypted_secrets as select *, secret as decrypted_secret from vault.secrets;
-    create function vault.create_secret(new_secret text, new_name text default null, new_description text default '')
-    returns uuid language plpgsql set search_path = pg_catalog, pg_temp
-    as $refuse$ begin raise 'vault is not supported by Ferrumbase' using errcode = 'feature_not_supported'; end $refuse$;
-    create function vault.update_secret(
-      secret_id uuid, new_secret text default null, new_name text default null, new_description text default null
-    )
-    returns void language plpgsql set search_path = pg_catalog, pg_temp
-    as $refuse$ begin raise 'vault is not supported by Ferrumbase' using errcode = 'feature_not_supported'; end $refuse$;
+  if exists (select from pg_catalog.pg_constraint where conname = 'vault_is_not_supported') then
+    drop view vault.decrypted_secrets;
+    drop table vault.secrets;
+    drop function vault.create_secret(text, text, text), vault.update_secret(uuid, text, text, text);
+    drop schema vault;
   end if;
-end;
-$$;
+end $$;
 
 -- Tells the REST API to read the schema again after any change to it, whoever makes it.
 create or replace function extensions.pgrst_watch() returns event_trigger

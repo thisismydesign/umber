@@ -21,6 +21,8 @@ fn with_everything(config: &mut Config) {
     config.mail = Some(
         ferrumbase::Mail::new("smtp://me:mails-password@mail.example", "a@b.example").unwrap(),
     );
+    config.encryption_keys =
+        ferrumbase::EncryptionKeys::parse("a=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
     config.s3_key =
         Some(ferrumbase::S3Key { id: "tools-id".into(), secret: "tools-password".into() });
     config.auth =
@@ -79,8 +81,10 @@ async fn tells_what_it_runs_with_to_a_secret_key_and_keeps_secrets() {
     assert_eq!(settings["FERRUMBASE_REST_URL"], "this server");
     assert_eq!(settings["FERRUMBASE_SMTP_URL"], "set");
     assert_eq!(settings["FERRUMBASE_S3_ACCESS_KEY_ID"], "set");
+    assert_eq!(settings["FERRUMBASE_ENCRYPTION_KEYS"], "set");
     let text = String::from_utf8(answer.bytes).unwrap();
     for secret in [
+        "AAECAwQF",
         JWT_SECRET,
         SECRET_KEY,
         "owners-password",

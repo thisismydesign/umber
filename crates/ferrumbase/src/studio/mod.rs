@@ -150,6 +150,8 @@ fn settings(config: &Config) -> Value {
         "FERRUMBASE_SMS_PROVIDER": set(config.sms.is_some()),
         "FERRUMBASE_JWT_EXPIRY": config.jwt_expiry,
         "FERRUMBASE_MIN_PASSWORD_LENGTH": config.min_password_length,
+        "FERRUMBASE_ENCRYPTION_KEYS": set(!config.encryption_keys.for_vault().is_empty()),
+        "FERRUMBASE_NET_PRIVATE_ADDRESSES": config.net_private_addresses,
         "FERRUMBASE_AUTH_RATE_LIMIT": config.auth_rate_limit,
         "FERRUMBASE_TRUST_FORWARDED_FOR": config.trust_forwarded_for,
         "FERRUMBASE_FILE_SIZE_LIMIT": config.file_size_limit,

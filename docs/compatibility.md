@@ -128,15 +128,18 @@ A `supabase/functions` directory runs as it is, on a Deno beside this server; Ed
 
 ## Extensions
 
-Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their functions and tables, made by `migrate`, and this server does the work. A database that has the extension, or could have it, is left to that.
+Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their functions and tables, made by `migrate`, and this server does what takes more than SQL. A database that has the extension, or could have it, is left to that.
 
 | | |
 | --- | --- |
 | `pg_net`: `net.http_get`, `http_post`, `http_delete`, `net._http_response` for six hours | yes |
 | Database webhooks: `supabase_functions.http_request`, `supabase_functions.hooks` | yes |
 | `pg_cron`: `cron.schedule`, `unschedule`, `alter_job`, `schedule_in_database`; `cron.job`, `cron.job_run_details`; seconds, `@daily` and the like | yes |
+| `pgmq`: `create`, `create_unlogged`, `send`, `send_batch`, `read`, `read_with_poll`, `pop`, `set_vt`, `archive`, `delete`, `purge_queue`, `drop_queue`, `list_queues`, `metrics` | yes |
+| `pgmq_public` for clients | with it in `FERRUMBASE_SCHEMAS`, and a queue's tables granted to them. A database with the real `pgmq` needs the SQL Supabase's dashboard makes it with |
+| `supabase_vault`: `vault.create_secret`, `update_secret`, `decrypted_secrets` | with `FERRUMBASE_ENCRYPTION_KEYS`, else refused |
 | `create extension` for these in a migration, where PostgreSQL does not have them | left out, and `migrate` says so; inside a `do` block it fails, and so does `comment on extension` |
-| `@reboot`, jobs in another database | refused |
+| `@reboot`, jobs in another database, partitioned queues | refused |
 | `net.worker_restart`, `net.wait_until_running`, `net.check_worker_is_up`: there is no worker in the database | not there |
 
 ## Applications
@@ -148,7 +151,7 @@ Their own browser and agent tests ran unchanged (`node compat/app.ts stash nativ
 | [Stash](https://github.com/thisismydesign/stash) | 8 of 8 | 24 of 24 | In Rust, `examples/stash`; nothing else runs |
 | [Vantage](https://github.com/thisismydesign/vantage) | 17 of 17 | 20 of 20 | As they are, on Deno; dropping it means porting them |
 
-Neither needs anything that is missing here. Vantage once used Supabase's vault and dropped it: its shape is there so that such migrations run, and storing a secret in it is refused.
+Neither needs anything that is missing here.
 
 ## Differences
 
@@ -293,6 +296,11 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Reading `net._http_response` takes `postgres` or `service_role`; pg_net lets everyone. The names of an answer's headers are in lower case.
 - A request of `net.http_*` never reaches the addresses where clouds hand a machine its credentials, the link-local ones among them. An answer over 10 MiB is an error, and so are more than 64 KiB of headers. Answers over 128 KiB are read four at a time: one whose turn does not come within the request's own time limit is noted as timed out, though the request was made, and one that takes more than a minute of its turn is an error. Without a time limit, or with a longer one, it ends after an hour.
 - `net.http_delete` sends its body as `application/json`, not as a form.
+- `migrate` makes `pgmq_public` once, with `pgmq`. What an application then changes, restricts or drops there stays so, and so does what `drop schema pgmq cascade` takes from it.
+- `pgmq`'s functions look for nothing but their own, so a trigger on a queue's table has to name the application's tables in full or `set search_path`.
+- `reset all` shuts the vault for the rest of a migration, or of what `/pg/query` runs.
+- The vault opens on this server's connections and in `ferrumbase migrate` only. `psql`, an Edge Function with `SUPABASE_DB_URL` and a PostgREST in place of this server's own do not have the key, and are told so. An Edge Function reads a secret by way of a function in the database.
+- `vault.secrets` holds what this server sealed, not what pgsodium would open.
 
 ## Out of scope
 

@@ -5,16 +5,21 @@ use std::path::{Path, PathBuf};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
 use url::Url;
 
+use crate::auth::EncryptionKeys;
+use crate::db;
+
 const ROLES: &str = include_str!("../sql/roles.sql");
 const AUTH: &str = include_str!("../sql/auth.sql");
 const SCHEMAS: &str = include_str!("../sql/schemas.sql");
 const REALTIME: &str = include_str!("../sql/realtime.sql");
 
 /// What takes the place of an extension, by the schema it fills. The server does the work behind them.
-const EXTENSIONS: [(&str, Option<&str>, &str); 3] = [
+const EXTENSIONS: [(&str, Option<&str>, &str); 5] = [
     ("net", Some("pg_net"), include_str!("../sql/net.sql")),
     ("supabase_functions", None, include_str!("../sql/webhooks.sql")),
     ("cron", Some("pg_cron"), include_str!("../sql/cron.sql")),
+    ("pgmq", Some("pgmq"), include_str!("../sql/queues.sql")),
+    ("vault", Some("supabase_vault"), include_str!("../sql/vault.sql")),
 ];
 
 /// Other extensions whose work this server does itself.
@@ -135,6 +140,15 @@ pub struct Applied {
 
 /// Applies the `<version>_<name>.sql` files of `directory` that have not run, in order, each in its own transaction.
 pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<Applied>, MigrateError> {
+    migrate_with(&EncryptionKeys::default(), admin_url, directory).await
+}
+
+/// As [`migrate`], with what opens the vault for migrations that use it.
+pub async fn migrate_with(
+    keys: &EncryptionKeys,
+    admin_url: &str,
+    directory: &Path,
+) -> Result<Vec<Applied>, MigrateError> {
     let mut files = migration_files(directory)
         .map_err(|source| MigrateError::Read { path: directory.to_owned(), source })?;
     files.sort();
@@ -153,7 +167,7 @@ pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<Applied>, 
             std::fs::read_to_string(&path).map_err(|source| MigrateError::Read { path, source })?;
         let file = format!("{version}_{name}");
         let (run, without) = without_extensions(&sql, &missing);
-        apply(&mut connection, &version, &name, &sql, &run)
+        apply(&mut connection, keys, &version, &name, &sql, &run)
             .await
             .map_err(|source| MigrateError::Migration { name: file.clone(), source })?;
         applied.push(Applied { name: file, without });
@@ -162,11 +176,12 @@ pub async fn migrate(admin_url: &str, directory: &Path) -> Result<Vec<Applied>, 
 }
 
 async fn connect(url: &str) -> Result<PgConnection, sqlx::Error> {
-    crate::db::options(url)?.connect().await
+    db::options(url)?.connect().await
 }
 
 async fn apply(
     connection: &mut PgConnection,
+    keys: &EncryptionKeys,
     version: &str,
     name: &str,
     sql: &str,
@@ -174,8 +189,9 @@ async fn apply(
 ) -> Result<(), sqlx::Error> {
     // What one migration sets for its session is not meant for the next, nor for the ledger.
     const FRESH: &str = r#"reset session authorization; reset role; reset all; set search_path = "$user", public, extensions"#;
+    sqlx::raw_sql(FRESH).execute(&mut *connection).await?;
+    db::open_vault(connection, &keys.for_vault()).await?;
     let mut tx = connection.begin().await?;
-    sqlx::raw_sql(FRESH).execute(&mut *tx).await?;
     sqlx::raw_sql(AssertSqlSafe(run.to_owned())).execute(&mut *tx).await?;
     sqlx::raw_sql(FRESH).execute(&mut *tx).await?;
     sqlx::query(

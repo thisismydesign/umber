@@ -8,12 +8,12 @@ use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde::Deserialize;
 use sqlx::postgres::PgDatabaseError;
 use sqlx::types::Json;
-use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection, PgPool, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, Row};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 
 use super::{Stopping, asked_to_stop, finish, is_absent, wait};
-use crate::db;
+use crate::db::Login;
 
 /// Each takes a connection of its own.
 const AT_ONCE: usize = 8;
@@ -31,7 +31,7 @@ const RAREST: usize = 8 * 366;
 
 pub struct Cron {
     pool: PgPool,
-    url: String,
+    login: Login,
     places: Arc<Semaphore>,
 }
 
@@ -133,8 +133,8 @@ struct Runs {
 }
 
 impl Cron {
-    pub fn new(pool: PgPool, url: String) -> Self {
-        Self { pool, url, places: Arc::new(Semaphore::new(AT_ONCE)) }
+    pub fn new(pool: PgPool, login: Login) -> Self {
+        Self { pool, login, places: Arc::new(Semaphore::new(AT_ONCE)) }
     }
 
     pub async fn work(self, changed: Arc<Notify>, mut stopping: Stopping) {
@@ -193,12 +193,12 @@ impl Cron {
             return;
         }
         runs.again.insert(job, None);
-        let (places, pool, url) = (self.places.clone(), self.pool.clone(), self.url.clone());
+        let (places, pool, login) = (self.places.clone(), self.pool.clone(), self.login.clone());
         runs.tasks.spawn(async move {
             // Nor for longer than the server is to go on.
             let connecting = |for_: Duration| for_ < PATIENCE && !places.is_closed();
             if let Ok(_place) = places.acquire().await
-                && let Err(error) = run(&pool, &url, job, due, connecting).await
+                && let Err(error) = run(&pool, &login, job, due, connecting).await
             {
                 tracing::error!(job, %error, "a scheduled job did not run to its end");
             }
@@ -227,13 +227,13 @@ struct Claimed {
 /// what is said next on it: so nothing is, and what became of the run is written down over another.
 async fn run(
     pool: &PgPool,
-    url: &str,
+    login: &Login,
     job: i64,
     due: DateTime<Utc>,
     connecting: impl Fn(Duration) -> bool,
 ) -> Result<(), sqlx::Error> {
     // Before it takes the run, which another server might get to do otherwise.
-    let mut connection = match connect(url, &connecting).await {
+    let mut connection = match connect(login, &connecting).await {
         Ok(connection) => connection,
         Err(error) => {
             sqlx::query("select ferrumbase.cron_miss($1, $2, $3)")
@@ -272,13 +272,12 @@ async fn run(
 
 /// Tries for as long as it is told to, as when the database starts again or has no place left.
 async fn connect(
-    url: &str,
+    login: &Login,
     connecting: impl Fn(Duration) -> bool,
 ) -> Result<PgConnection, sqlx::Error> {
-    let options = db::options(url)?.application_name("ferrumbase cron");
     let since = Instant::now();
     loop {
-        match options.connect().await {
+        match login.connect().await {
             Err(_) if connecting(since.elapsed()) => tokio::time::sleep(RETRY).await,
             tried => return tried,
         }
@@ -362,6 +361,10 @@ fn rows_of(rows: i64) -> String {
 mod tests {
     use super::*;
 
+    fn login(url: &str) -> Login {
+        Login { options: url.parse().unwrap(), vault_keys: String::new() }
+    }
+
     fn at(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()
     }
@@ -377,15 +380,15 @@ mod tests {
         let database = ferrumbase_testing::Database::ready().await;
         database.run("select cron.schedule('a', '@yearly', 'select 1')").await;
         let id = database.scalar("select jobid from cron.job").await.as_i64().unwrap();
-        let pool = crate::db::pool(database.service_url.as_str(), 1).unwrap();
-        let nowhere = "postgres://nobody@127.0.0.1:1/none";
+        let pool = crate::db::pool(database.service_url.as_str(), 1, &Default::default()).unwrap();
+        let nowhere = login("postgres://nobody@127.0.0.1:1/none");
         for _ in 0..2 {
             let due = at("2026-12-25T00:00:00Z");
-            assert!(run(&pool, nowhere, id, due, |_| false).await.is_err());
+            assert!(run(&pool, &nowhere, id, due, |_| false).await.is_err());
         }
         // Of a server that is to stop, nor does it begin.
-        let there = database.service_url.as_str();
-        run(&pool, there, id, at("2026-12-26T00:00:00Z"), |_| false).await.unwrap();
+        let there = login(database.service_url.as_str());
+        run(&pool, &there, id, at("2026-12-26T00:00:00Z"), |_| false).await.unwrap();
         // Once, however many servers try.
         let written =
             "select jsonb_agg(jsonb_build_array(status, start_time = '2026-12-25T00:00:00Z',
@@ -401,8 +404,8 @@ mod tests {
         let database = ferrumbase_testing::Database::ready().await;
         database.run("select cron.schedule('a', '@yearly', 'select 1')").await;
         let id = database.scalar("select jobid from cron.job").await.as_i64().unwrap();
-        let pool = crate::db::pool(database.service_url.as_str(), 1).unwrap();
-        let cron = Cron::new(pool, "postgres://nobody@127.0.0.1:1/none".into());
+        let pool = crate::db::pool(database.service_url.as_str(), 1, &Default::default()).unwrap();
+        let cron = Cron::new(pool, login("postgres://nobody@127.0.0.1:1/none"));
         let mut runs = Runs::default();
         cron.start(&mut runs, id, at("2026-12-25T00:00:00Z"));
         // It has its place, and tries.
@@ -435,7 +438,7 @@ mod tests {
             )
             .await;
         let id = database.scalar("select jobid from cron.job").await.as_i64().unwrap();
-        let pool = crate::db::pool(database.service_url.as_str(), 1).unwrap();
+        let pool = crate::db::pool(database.service_url.as_str(), 1, &Default::default()).unwrap();
         // Between the server and the database, until it is dropped.
         let between = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut through = database.service_url.clone();
@@ -459,8 +462,9 @@ mod tests {
             // PostgreSQL has not noticed, and the run is not over before the job is.
             database.run("select pg_terminate_backend(pid) from ferrumbase.cron_running").await;
         };
+        let through = login(through.as_str());
         let due = at("2026-12-25T00:00:00Z");
-        let (_, ()) = tokio::join!(run(&pool, through.as_str(), id, due, |_| true), cut);
+        let (_, ()) = tokio::join!(run(&pool, &through, id, due, |_| true), cut);
         let written = "select jsonb_build_array(status, return_message, nextval('public.tries'))
             from cron.job_run_details";
         let written = database.scalar(written).await;

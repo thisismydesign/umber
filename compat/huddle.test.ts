@@ -16,7 +16,7 @@ import { format, resolveConfig } from "prettier";
 import { Authenticator } from "./lib/authenticator.ts";
 import { startMail } from "./lib/mail.ts";
 import { CLIENT, SECRET, startProvider } from "./lib/provider.ts";
-import { type Options, S3_KEY, type Stack, freePort, start } from "./lib/stack.ts";
+import { ENCRYPTION_KEYS, type Options, S3_KEY, type Stack, freePort, start } from "./lib/stack.ts";
 
 const run = promisify(execFile);
 const root = resolve(import.meta.dirname, "..");
@@ -42,6 +42,7 @@ const huddle = (env: Record<string, string> = {}, options: Options = {}) =>
       FERRUMBASE_JWT_KEYS: signing,
       FERRUMBASE_MFA_RECOVERY_CODES_ENROLL: "true",
       FERRUMBASE_MFA_RECOVERY_CODES_VERIFY: "true",
+      FERRUMBASE_ENCRYPTION_KEYS: ENCRYPTION_KEYS,
       ...env,
     },
   });
@@ -402,6 +403,11 @@ test("clears away at night what was done long ago", async () => {
   await ada.getByRole("button", { name: "All" }).click();
   await ada.getByLabel("New task").fill("Old news");
   await ada.getByRole("button", { name: "Add", exact: true }).click();
+  await ada.getByRole("button", { name: "Old news" }).click();
+  const photo = { name: "news.png", mimeType: "image/png", buffer: png(60, 40) };
+  await ada.getByRole("dialog").getByLabel("Photo").setInputFiles(photo);
+  await ada.getByText("Photo added").waitFor();
+  await ada.getByRole("button", { name: "Cancel" }).click();
   await task(ada, "Old news").getByRole("checkbox").check();
   await ada.locator(".tasks li.done", { hasText: "Old news" }).waitFor();
   const database = new pg.Client(stack.databaseUrl);
@@ -411,9 +417,16 @@ test("clears away at night what was done long ago", async () => {
     update public.tasks set done_at = now() - interval '91 days' where title = 'Old news';
     set session_replication_role = default;
     select cron.alter_job(jobid, schedule := '1 seconds') from cron.job where jobname = 'tidy'`);
-  const last = "select * from cron.job_run_details order by runid desc limit 1";
-  for (let run; run?.return_message !== "DELETE 0"; [run] = (await database.query(last)).rows)
+  const count = async (table: string) =>
+    (await database.query(`select count(*)::int n from ${table}`)).rows[0].n as number;
+  const photos = await count("storage.objects");
+  while ((await count("pgmq.q_photos")) === 0) await new Promise((done) => setTimeout(done, 100));
+  // Its photo goes next, and is not asked for again.
+  await database.query(`
+    select cron.alter_job(jobid, schedule := '1 seconds') from cron.job where jobname = 'photos'`);
+  while ((await count("storage.objects")) === photos)
     await new Promise((done) => setTimeout(done, 100));
+  assert.equal(await count("storage.objects"), photos - 1);
   await database.end();
   await ada.reload();
   await ada.getByRole("button", { name: "All" }).click();

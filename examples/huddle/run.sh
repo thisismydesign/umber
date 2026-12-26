@@ -20,6 +20,7 @@ env=examples/huddle/.huddle.env
 grep -q S3_ACCESS_KEY_ID $env || target/release/ferrumbase keys | grep S3_ >> $env
 keys=examples/huddle/.signing_keys.json
 [ -f $keys ] || (umask 077 && target/release/ferrumbase keys signing > $keys)
+grep -q ENCRYPTION_KEYS $env || echo "FERRUMBASE_ENCRYPTION_KEYS=huddle=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d =)" >> $env
 set -a
 . $env
 FERRUMBASE_JWT_KEYS=$keys

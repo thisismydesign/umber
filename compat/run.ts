@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { globSync } from "node:fs";
 import { resolve } from "node:path";
-import { BACKENDS, type Backend, start } from "./lib/stack.ts";
+import { BACKENDS, type Backend, ENCRYPTION_KEYS, start } from "./lib/stack.ts";
 
 const [backend, ...patterns] = process.argv.slice(2);
 const external = backend === "external";
@@ -15,7 +15,12 @@ if (!backend || !(external || backend in BACKENDS)) {
 }
 
 const functions = resolve(import.meta.dirname, "supabase/functions");
-const stack = external ? undefined : await start(backend as Backend, { functions });
+const env = {
+  FERRUMBASE_SCHEMAS: "public,pgmq_public",
+  // GoTrue would need them as well.
+  ...(backend === "native" && { FERRUMBASE_ENCRYPTION_KEYS: ENCRYPTION_KEYS }),
+};
+const stack = external ? undefined : await start(backend as Backend, { functions, env });
 const files = patterns.length ? patterns : globSync("compat/tests/*.test.ts").sort();
 const tests = spawn(process.execPath, ["--test", "--test-force-exit", ...files], {
   stdio: "inherit",

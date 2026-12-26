@@ -140,13 +140,18 @@ fn names(list: Option<&String>) -> Vec<String> {
 impl Meta {
     pub fn new(config: &Config, pool: PgPool) -> Result<Arc<Self>, sqlx::Error> {
         let login = config.meta_database_url.as_ref().map(|url| {
-            let options = url.as_str().parse::<PgConnectOptions>()?.disable_statement_logging();
+            let options = db::options(url.as_str())?;
             let options = options.options([
                 ("statement_timeout", format!("{TIMEOUT}s").as_str()),
                 // What SQL warns of would go to this server's log.
                 ("client_min_messages", "error"),
             ]);
+            let keys: Arc<str> = config.encryption_keys.for_vault().into();
             let pool = PgPoolOptions::new()
+                .after_connect(move |connection, _| {
+                    let keys = keys.clone();
+                    Box::pin(async move { db::open_vault(connection, &keys).await })
+                })
                 .max_connections(MAX_LOGINS)
                 .acquire_timeout(PATIENCE)
                 .idle_timeout(Duration::from_secs(60));

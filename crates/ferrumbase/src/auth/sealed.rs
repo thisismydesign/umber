@@ -3,10 +3,12 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use hmac::{Hmac, KeyInit, Mac};
 use rand::RngExt;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::hkdf::{HKDF_SHA256, Salt};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use uuid::Uuid;
 
 use crate::config::ConfigError;
@@ -45,6 +47,19 @@ impl EncryptionKeys {
             keys.push((id.to_owned(), bytes));
         }
         Ok(Self(keys))
+    }
+
+    /// What the vault's functions in SQL seal and open with, as `id=key,…` in hexadecimal. Whoever can run SQL on a
+    /// connection that has them can read them, so they open nothing else.
+    pub fn for_vault(&self) -> String {
+        let derived = self.0.iter().map(|(id, key)| {
+            let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any length will do");
+            mac.update(b"vault");
+            let key = mac.finalize().into_bytes();
+            let key: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("{id}={key}")
+        });
+        derived.collect::<Vec<_>>().join(",")
     }
 
     /// `owner` is the row it lies in; moved to another, it does not open.
@@ -94,6 +109,9 @@ mod tests {
     const OLD: &str = "old=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
     const NEW: &str = "new=Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
 
+    const OLD_FOR_VAULT: &str =
+        ",old=8ec7f31e3eda01b3c3a5c3371c50535bb08529e2471aec0639dd025e50c19dfe";
+
     fn keys(text: &str) -> EncryptionKeys {
         EncryptionKeys::parse(text).ok().unwrap()
     }
@@ -115,6 +133,14 @@ mod tests {
         {
             assert_eq!(keys(OLD).open(owner, &torn), None);
         }
+    }
+
+    #[test]
+    fn gives_the_vault_keys_of_its_own() {
+        assert_eq!(EncryptionKeys::default().for_vault(), "");
+        let derived = keys(&format!("{NEW}, {OLD}")).for_vault();
+        // `printf vault | openssl dgst -sha256 -mac hmac -macopt hexkey:000102…1f`
+        assert!(derived.starts_with("new=") && derived.ends_with(OLD_FOR_VAULT), "{derived}");
     }
 
     #[test]

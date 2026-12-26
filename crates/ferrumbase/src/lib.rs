@@ -51,7 +51,7 @@ pub use auth::{
     AuthHooks, AuthRules, Captcha, Chain, EncryptionKeys, LeakedPasswords, Mail, OAuthProviders,
     RecoveryCodes, RelyingParty, SessionRules, Sms,
 };
-pub use bootstrap::{Applied, MigrateError, bootstrap, migrate};
+pub use bootstrap::{Applied, MigrateError, bootstrap, migrate, migrate_with};
 pub use client::{Context, ServiceError, Session, User};
 pub use config::{Backend, Config, ConfigError, S3Key};
 pub use db::Caller;
@@ -97,18 +97,22 @@ pub struct Ferrumbase {
 impl Ferrumbase {
     /// Connects to nothing yet, so it needs no database to be up. Must run inside a Tokio runtime.
     pub fn new(config: Config) -> Result<Self, sqlx::Error> {
-        let pool = db::pool(config.database_url.as_str(), config.max_connections)?;
+        let pool = db::pool(
+            config.database_url.as_str(),
+            config.max_connections,
+            &config.encryption_keys,
+        )?;
         let jwt = Jwt::new(&config.jwt_secret, &config.previous_jwt_secrets, &config.jwt_keys);
         let keys = Arc::new(ApiKeys::new(&config, jwt.clone()));
 
         let notices = Notices::listen(config.database_url.to_string());
-        let background = Background::start(&config, &pool, notices.clone());
+        let background = Background::start(&config, &pool, notices.clone())?;
 
         let mut native_auth = None;
         let auth = match &config.auth {
             Backend::Native => {
                 let url = config.database_url_as("supabase_auth_admin");
-                let pool = db::pool(&url, config.max_connections)?;
+                let pool = db::pool(&url, config.max_connections, &config.encryption_keys)?;
                 let auth = Arc::new(Auth::new(&config, pool, jwt.clone()));
                 native_auth = Some(auth.clone());
                 auth.router()

@@ -20,6 +20,25 @@ pub fn extend(app: Ferrumbase, digest: bool) -> Ferrumbase {
     })
 }
 
+/// Puts in the vault what the database needs to ask this server to remove a photo.
+pub async fn fill_vault(context: &Context, secret_key: &str) -> Result<(), sqlx::Error> {
+    let mut tx = context.begin(&Caller::service()).await?;
+    let secrets = [("huddle url", &*context.public_url), ("huddle key", secret_key)];
+    for (name, secret) in secrets {
+        sqlx::query(
+            "select coalesce(
+               (select vault.update_secret(id, $2)::text from vault.secrets where name = $1),
+               vault.create_secret($2, $1)::text
+             )",
+        )
+        .bind(name)
+        .bind(secret)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
 fn site(context: &Context, digest: bool) -> Router {
     let config = Json(json!({ "key": context.publishable_key, "digest": digest }));
     let typed = |kind: &'static str| [(header::CONTENT_TYPE, kind)];

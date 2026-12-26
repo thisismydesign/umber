@@ -1,10 +1,12 @@
 //! Pooled connections, and transactions that run as the caller.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::auth::EncryptionKeys;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{ConnectOptions, Connection, PgConnection, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection, Postgres, Row, Transaction};
 
 /// The database role a request runs as, and the claims its policies read.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,15 +50,87 @@ pub fn options(url: &str) -> Result<PgConnectOptions, sqlx::Error> {
     Ok(options.disable_statement_logging())
 }
 
+/// Gives a connection what opens the vault, if this server made the vault there. What is copied into a table is in no
+/// log, unlike statements, their values and a connection's options, which a pooler may write down as well. In binary, so
+/// that an error does not repeat it either. Whatever keeps the vault shut keeps nothing else from working.
+///
+/// Not within a transaction.
+pub async fn open_vault(connection: &mut PgConnection, keys: &str) -> Result<(), sqlx::Error> {
+    const TAKES_KEYS: &str = "select exists (
+        select from pg_catalog.pg_class it join pg_catalog.pg_namespace there on there.oid = relnamespace
+        where nspname = 'vault' and relname = '_keys' and has_schema_privilege(there.oid, 'usage')
+          and has_table_privilege(it.oid, 'insert') and not pg_is_in_recovery()
+      )";
+    if keys.is_empty() || !sqlx::query_scalar(TAKES_KEYS).fetch_one(&mut *connection).await? {
+        return Ok(());
+    }
+    let length = i32::try_from(keys.len()).unwrap_or_default().to_be_bytes();
+    // A signature, neither flags nor an extension, and one row of one value.
+    let row =
+        [&b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0\0\x01"[..], &length, keys.as_bytes(), b"\xff\xff"];
+    let given = async {
+        // The database may have become read-only otherwise, as when its disk is full.
+        let mut tx = connection.begin_with("begin read write").await?;
+        let mut copy = tx.copy_in_raw("copy vault._keys from stdin (format binary)").await?;
+        copy.send(row.concat()).await?;
+        copy.finish().await?;
+        tx.commit().await
+    };
+    match given.await {
+        Err(error @ sqlx::Error::Database(_)) => {
+            tracing::warn!(%error, "the vault stays shut to a connection");
+            Ok(())
+        }
+        given => given,
+    }
+}
+
+/// To log in by itself, with what opens the vault.
+#[derive(Clone)]
+pub struct Login {
+    pub options: PgConnectOptions,
+    pub vault_keys: String,
+}
+
+impl Login {
+    pub async fn connect(&self) -> Result<PgConnection, sqlx::Error> {
+        let mut connection = self.options.connect().await?;
+        open_vault(&mut connection, &self.vault_keys).await?;
+        Ok(connection)
+    }
+}
+
 /// People's functions run on a connection, and may leave a role, a path, types, locks or cursors that whoever comes
 /// next would use.
 ///
 /// Compiling a large statement takes longer than running it, and `statement_timeout` does not end it.
-const FRESH: &str = "reset role; reset all; close all; unlisten *; discard temp; set jit = off;
-    select pg_catalog.pg_advisory_unlock_all()";
+async fn refresh(connection: &mut PgConnection, vault_keys: &str) -> Result<(), sqlx::Error> {
+    const RESET: &str = "reset all";
+    // To give them anew each time would take longer.
+    const RESET_BUT_KEYS: &str = "do $$
+        declare
+          keys pg_catalog.text := pg_catalog.current_setting('ferrumbase.vault_keys', true);
+        begin
+          reset all;
+          keys := pg_catalog.set_config('ferrumbase.vault_keys', keys, false);
+        end $$";
+    let reset = if vault_keys.is_empty() { RESET } else { RESET_BUT_KEYS };
+    let fresh = format!(
+        "reset role; {reset}; close all; unlisten *; discard temp; set jit = off;
+         select coalesce(current_setting('ferrumbase.vault_keys', true), '') from pg_advisory_unlock_all()"
+    );
+    let kept = sqlx::raw_sql(AssertSqlSafe(fresh)).fetch_one(&mut *connection).await?;
+    if kept.try_get::<String, _>(0)? != vault_keys {
+        open_vault(connection, vault_keys).await?;
+    }
+    Ok(())
+}
 
 /// Connects on first use, so the server starts while the database is still coming up.
-pub fn pool(url: &str, max_connections: u32) -> Result<PgPool, sqlx::Error> {
+pub fn pool(url: &str, max_connections: u32, keys: &EncryptionKeys) -> Result<PgPool, sqlx::Error> {
+    let options = options(url)?;
+    let keys: [Arc<str>; 2] = std::array::from_fn(|_| keys.for_vault().into());
+    let [first, again] = keys;
     Ok(PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(10))
@@ -71,13 +145,15 @@ pub fn pool(url: &str, max_connections: u32) -> Result<PgPool, sqlx::Error> {
                 Ok(true)
             })
         })
-        .after_connect(|connection, _| {
-            Box::pin(async { sqlx::raw_sql(FRESH).execute(connection).await.map(drop) })
+        .after_connect(move |connection, _| {
+            let keys = first.clone();
+            Box::pin(async move { refresh(connection, &keys).await })
         })
-        .after_release(|connection, _| {
-            Box::pin(async { sqlx::raw_sql(FRESH).execute(connection).await.map(|_| true) })
+        .after_release(move |connection, _| {
+            let keys = again.clone();
+            Box::pin(async move { refresh(connection, &keys).await.map(|()| true) })
         })
-        .connect_lazy_with(options(url)?))
+        .connect_lazy_with(options))
 }
 
 /// Everything set here is local to the transaction, so the connection goes back to the pool as it came.

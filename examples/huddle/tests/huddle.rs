@@ -4,8 +4,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ferrumbase::{AuthHooks, Config, Ferrumbase};
-use ferrumbase_testing::{App, PUBLISHABLE_KEY, answer, config, sign};
+use ferrumbase::{AuthHooks, Config, EncryptionKeys, Ferrumbase};
+use ferrumbase_testing::{App, PUBLISHABLE_KEY, SECRET_KEY, answer, config, sign};
 use serde_json::{Value, json};
 
 async fn huddle() -> App {
@@ -371,4 +371,57 @@ async fn puts_a_name_in_the_token() {
     let event = json!({ "event": { "user_id": session["user"]["id"], "claims": {} } });
     let asked = app.call("POST", "/rest/v1/rpc/name_in_token").token(token).json(event);
     assert!(!asked.send().await.status.is_success());
+}
+
+#[tokio::test]
+async fn removes_the_photos_of_tasks_that_are_gone() {
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    // The server is to reach itself.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let keys = EncryptionKeys::parse(&format!("k={}", "A".repeat(43))).unwrap();
+    let open = |config: &mut Config| {
+        config.encryption_keys = keys.clone();
+        config.public_url = url;
+    };
+    let app = App::on(&migrations, open, |app| huddle::extend(app, false)).await;
+    let mut same = config(app.database.service_url.as_str());
+    same.storage_dir = app.storage.path().into();
+    // It runs the job as well.
+    same.encryption_keys = keys;
+    tokio::spawn(Ferrumbase::new(same).unwrap().serve(listener));
+    for _ in 0..2 {
+        huddle::fill_vault(&app.context, SECRET_KEY).await.unwrap();
+    }
+    assert_eq!(app.database.scalar("select count(*) from vault.secrets").await, json!(2));
+
+    let (_, ada) = app.user().await;
+    let list = new_list(&app, &ada).await;
+    let photo = format!("{}/a?.png", list["id"].as_str().unwrap());
+    let path = format!("/storage/v1/object/photos/{}", photo.replace('?', "%3F"));
+    let put = app.call("POST", &path).token(&ada);
+    let put = put.header("content-type", "image/png").body("a photo").send().await;
+    assert_eq!(put.status, StatusCode::OK);
+    let task = json!({ "list_id": list["id"], "title": "Old news", "photo": photo });
+    let made = app.call("POST", "/rest/v1/tasks").token(&ada).json(task).send().await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    // With the list goes the task, and with that the photo.
+    let gone = format!("/rest/v1/lists?id=eq.{}", list["id"].as_str().unwrap());
+    let gone = app.call("DELETE", &gone).token(&ada).send().await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    let hurry = "select cron.alter_job(jobid, schedule := '1 seconds') from cron.job where jobname = 'photos'";
+    app.database.run(hurry).await;
+    for _ in 0..100 {
+        let left =
+            "select (select count(*) from storage.objects) + (select count(*) from pgmq.q_photos)";
+        // What was asked for is looked at again after five minutes.
+        app.database
+            .run("update pgmq.q_photos set vt = least(vt, now() + interval '2 seconds')")
+            .await;
+        if app.database.scalar(left).await == json!(0) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the photo is still there");
 }

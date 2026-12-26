@@ -107,7 +107,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn waits_for_a_schema_no_longer_than_asked() {
-        let pool = crate::db::pool("postgres://nobody@127.0.0.1:1/none", 1).unwrap();
+        let pool =
+            crate::db::pool("postgres://nobody@127.0.0.1:1/none", 1, &Default::default()).unwrap();
         let changed = Arc::<Notify>::default();
         changed.notify_one();
         let schemas = Schemas::watch(pool, changed, AppConfig::default());

@@ -7,7 +7,8 @@ use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
 use ferrumbase::{
-    Config, Ferrumbase, PUBLISHABLE_PREFIX, SECRET_PREFIX, generate_key, generate_signing_key,
+    Config, EncryptionKeys, Ferrumbase, PUBLISHABLE_PREFIX, SECRET_PREFIX, generate_key,
+    generate_signing_key,
 };
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -72,10 +73,12 @@ async fn prepare(directory: Option<PathBuf>) -> Result<()> {
     let admin = std::env::var("ADMIN_DATABASE_URL").context("ADMIN_DATABASE_URL is required")?;
     let service = std::env::var("DATABASE_URL").context("DATABASE_URL is required")?;
     let service = service.parse().context("DATABASE_URL")?;
+    let keys = std::env::var("FERRUMBASE_ENCRYPTION_KEYS").unwrap_or_default();
+    let keys = EncryptionKeys::parse(&keys)?;
     ferrumbase::bootstrap(&admin, &service).await?;
     println!("The database is ready");
     if let Some(directory) = directory {
-        for migration in ferrumbase::migrate(&admin, &directory).await? {
+        for migration in ferrumbase::migrate_with(&keys, &admin, &directory).await? {
             println!("Applied {}", migration.name);
             for extension in migration.without {
                 println!("  without extension {extension}, whose work this server does");

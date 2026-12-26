@@ -15,6 +15,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::bootstrap::CRON_ROLE;
 use crate::config::Config;
+use crate::db;
 use crate::notices::Notices;
 
 /// Ends when the last clone is dropped.
@@ -31,19 +32,19 @@ type Stopping = watch::Receiver<bool>;
 
 impl Background {
     /// Must run inside a Tokio runtime.
-    pub fn start(config: &Config, pool: &PgPool, notices: Notices) -> Self {
+    pub fn start(config: &Config, pool: &PgPool, notices: Notices) -> Result<Self, sqlx::Error> {
+        let login = db::options(&config.database_url_as(CRON_ROLE))?;
+        let options = login.application_name("ferrumbase cron");
+        let login = db::Login { options, vault_keys: config.encryption_keys.for_vault() };
         let stopping = watch::Sender::new(false);
         let net = net::Net::new(pool.clone(), config.net_private_addresses);
-        let cron = cron::Cron::new(pool.clone(), config.database_url_as(CRON_ROLE));
+        let cron = cron::Cron::new(pool.clone(), login);
         let working = [
             tokio::spawn(net.work(notices.net.clone(), stopping.subscribe())),
             tokio::spawn(cron.work(notices.cron.clone(), stopping.subscribe())),
         ];
-        Self {
-            stopping,
-            _working: Arc::new(working.map(AbortOnDropHandle::new)),
-            _notices: notices,
-        }
+        let _working = Arc::new(working.map(AbortOnDropHandle::new));
+        Ok(Self { stopping, _working, _notices: notices })
     }
 
     /// Lets what is under way finish until then.
@@ -82,11 +83,12 @@ fn is_absent(error: &sqlx::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::EncryptionKeys;
 
     #[tokio::test]
     async fn knows_what_is_not_there() {
         let url = std::env::var("TEST_DATABASE_URL").unwrap();
-        let pool = crate::db::pool(&url, 1).unwrap();
+        let pool = db::pool(&url, 1, &EncryptionKeys::default()).unwrap();
         for (sql, absent) in [
             ("select ferrumbase_not.here()", true),
             ("select not_here()", true),
@@ -104,8 +106,8 @@ mod tests {
         let secret = "a-secret-for-tests-that-is-long-enough";
         let config = Config::new(nowhere, secret, "a", "b").unwrap();
         let start = || {
-            let pool = crate::db::pool(nowhere, 1).unwrap();
-            Background::start(&config, &pool, Notices::listen(nowhere.into()))
+            let pool = db::pool(nowhere, 1, &config.encryption_keys).unwrap();
+            Background::start(&config, &pool, Notices::listen(nowhere.into())).unwrap()
         };
         let (since, soon) = (Instant::now(), Duration::from_millis(200));
         start().stop(since + Duration::from_secs(60)).await;

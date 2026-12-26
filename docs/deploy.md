@@ -120,7 +120,7 @@ WantedBy=multi-user.target
 | `FERRUMBASE_CAPTCHA_SECRET` | required with it | The secret key the provider gives a server |
 | `FERRUMBASE_CAPTCHA_URL` | the provider's | Where tokens are checked, for one that speaks the same |
 | `FERRUMBASE_WALLETS` |  | `ethereum`, `solana` or both: people may sign in with a wallet of these; see [Wallets](#wallets) |
-| `FERRUMBASE_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators in the database; see [Keys](#keys) |
+| `FERRUMBASE_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators in the database, and opens the vault; see [Keys](#keys) |
 | `FERRUMBASE_JWT_KEYS` | | Keys that sign sessions so that others can verify them: JSON, or the path of a file with it; see [Keys](#keys) |
 | `FERRUMBASE_HOOK_<NAME>` | | What Auth asks before it goes on; see [Hooks](#hooks) |
 | `FERRUMBASE_OAUTH_PROVIDERS` | | Who else people may sign in with, such as `google,github,custom:acme`; see [Providers](#providers) |
@@ -138,7 +138,7 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MFA_RATE_LIMIT_CHALLENGE_AND_VERIFY` | | The same for codes from a second factor, in one minute |
 | `FERRUMBASE_RATE_LIMIT_TOKEN_REFRESH` | no limit | Refreshes per address in five minutes. Each writes two rows to the audit log |
 | `FERRUMBASE_AUDIT_LOG` | `true` | Keeps who signed in, changed or deleted what in `auth.audit_log_entries`, as Supabase does. Nothing ever deletes from it, and it holds addresses and numbers, also of users since deleted: `delete from auth.audit_log_entries where created_at < now() - interval '90 days'` now and then |
-| `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default |
+| `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default. `pgmq_public` among them gives clients queues, as far as the tables of each, such as `pgmq.q_tasks`, are granted to them; row security SHOULD be on there |
 | `FERRUMBASE_META_DATABASE_URL` | | A login on the same database, as which `/pg` runs SQL and changes the schema; see [Schema over HTTP](#schema-over-http) |
 | `FERRUMBASE_STUDIO` | `false` | Serves [the dashboard](#dashboard) at `/studio/` |
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
@@ -341,6 +341,8 @@ A function in a migration that is `security definer` runs as whoever ran `migrat
 - A key that is dropped at once, because somebody else has it, takes its access tokens with it. supabase-js refreshes by the clock, not because it is refused: whoever is signed in is refused everywhere until then, up to an hour, unless the application calls `refreshSession()`.
 - `FERRUMBASE_ENCRYPTION_KEYS` keeps the secrets of authenticators from whoever gets hold of the database or a backup. A key is 32 random bytes: `openssl rand -base64 32 | tr '+/' '-_' | tr -d =`, under an id of your choice. The first in the list seals, all of them open, and a secret sealed with another is sealed anew when it is next used. Without its key an authenticator is lost, so keep the keys, but not with the backup. They are GoTrue's `GOTRUE_SECURITY_DB_ENCRYPTION_…` keys.
 
+- The same keys open the vault (`vault.create_secret`, `vault.decrypted_secrets`), by way of others derived from them. The server gives those to its own connections, by a way that no log shows. Whoever can run SQL there could read them, but not the sealed secrets without the rights to those. Without the variable nothing is kept there. The vault needs `pgcrypto` in the schema `extensions`; `migrate` says so where it is in another. After a change of keys, `vault.update_secret` seals a secret with the first; what is left with an old one no longer opens once that is removed. A migration that creates a secret has it in plain text, and so has the ledger of migrations in the database.
+
 ## Backup, restart, rollback
 
 - State is the database and `FERRUMBASE_STORAGE_DIR`. A backup of one without the other loses files or leaves rows without them; copy the database first.
@@ -355,7 +357,7 @@ A function in a migration that is `security definer` runs as whoever ran `migrat
 2. Stop writes to the old one, and run the script; its head lists the variables.
 3. Give the server Supabase's JWT secret and the same API keys, so that storage links already out keep working and clients change only the URL, or nothing if the address moves too.
 
-Jobs that were scheduled by hand rather than in a migration are to be scheduled again; they are not copied.
+Jobs that were scheduled by hand rather than in a migration are to be scheduled again, and secrets in the vault to be put there again; neither is copied, nor are messages in queues.
 
 What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour; to spare them that, put the project's public keys, from its `/auth/v1/.well-known/jwks.json`, beside your own in `FERRUMBASE_JWT_KEYS`. Refresh tokens carry over. Passwords do too, also those that were imported as Argon2 or Firebase's scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Phones as a second factor carry over once text messages are set up. Passkeys and security keys do as long as the web app keeps its domain.
 

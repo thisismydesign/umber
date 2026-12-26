@@ -21,7 +21,7 @@ docker run -d --name "$name" -p "127.0.0.1:$port:8000" -e POSTGRES_PASSWORD=post
   -e FERRUMBASE_PUBLISHABLE_KEYS="$COMPAT_PUBLISHABLE_KEY" -e FERRUMBASE_SECRET_KEYS="$COMPAT_SECRET_KEY" \
   -e FERRUMBASE_S3_ACCESS_KEY_ID=625729a08b95bf1b7ff351a663f3a23c \
   -e FERRUMBASE_S3_SECRET_ACCESS_KEY=850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907 \
-  -e FERRUMBASE_STORAGE_DIR=/var/lib/ferrumbase -e FERRUMBASE_REFRESH_REUSE_INTERVAL=1 \
+  -e FERRUMBASE_SCHEMAS=public,pgmq_public -e FERRUMBASE_STORAGE_DIR=/var/lib/ferrumbase -e FERRUMBASE_REFRESH_REUSE_INTERVAL=1 \
   -e FERRUMBASE_AUTH_RATE_LIMIT=0 postgres:17 >/dev/null
 # The image's first server listens on its socket only, so an answer over TCP is the lasting one's.
 until docker exec "$name" pg_isready -q -h 127.0.0.1; do sleep 0.2; done

@@ -226,6 +226,7 @@ export type Database = {
         } & "the function public.progress with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache";
       };
       remove_member: { Args: { list: string; person: string }; Returns: undefined };
+      remove_photos: { Args: Record<PropertyKey, never>; Returns: undefined };
       renew_links: { Args: { list: string }; Returns: undefined };
       shares_a_list_with: { Args: { person: string }; Returns: boolean };
     };

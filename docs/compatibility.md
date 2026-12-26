@@ -82,7 +82,7 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 
 ## Dashboard
 
-A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, instead of Supabase's Studio: rows, columns, policies, indexes, SQL, users, files, functions, settings. It makes no tables and no policies, but by SQL.
+A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, instead of Supabase's Studio: rows, columns, policies, indexes, SQL, users, files, functions, webhooks and their answers, jobs, queues, the audit log, settings. It makes no tables, policies or webhooks, but by SQL.
 
 ## Storage
 

@@ -25,7 +25,7 @@ macro_rules! files {
     };
 }
 
-const FILES: [(&str, &str, &str); 11] = files![
+const FILES: [(&str, &str, &str); 13] = files![
     "index.html": "text/html; charset=utf-8",
     "icon.svg": "image/svg+xml",
     "style.css": "text/css",
@@ -34,6 +34,8 @@ const FILES: [(&str, &str, &str); 11] = files![
     "dom.js": "text/javascript",
     "tables.js": "text/javascript",
     "sql.js": "text/javascript",
+    "database.js": "text/javascript",
+    "audit.js": "text/javascript",
     "users.js": "text/javascript",
     "files.js": "text/javascript",
     "server.js": "text/javascript",
@@ -153,6 +155,7 @@ fn settings(config: &Config) -> Value {
         "FERRUMBASE_ENCRYPTION_KEYS": set(!config.encryption_keys.for_vault().is_empty()),
         "FERRUMBASE_NET_PRIVATE_ADDRESSES": config.net_private_addresses,
         "FERRUMBASE_AUTH_RATE_LIMIT": config.auth_rate_limit,
+        "FERRUMBASE_AUDIT_LOG": config.auth_rules.audit_log,
         "FERRUMBASE_TRUST_FORWARDED_FOR": config.trust_forwarded_for,
         "FERRUMBASE_FILE_SIZE_LIMIT": config.file_size_limit,
         "FERRUMBASE_S3_ACCESS_KEY_ID": set(config.s3_key.is_some()),

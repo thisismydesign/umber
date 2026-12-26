@@ -13,8 +13,8 @@ export function h(tag, props = {}, ...children) {
   return element;
 }
 
-/** Whether a dialog's form is the one that is open: somebody may have closed it, and opened another. */
-export const isOpen = (form) => $("dialog").open && $("dialog").contains(form);
+/** Whether a form, or a part of it, is in the dialog that is open: somebody may have closed it, and opened another. */
+export const isOpen = (part) => $("dialog").open && $("dialog").contains(part);
 
 /** Runs what a click or a submitted form asks for, once at a time, and says what goes wrong where it was asked. */
 export function act(work) {
@@ -88,6 +88,17 @@ export function ask(title, content, submit, work) {
 }
 export const close = (form) => isOpen(form) && $("dialog").close();
 
+/** How much there is, and the way to the next and the last of it. */
+export const pager = (count, page, pages, turn) =>
+  h(
+    "div",
+    { className: "row" },
+    h("span", {}, count),
+    page > 1 && button("Back", () => turn(page - 1), "quiet"),
+    pages > 1 && h("span", {}, `page ${page} of ${pages}`),
+    page < pages && button("Next", () => turn(page + 1), "quiet"),
+  );
+
 /** A table; a column is a heading and what to show of a row. */
 export function table(columns, rows, empty = "Nothing here.", className = "") {
   if (!rows.length) return h("p", { className: "empty" }, empty);
@@ -121,11 +132,11 @@ export function table(columns, rows, empty = "Nothing here.", className = "") {
   );
 }
 
-/** A value of any type as one line of text. */
-export function shown(value) {
+/** A value of any type as text, no longer than `most`. */
+export function shown(value, most = 120) {
   if (value === null || value === undefined) return h("i", {}, "NULL");
   const text = written(value);
-  return text.length > 120 ? `${text.slice(0, 120)}…` : text;
+  return text.length > most ? `${text.slice(0, most)}…` : text;
 }
 
 export const when = (time) => (time ? new Date(time).toLocaleString() : "never");

@@ -1,13 +1,13 @@
 // Buckets and what is in them, through Storage.
 
 import { call, get, request } from "./api.js";
-import { ask, button, close, field, h, say, size, table, when } from "./dom.js";
+import { ask, button, close, field, h, isOpen, say, size, table, when } from "./dom.js";
 
 const PAGE = 100;
 const link = (...parts) => `#/${["files", ...parts].map(encodeURIComponent).join("/")}`;
 const at = (path) => path.map(encodeURIComponent).join("/");
 
-export async function files([bucket, ...folder], again) {
+export async function files([bucket, ...folder], again, go) {
   const buckets = await get("/storage/v1/bucket");
   const chosen = buckets.find((each) => each.id === bucket);
   return h(
@@ -16,7 +16,7 @@ export async function files([bucket, ...folder], again) {
     h(
       "aside",
       {},
-      button("New bucket", () => create(again)),
+      button("New bucket", () => create(again, go)),
       buckets.map((each) =>
         h(
           "a",
@@ -36,9 +36,10 @@ export async function files([bucket, ...folder], again) {
   );
 }
 
-function create(again) {
+function create(again, go) {
+  const input = h("input", { name: "name", required: true });
   const content = [
-    field("Name", h("input", { name: "name", required: true })),
+    field("Name", input),
     h(
       "label",
       { className: "null" },
@@ -51,8 +52,7 @@ function create(again) {
     await call("POST", "/storage/v1/bucket", {
       body: { id: name, name, public: form.has("public") },
     });
-    location.hash = link(name);
-    await again();
+    await (isOpen(input) ? go(link(name)) : again());
   });
 }
 
@@ -136,7 +136,6 @@ async function one(bucket, folder, again) {
           if (!confirm(`Delete ${bucket.id} and all that is in it?`)) return;
           await call("POST", `/storage/v1/bucket/${encodeURIComponent(bucket.id)}/empty`);
           await call("DELETE", `/storage/v1/bucket/${encodeURIComponent(bucket.id)}`);
-          location.hash = link();
           await again();
         },
         "danger",

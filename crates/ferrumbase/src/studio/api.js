@@ -48,6 +48,23 @@ export const call = async (method, path, options) =>
   parse(await (await request(method, path, options)).text());
 export const get = (path, options) => call("GET", path, options);
 
-/** What the server says about itself; asked once for each key. */
+/** The rows of a statement, whose `$1` and so on are `parameters`. */
+export const run = (query, ...parameters) =>
+  call("POST", "/pg/query", { body: { query, parameters } });
+
+/** What the server says about itself, and what of the database it has a use for; asked once for each key. */
 export let server = null;
-export const meet = async () => (server = await get("/studio/server"));
+export async function meet() {
+  const known = await get("/studio/server");
+  known.has = {};
+  // A login that is no good is for the SQL page to tell of.
+  if (known.sql) {
+    const found = run(
+      `select bool_or(nspname = 'cron') as jobs, bool_or(nspname = 'net') as webhooks,
+         bool_or(nspname = 'pgmq') as queues
+       from pg_namespace where has_schema_privilege(oid, 'usage')`,
+    );
+    [known.has] = await found.catch(() => [{}]);
+  }
+  return (server = known);
+}

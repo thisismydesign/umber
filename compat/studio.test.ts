@@ -2,10 +2,11 @@
 
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import pg from "pg";
-import { type Browser, type Page, chromium } from "playwright-core";
+import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 import { createClient } from "@supabase/supabase-js";
 import sharp from "sharp";
 import { startMail } from "./lib/mail.ts";
@@ -18,6 +19,8 @@ let mail: Awaited<ReturnType<typeof startMail>>;
 let browser: Browser;
 let page: Page;
 const problems: string[] = [];
+/** What the page has asked to be sure. */
+const asked: string[] = [];
 
 /** Must stay text, wherever it is kept. */
 const MARKUP = `<img src=x onerror="document.title='run'">`;
@@ -100,7 +103,7 @@ async function visit(options: Parameters<Browser["newContext"]>[0] = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...options });
   const page = await context.newPage();
   page.setDefaultTimeout(60_000);
-  page.on("dialog", (dialog) => dialog.accept());
+  page.on("dialog", (dialog) => (asked.push(dialog.message()), dialog.accept()));
   page.on("pageerror", (error) => problems.push(error.message));
   page.on("console", (line) => line.type() === "error" && problems.push(line.text()));
   page.on("request", (request) => {
@@ -120,6 +123,8 @@ const shot = async (name: string, from = page) => {
 };
 const section = (name: string) => page.locator("nav").getByRole("link", { name }).click();
 const dialog = () => page.locator("dialog");
+/** Takes away what the page said last, so that waiting for the like of it waits for the next. */
+const hush = () => page.evaluate(() => void (document.getElementById("toast")!.textContent = ""));
 const row = (text: string) => page.locator("tbody tr").filter({ hasText: text });
 
 test("asks for a secret key, and takes no other", async () => {
@@ -438,8 +443,7 @@ test("leaves another dialog alone when a slow save comes through, or does not", 
     await page.keyboard.press("Escape");
     await row("south").getByRole("button", { name: "Edit" }).click();
     await dialog().getByLabel("note · text").fill("not yet");
-    // Not what an earlier save said.
-    await page.locator("#toast.shown").waitFor({ state: "hidden" });
+    await hush();
     held.resolve();
     const told = refused ? "invalid input syntax" : "Saved";
     await page.locator("#toast.shown").getByText(told).waitFor();
@@ -599,6 +603,348 @@ test("looks into buckets", async () => {
   await page.getByText("Nothing in here.").waitFor();
   await page.getByRole("button", { name: "Delete the bucket" }).click();
   await page.locator("aside").getByRole("link", { name: "letters" }).waitFor({ state: "detached" });
+});
+
+/** Asks again until it is there: what the server does by itself takes its time. */
+async function until(found: Locator) {
+  for (let attempt = 0; attempt < 240 && !(await found.count()); attempt++) {
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.waitForTimeout(250);
+  }
+  await found.first().waitFor();
+}
+
+test("schedules jobs, and shows how they went", async () => {
+  await section("Jobs");
+  await page.getByText("No jobs yet.").waitFor();
+  const job = async (name: string, when: string, sql: string) => {
+    await page.getByRole("button", { name: "New job" }).click();
+    await dialog().getByLabel("Name").fill(name);
+    await dialog().getByLabel("When").fill(when);
+    await dialog().getByLabel("SQL").fill(sql);
+    await dialog().getByRole("button", { name: "Schedule" }).click();
+  };
+  await job("tidy", "1 second", `select '${MARKUP.replaceAll("'", "''")}'`);
+  await until(row("tidy").getByText("succeeded"));
+  await job("tidy", "1 second", "select 1");
+  await said("There is a job named tidy.").waitFor();
+  await dialog().getByLabel("Name").fill(MARKUP);
+  await dialog().getByLabel("When").fill("now and then");
+  await dialog().getByRole("button", { name: "Schedule" }).click();
+  await said("invalid schedule").waitFor();
+  problems.splice(0);
+  await dialog().getByLabel("When").fill("1 second");
+  await dialog().getByLabel("SQL").fill("select 1 / 0");
+  await dialog().getByRole("button", { name: "Schedule" }).click();
+  const broken = page.locator("main tbody tr").filter({ hasText: "1 / 0" });
+  await until(broken.getByText("failed"));
+  await shot("jobs");
+  await broken.getByRole("button", { name: MARKUP }).click();
+  await dialog().getByText("division by zero").first().waitFor();
+  await shot("runs");
+  await dialog().getByRole("button", { name: "Close" }).click();
+
+  const active = async () =>
+    (await query("select active from cron.job where jobname = 'tidy'")).rows.map(
+      (job) => job.active,
+    );
+  await row("tidy").getByRole("button", { name: "Switch off" }).click();
+  await row("tidy").getByRole("button", { name: "Switch on" }).waitFor();
+  await row("tidy").getByText("off", { exact: true }).waitFor();
+  assert.deepEqual(await active(), [false]);
+  await row("tidy").getByRole("button", { name: "Switch on" }).click();
+  await row("tidy").getByRole("button", { name: "Switch off" }).waitFor();
+  assert.deepEqual(await active(), [true]);
+  for (const one of [row("tidy"), broken]) {
+    await one.getByRole("button", { name: "Unschedule" }).click();
+    await one.waitFor({ state: "detached" });
+  }
+  await page.getByText("No jobs yet.").waitFor();
+  assert.deepEqual((await query("select from cron.job")).rows, []);
+
+  // One that somebody else has made meanwhile stays as it is.
+  const long = `select '${"x".repeat(300)} the end'`;
+  await query(`select cron.schedule('nightly', '0 3 * * *', $1)`, [long]);
+  await job("nightly", "0 4 * * *", "select 2");
+  await said("There is a job named nightly.").waitFor();
+  await dialog().getByRole("button", { name: "Cancel" }).click();
+  await query(`insert into cron.job_run_details (jobid, status, start_time, end_time)
+    select jobid, 'succeeded', now(), now() + interval '2 seconds' from cron.job`);
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await row("nightly").getByText("0 3 * * *").waitFor();
+  assert.doesNotMatch(await row("nightly").innerText(), /the end/);
+  await row("nightly").getByRole("button", { name: "nightly" }).click();
+  await dialog().getByText("the end").waitFor();
+  await dialog().getByText("2 s", { exact: true }).waitFor();
+  await dialog().getByRole("button", { name: "Close" }).click();
+  await query("select cron.unschedule('nightly')");
+});
+
+test("shows webhooks, and what was answered", async () => {
+  const other = createServer((_, response) => response.end(MARKUP));
+  await new Promise<void>((done) => other.listen(0, "127.0.0.1", done));
+  const { port } = other.address() as { port: number };
+  const hook = (name: string, at: string) =>
+    `create trigger "${name}" after insert on public.points for each row execute function
+       supabase_functions.http_request('http://127.0.0.1:${at}/hook', 'POST', '{"Authorization": "Bearer hush"}', '{}', '5000');`;
+  try {
+    // Nobody is behind the second.
+    await query(`${hook("tell them", String(port))} ${hook("tell nobody", "1")}`);
+    await query(`insert into public.points values (3, 'new')`);
+    await section("Webhooks");
+    await row("tell them").getByText(`POST http://127.0.0.1:${port}/hook`).waitFor();
+    await row("tell them").getByText("Authorization").first().waitFor();
+    assert.doesNotMatch(await page.locator("main").innerText(), /hush/);
+    await until(row("tell them on points").getByText("200"));
+    await until(row("tell nobody on points"));
+    await shot("webhooks");
+    await row("tell them on points").getByRole("button").click();
+    await dialog().getByText(MARKUP).waitFor();
+    await dialog().getByRole("button", { name: "Close" }).click();
+
+    // Together more than one query may answer.
+    await query(`insert into net._http_response (id, status_code, content, created)
+      select 900 + n, 200, 'begun ' || repeat('x', 5000000) || ' done', now() from generate_series(1, 7) n`);
+    await query(`create trigger "tell them" after insert on public.parents for each row execute function
+      supabase_functions.http_request('http://127.0.0.1:1/hook', 'POST', 'Bearer hush', '{}', '5000')`);
+    await page.getByRole("button", { name: "Refresh" }).click();
+    await row("public.parents").getByText("not JSON").waitFor();
+    assert.doesNotMatch(await page.locator("main").innerText(), /hush/);
+    assert.equal(await row("begun xxx").count(), 7);
+    await query("update net._http_response set content = 'the whole of it' where id = 907");
+    await page.getByRole("button", { name: "907" }).click();
+    await dialog().getByText("the whole of it").waitFor();
+    await dialog().getByRole("button", { name: "Close" }).click();
+    await query("delete from net._http_response where id > 900");
+    await page.getByRole("button", { name: "906" }).click();
+    await page.getByText("The answer is no longer there.").waitFor();
+  } finally {
+    other.close();
+    await query(
+      `drop trigger "tell them" on public.points; drop trigger "tell nobody" on public.points;
+       drop trigger if exists "tell them" on public.parents`,
+    );
+  }
+});
+
+test("looks after queues", async () => {
+  await section("Queues");
+  await page.getByText("No queues yet.").waitFor();
+  const make = async (name: string) => {
+    await page.getByRole("button", { name: "New queue" }).click();
+    await dialog().getByLabel("Name").fill(name);
+    await dialog().getByRole("button", { name: "Make it" }).click();
+  };
+  await make("it's; odd");
+  await said("invalid characters").waitFor();
+  problems.splice(0);
+  await dialog().getByRole("button", { name: "Cancel" }).click();
+  // In the table's name these would be something else unless they are quoted.
+  await make('My "odd" queue');
+  await page.getByRole("heading", { name: 'My "odd" queue' }).waitFor();
+  await page.getByText("It is empty.").waitFor();
+  const send = async (message: string, delay = "0") => {
+    await page.getByRole("button", { name: "Send a message" }).click();
+    await dialog().getByLabel("JSON").fill(message);
+    await dialog().getByLabel("Seconds until").fill(delay);
+    await dialog().getByRole("button", { name: "Send", exact: true }).click();
+  };
+  await send("nope");
+  await said("invalid input syntax for type json").waitFor();
+  problems.splice(0);
+  await dialog().getByRole("button", { name: "Cancel" }).click();
+  await send(`{"id": 9007199254740993, "note": ${JSON.stringify(MARKUP)}}`);
+  await page.getByText("1 message", { exact: true }).waitFor();
+  await send('"later"', "3600");
+  await page.getByText("2 sent so far, 1 to be read now.").waitFor();
+  await shot("queue");
+  await page.getByRole("button", { name: /9007199254740993/ }).click();
+  await dialog().getByText("9007199254740993").waitFor();
+  await dialog().getByRole("button", { name: "Close" }).click();
+  const count = async (table: string) =>
+    (await query(`select count(*)::int as n from pgmq."${table}_my ""odd"" queue"`)).rows[0].n;
+  // Looking at one leaves it to whoever reads it.
+  assert.equal((await query(`select * from pgmq.read('My "odd" queue', 0, 5)`)).rows.length, 1);
+  await row("9007199254740993").getByRole("button", { name: "Archive" }).click();
+  await page.getByText("1 message", { exact: true }).waitFor();
+  assert.deepEqual([await count("q"), await count("a")], [1, 1]);
+  await query(`select pgmq.delete('My "odd" queue', 2)`);
+  await row("later").getByRole("button", { name: "Delete" }).click();
+  await page.getByText("The message is no longer there.").waitFor();
+  await query(`select pgmq.send('My "odd" queue', to_jsonb(n)) from generate_series(1, 60) n`);
+  await until(page.getByText("60 messages"));
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByText("page 2 of 2").waitFor();
+  assert.equal(await page.locator("tbody tr").count(), 10);
+  await page.getByRole("button", { name: "Purge" }).click();
+  await page.getByText("It is empty.").waitFor();
+  await page.getByRole("button", { name: "Drop the queue" }).click();
+  await page.getByText("No queues yet.").waitFor();
+  assert.deepEqual((await query("select from pgmq.meta")).rows, []);
+});
+
+test("says which queues are one, and shows what it can of the others", async () => {
+  const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const chosen = (name: string, from = page) => from.locator(`aside a[href="#/queues/${name}"]`);
+  const long = "й".repeat(30);
+  await query(`select pgmq.create('orders'); select pgmq.create('lost'); select pgmq.create('large');
+    select pgmq.send('orders', '"old"'); drop table pgmq.q_lost;
+    select pgmq.create('${long}');
+    select pgmq.send('large', to_jsonb('begun ' || repeat('x', 1000000) || ' done')) from generate_series(1, 40)`);
+  await section("Queues");
+  await click("New queue");
+  await dialog().getByLabel("Name").fill("Orders");
+  await click("Make it");
+  await said("There is a queue of this name").waitFor();
+  // Few enough letters for pgmq, and too many bytes for PostgreSQL.
+  await dialog().getByLabel("Name").fill(long);
+  await click("Make it");
+  await said("The name is too long").waitFor();
+  await dialog().getByRole("button", { name: "Cancel" }).click();
+
+  // An application can make one, and it is dropped while somebody looks.
+  await chosen(encodeURIComponent(long)).click();
+  await page.getByText("its name is too long for pgmq").waitFor();
+  await query(`delete from pgmq.meta where queue_name = '${long}'`);
+  await click("Drop the queue");
+  await page.getByText("The queue is no longer there.").waitFor();
+  problems.splice(0);
+
+  // An application can make it all the same.
+  await chosen("orders").click();
+  await row("old").waitFor();
+  await query(`select pgmq.create('Orders')`);
+  await click("Purge");
+  await page.getByText("The same messages are in Orders").waitFor();
+  assert.match(
+    asked.at(-1)!,
+    /^Delete every message in .*(Orders and orders|orders and Orders)\?$/,
+  );
+  await query(`select pgmq.send('orders', '"new"')`);
+  await click("Refresh");
+  await row("new").waitFor();
+  // This one has the number of another by now.
+  await query("update pgmq.q_orders set enqueued_at = enqueued_at + interval '1 microsecond'");
+  await hush();
+  await row("new").getByRole("button", { name: "Delete" }).click();
+  await page.getByText("The message is no longer there.").waitFor();
+  assert.equal((await query("select from pgmq.q_orders")).rows.length, 1);
+  await shot("queues-together");
+
+  // Whoever may see one queue is told of the others.
+  // Roles are shared by every database.
+  const role = `few_${crypto.randomUUID().slice(0, 8)}`;
+  await query(`create role ${role}; grant usage on schema pgmq, net, cron to ${role};
+    grant select on pgmq.meta, pgmq.q_orders, pgmq.q_large to ${role};
+    grant select on sequence pgmq.q_large_msg_id_seq to ${role}`);
+  const few = await visit();
+  try {
+    await few.route("**/pg/query", async (route) => {
+      const { query: sql, parameters } = route.request().postDataJSON();
+      const client = new pg.Client(stack.databaseUrl);
+      await client.connect();
+      await client.query(`set role ${role}`);
+      const json = (await client.query(sql, parameters).finally(() => client.end())).rows;
+      await route.fulfill({ json });
+    });
+    await enter(few);
+    await few.locator("nav").getByRole("link", { name: "Queues" }).click();
+    await few.locator("aside").getByText("large40").waitFor();
+    await chosen("orders", few).click();
+    await few.getByText("The login may not look into it").waitFor();
+    await few.context().close();
+  } finally {
+    await query(`drop owned by ${role}; drop role ${role}`);
+  }
+
+  await click("Drop the queue");
+  await chosen("orders").waitFor({ state: "detached" });
+  assert.match(asked.at(-1)!, /^Drop (Orders and orders|orders and Orders), with all/);
+  assert.equal(await chosen("Orders").count(), 0);
+  await chosen("large").click();
+  await page.getByText("40 messages").waitFor();
+  assert.equal(await row("begun xxx").count(), 40);
+  await query(`update pgmq.q_large set message = '{"the": "whole of it"}' where msg_id = 1`);
+  await page.locator("tbody button").first().click();
+  await dialog().getByText('"whole of it"').waitFor();
+  await dialog().getByRole("button", { name: "Close" }).click();
+  await click("Drop the queue");
+  await chosen("large").waitFor({ state: "detached" });
+  await chosen("lost").click();
+  await page.getByText("Its table is gone.").waitFor();
+  await click("Drop the queue");
+  await page.getByText("No queues yet.").waitFor();
+});
+
+test("leaves people where they went while something was made", async () => {
+  for (const [name, asks, sign] of [
+    ["Queues", "**/pg/query", "pgmq.create"],
+    ["Files", "**/storage/v1/bucket", '"id"'],
+  ] as const) {
+    const held = Promise.withResolvers<void>();
+    const isIt = (data: string | null) => !!data?.includes(sign);
+    await page.route(asks, async (route) => {
+      if (isIt(route.request().postData())) await held.promise;
+      await route.continue();
+    });
+    for (const elsewhere of [true, false]) {
+      await section(name);
+      await page.getByRole("button", { name: /^New (queue|bucket)$/ }).click();
+      await dialog()
+        .getByLabel("Name")
+        .fill(`slow${elsewhere ? "" : "er"}`);
+      const sent = page.waitForRequest((request) => isIt(request.postData()));
+      const done = page.waitForResponse((answer) => isIt(answer.request().postData()));
+      await dialog().getByRole("button", { name: "Make it" }).click();
+      await sent;
+      await page.keyboard.press("Escape");
+      if (elsewhere) await section("Users");
+      const again = elsewhere ? "Add somebody" : /^New (queue|bucket)$/;
+      await page.getByRole("button", { name: again }).click();
+      const field = dialog().locator("input").first();
+      await field.fill("not yet");
+      held.resolve();
+      await done;
+      // The list has it, or would by the time it is asked for.
+      if (!elsewhere) await page.locator("aside").getByRole("link", { name: "slower" }).waitFor();
+      else await page.evaluate(() => new Promise((done) => setTimeout(done)));
+      assert.equal(await field.inputValue(), "not yet");
+      await dialog().getByRole("button", { name: "Cancel" }).click();
+    }
+    await page.unroute(asks);
+  }
+  await query("select pgmq.drop_queue(name) from unnest(array['slow', 'slower']) name");
+});
+
+test("tells who did what", async () => {
+  await section("Audit log");
+  await row("user_deleted").getByText("grace@example.test").waitFor();
+  await shot("audit");
+  assert.doesNotMatch(await page.locator("main").innerText(), /false/);
+  await page.getByLabel("Search in").selectOption("Who");
+  await page.getByLabel("Search", { exact: true }).fill("ada@");
+  await page.getByRole("button", { name: "Search" }).click();
+  await row("user_deleted").first().waitFor({ state: "detached" });
+  await row("ada@example.test").first().getByRole("button").click();
+  await dialog().getByText('"log_type"').waitFor();
+  await dialog().getByRole("button", { name: "Close" }).click();
+});
+
+test("offers only what is there", async () => {
+  const less = await browser.newPage();
+  await less.route("**/studio/server", async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ json: { ...(await answer.json()), sql: false } });
+  });
+  await less.goto(`${stack.url}/studio/#/jobs`);
+  await enter(less);
+  await less.getByText("Choose a table.").waitFor();
+  const names = await less.locator("nav a").allInnerTexts();
+  assert.deepEqual(names.filter((name) => ["Jobs", "Queues", "Webhooks"].includes(name)), ["Webhooks"]); // prettier-ignore
+  await less.locator("nav").getByRole("link", { name: "Webhooks" }).click();
+  await less.getByText("supabase_functions.http_request is one").waitFor();
+  assert.equal(await less.getByRole("heading", { name: "Answers" }).count(), 0);
+  await less.close();
 });
 
 test("tells what is served and how", async () => {

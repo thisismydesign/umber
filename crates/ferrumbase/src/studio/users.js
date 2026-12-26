@@ -1,7 +1,7 @@
 // People, through Auth's own administration.
 
 import { call, get, parse, request } from "./api.js";
-import { act, ask, button, close, field, h, isOpen, say, table, when } from "./dom.js";
+import { act, ask, button, close, field, h, isOpen, pager, say, table, when } from "./dom.js";
 
 const PAGE = 50;
 let filter = "";
@@ -15,7 +15,6 @@ export async function users(_, again) {
   const response = await request("GET", `/auth/v1/admin/users?${query}`);
   const { users: found } = parse(await response.text());
   const total = Number(response.headers.get("x-total-count") ?? found.length);
-  const pages = Math.max(1, Math.ceil(total / PAGE));
   const turn = (to) => ((page = to), again());
   const search = h("input", {
     name: "filter",
@@ -35,14 +34,7 @@ export async function users(_, again) {
   return [
     h("h1", {}, "Users"),
     form,
-    h(
-      "div",
-      { className: "row" },
-      h("span", {}, total === 1 ? "1 person" : `${total} people`),
-      page > 1 && button("Back", () => turn(page - 1), "quiet"),
-      pages > 1 && h("span", {}, `page ${page} of ${pages}`),
-      page < pages && button("Next", () => turn(page + 1), "quiet"),
-    ),
+    pager(total === 1 ? "1 person" : `${total} people`, page, Math.ceil(total / PAGE), turn),
     table(
       [
         ["Who", (user) => button(nameOf(user), () => person(user.id, again), "bare")],

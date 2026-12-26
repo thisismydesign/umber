@@ -279,11 +279,22 @@ With `FERRUMBASE_META_DATABASE_URL` it does both, as that login. A secret key is
 
 ## Dashboard
 
-`FERRUMBASE_STUDIO=true` serves a page at `/studio/` for tables and their rows, users, files, functions and what the server runs with, and for SQL where [Schema over HTTP](#schema-over-http) allows it. It asks for a secret key, which stays in the browser's tab until that closes, and can do no more than that key can by itself.
+`FERRUMBASE_STUDIO=true` serves a page at `/studio/` for tables and their rows, users, files, functions, webhooks, the audit log and what the server runs with. Where [Schema over HTTP](#schema-over-http) allows SQL, it has that too, and jobs, queues and what webhooks were answered. It asks for a secret key, which stays in the browser's tab until that closes, and can do no more than that key can by itself.
 
 - The page is the same for everybody and holds nothing of the project. What it shows it asks the services for.
 - An application's own pages on the same address can read what the tab keeps. Whoever does not trust them SHOULD open the dashboard at another address of the server.
 - Where only some people should reach it, let the proxy in front keep others from `/studio` and `/pg`.
+- Jobs, queues and answers are shown as far as the login of `FERRUMBASE_META_DATABASE_URL` has rights to them. One that is no superuser sees its own jobs, and the queues it made or was granted; it needs, once:
+
+```sql
+grant usage on schema cron, net, supabase_functions, pgmq to app_owner;
+grant execute on function cron.alter_job to app_owner;
+grant select on net._http_response, net.http_request_queue, supabase_functions.hooks to app_owner;
+grant create on schema pgmq to app_owner;
+grant select, insert, delete on pgmq.meta to app_owner;
+```
+
+- For a queue that somebody else made, `orders` for instance, it needs `select` on the table `pgmq.q_orders` and on the sequence `pgmq.q_orders_msg_id_seq` to look into it. Without either the queue is listed by its name alone.
 
 ## Types
 

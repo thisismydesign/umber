@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::{Json, Router};
+use base64::Engine;
 use ferrumbase::{Config, Sms};
 use ferrumbase_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY, until};
 use serde_json::{Value, json};
@@ -881,7 +882,17 @@ async fn finishes_no_factor_past_the_one_there_is() {
         let mut thief = Session::new(&app, &gateway).await;
         let answer = thief.finish(&begun).await;
         assert_eq!(refusal(&answer), refused(403, "insufficient_aal"), "{pending}");
-        // Who has used theirs may have several.
+        // Who has used theirs may have several, and with the last of them goes what they raised a session to.
         assert_eq!(ada.finish(&begun).await.status, StatusCode::OK, "{pending}");
+        for (id, _) in [&own, &begun] {
+            let answer = ada.ask("DELETE", &format!("/{id}"), json!({})).await;
+            assert_eq!(answer.status, StatusCode::OK);
+        }
+        let body = json!({ "refresh_token": ada.refresh });
+        ada.take(&post(&app, "/token?grant_type=refresh_token", body).await.json());
+        let claims = ada.token.split('.').nth(1).unwrap();
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims).unwrap();
+        let claims: Value = serde_json::from_slice(&claims).unwrap();
+        assert_eq!((&claims["aal"], claims["amr"].as_array().unwrap().len()), (&json!("aal1"), 1));
     }
 }

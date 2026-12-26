@@ -29,7 +29,7 @@ pub const OTP: &str = "otp";
 pub const OAUTH: &str = "oauth";
 pub const TOTP: &str = "totp";
 /// Those that count as a second factor.
-const SECOND: [&str; 4] = [TOTP, "mfa/phone", "mfa/webauthn", "mfa/recovery_code"];
+pub const SECOND: [&str; 4] = [TOTP, "mfa/phone", "mfa/webauthn", "mfa/recovery_code"];
 
 /// Who opened it, for the record.
 pub struct Device {

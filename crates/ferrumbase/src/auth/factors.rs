@@ -71,7 +71,7 @@ impl Factor {
         if self.factor_type == "totp" { TOTP.into() } else { format!("mfa/{}", self.factor_type) }
     }
 
-    /// Takes it away, and what it raised sessions to.
+    /// Takes it away, and what it raised sessions to, also those that had used another before.
     async fn remove(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
         sqlx::query(
             "with lowered as (
@@ -79,10 +79,10 @@ impl Factor {
                where factor_id = $1 returning id
              )
              delete from auth.mfa_amr_claims
-             where session_id in (select id from lowered) and authentication_method = $2",
+             where session_id in (select id from lowered) and authentication_method = any ($2)",
         )
         .bind(self.id)
-        .bind(self.method())
+        .bind(sessions::SECOND)
         .execute(&mut *db)
         .await?;
         sqlx::query("delete from auth.mfa_factors where id = $1").bind(self.id).execute(db).await?;

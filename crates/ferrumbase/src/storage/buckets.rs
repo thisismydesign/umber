@@ -1,6 +1,8 @@
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgExecutor;
 
@@ -51,11 +53,56 @@ const FIELDS: &str = "json_build_object(
     'file_size_limit', file_size_limit, 'allowed_mime_types', allowed_mime_types,
     'created_at', created_at, 'updated_at', updated_at)";
 
-pub async fn list(State(storage): Shared, caller: Caller) -> Result<Response, StorageError> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asked {
+    limit: Option<String>,
+    offset: Option<String>,
+    sort_column: Option<String>,
+    sort_order: Option<String>,
+    #[serde(default)]
+    search: String,
+}
+
+/// A whole number that is at least so much.
+fn whole(name: &str, given: Option<&str>, least: i64) -> Result<Option<i64>, StorageError> {
+    let refuse = |what| StorageError::invalid(format!("querystring/{name} must be {what}"));
+    let Some(given) = given else { return Ok(None) };
+    let given = given.parse().map_err(|_| refuse("integer".into()))?;
+    if given < least { Err(refuse(format!(">= {least}"))) } else { Ok(Some(given)) }
+}
+
+/// One of `names`, or the first.
+fn one_of<'a>(name: &str, given: Option<&str>, names: &[&'a str]) -> Result<&'a str, StorageError> {
+    let Some(given) = given else { return Ok(names[0]) };
+    names.iter().find(|each| **each == given).copied().ok_or_else(|| {
+        let what = "must be equal to one of the allowed values";
+        StorageError::invalid(format!("querystring/{name} {what}"))
+    })
+}
+
+pub async fn list(
+    State(storage): Shared,
+    caller: Caller,
+    asked: Result<Query<Asked>, QueryRejection>,
+) -> Result<Response, StorageError> {
+    let Query(asked) = asked.map_err(|error| StorageError::invalid(error.body_text()))?;
+    let limit = whole("limit", asked.limit.as_deref(), 1)?;
+    let offset = whole("offset", asked.offset.as_deref(), 0)?;
+    let columns = ["name", "id", "created_at", "updated_at"];
+    let column = one_of("sortColumn", asked.sort_column.as_deref(), &columns)?;
+    let order = one_of("sortOrder", asked.sort_order.as_deref(), &["asc", "desc"])?;
     let mut tx = storage.begin(&caller, "storage.bucket.list").await?;
-    let sql = format!("select {FIELDS} from storage.buckets order by name");
-    let buckets: Vec<Value> =
-        sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_all(&mut *tx).await?;
+    let sql = format!(
+        "select {FIELDS} from storage.buckets where strpos(lower(name), lower($1)) > 0
+         order by {column} {order} limit $2 offset $3"
+    );
+    let buckets: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(asked.search)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&mut *tx)
+        .await?;
     Ok(Json(buckets).into_response())
 }
 

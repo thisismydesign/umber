@@ -117,6 +117,7 @@ impl Storage {
             .route("/render/image/public/{bucket}/{*name}", get(render::public))
             .route("/render/image/authenticated/{bucket}/{*name}", get(render::authenticated))
             .route("/render/image/sign/{bucket}/{*name}", get(render::signed))
+            .route("/version", get(async || VERSION))
             .route("/s3", any(s3::root))
             .route("/s3/", any(s3::root))
             .route("/s3/{bucket}", any(s3::bucket))
@@ -177,6 +178,9 @@ async fn clear_up(storage: Weak<Storage>) {
         tokio::time::sleep(CLEAR_UP).await;
     }
 }
+
+/// Of the storage-api this answers like.
+const VERSION: &str = "1.84.19";
 
 const CLEAR_UP: Duration = Duration::from_secs(60);
 

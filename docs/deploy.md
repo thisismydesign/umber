@@ -367,6 +367,22 @@ It reads the database `ADMIN_DATABASE_URL` names, and the schemas in `FERRUMBASE
 - `cron.job_run_details` only grows. A job of its own can clear it: `delete from cron.job_run_details where end_time < now() - interval '7 days'`.
 - Times are in UTC, by the database's clock.
 
+## Extensions
+
+What `pg_net`, `pg_cron`, `pgmq`, `supabase_vault`, `pg_graphql` and `pgjwt` do is here without them. PostgreSQL brings `pgcrypto`, `uuid-ossp`, `pg_trgm`, `citext`, `hstore`, `unaccent` and some more, in `postgresql-contrib` where that is a package of its own. For any other, `migrate` stops at `create extension` and says that it is not available: PostgreSQL has to have it first.
+
+- `vector`: the image `pgvector/pgvector:pg17` in place of `postgres:17`, with nothing else to change.
+- `postgis`: `postgis/postgis:17-3.5`.
+- Several of them, on `postgres:17` or on Debian and Ubuntu with [PostgreSQL's packages](https://wiki.postgresql.org/wiki/Apt):
+
+  ```dockerfile
+  FROM postgres:17
+  RUN apt-get update && apt-get install -y postgresql-17-pgvector postgresql-17-postgis-3 && rm -rf /var/lib/apt/lists/*
+  ```
+
+- Managed PostgreSQL has a list of its own.
+- Supabase's image, `supabase/postgres`, has them all, but not without Supabase's other services: its `auth` schema is an old one that GoTrue is to bring up to date.
+
 ## Connections
 
 The server logs in as `authenticator`, `supabase_auth_admin` and, for jobs, `ferrumbase_cron`, all at the address in `DATABASE_URL`. It keeps one connection to be told of changes, and takes others as they are needed: up to `FERRUMBASE_MAX_CONNECTIONS` for each of the first two, one for each job that runs, one while anybody has a channel open and two more while anybody watches a table. `/pg` takes up to five as the login of `FERRUMBASE_META_DATABASE_URL`.

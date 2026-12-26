@@ -89,7 +89,7 @@ A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, inst
 
 | | |
 | --- | --- |
-| Buckets: create, read, list, update, empty, delete | yes |
+| Buckets: create, read, list with search, order and pages, update, empty, delete | yes |
 | Upload raw and as a form, upsert, metadata, cache control | yes |
 | Download, ranges, `If-None-Match`, `download=`, public buckets | yes |
 | Signed links, one and several; signed uploads | yes |
@@ -100,7 +100,7 @@ A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, inst
 | `listV2`: pages by cursor, folders, order | yes |
 | S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts | yes |
 | S3's versions, tags, ACLs, encryption, lifecycles, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts | `501` |
-| AVIF output, `gravity`, `transform` when signing several, resumable uploads of unknown length or put together from parts, `exactMatch` in `listV2`, versioning, analytics and vector buckets, `purgeCache` | `501` |
+| AVIF output, `gravity`, resumable uploads of unknown length or put together from parts, `exactMatch` in `listV2`, versioning, analytics and vector buckets, `purgeCache` | `501` |
 
 ## Realtime
 
@@ -139,7 +139,9 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 | `pgmq`: `create`, `create_unlogged`, `send`, `send_batch`, `read`, `read_with_poll`, `pop`, `set_vt`, `archive`, `delete`, `purge_queue`, `drop_queue`, `list_queues`, `metrics` | yes |
 | `pgmq_public` for clients | with it in `FERRUMBASE_SCHEMAS`, and a queue's tables granted to them. A database with the real `pgmq` needs the SQL Supabase's dashboard makes it with |
 | `supabase_vault`: `vault.create_secret`, `update_secret`, `decrypted_secrets` | with `FERRUMBASE_ENCRYPTION_KEYS`, else refused |
-| `create extension` for these in a migration, where PostgreSQL does not have them | left out, and `migrate` says so; inside a `do` block it fails, and so does `comment on extension` |
+| `pgjwt`: `sign`, `verify` and the rest, in the schema `extensions` | yes |
+| `create extension`, `alter extension` and `comment on extension` for these in a migration, also within a `do $$` block, where PostgreSQL does not have them | left out, and `migrate` says so; not what `execute` is given as a text. `pg_extension` does not list them |
+| Extensions that Supabase's PostgreSQL has and others do not, such as `vector` and `postgis` | with a PostgreSQL that has them; see [Deploy](deploy.md#extensions) |
 | `@reboot`, jobs in another database, partitioned queues | refused |
 | `net.worker_restart`, `net.wait_until_running`, `net.check_worker_is_up`: there is no worker in the database | not there |
 
@@ -174,6 +176,11 @@ Neither needs anything that is missing here.
 - Before a file has come, policies see its MIME type, its length if the client says it, and its own metadata, as on Supabase; when an upload link is signed, nothing. Of a form the length is that of the whole form.
 - HTML, SVG and XML objects are served with `Content-Security-Policy: sandbox`.
 - Emptying a bucket finishes before it answers.
+- A copy has to be of a type and size its bucket allows. Supabase looks at neither.
+- `createSignedUrls` with a `transform` is `501`. Supabase passes over it and signs the originals.
+- On a database that storage-api made, `storage.search`, `search_v2`, `get_size_by_bucket` and whether rows may be deleted in SQL stay as its version left them.
+- `storage.search` and `search_v2` take `%` and `_` in a prefix for what they are; there are no versions to include.
+- The roles `supabase_read_only_user`, `supabase_etl_admin`, `supabase_privileged_role` and `pgbouncer` are there to be named in migrations. They cannot log in and have no rights of their own.
 - AVIF, TIFF and HEIC images cannot be transformed. SVG goes out as it is; Supabase draws it when asked for WebP.
 - A transformed GIF that moves stays a GIF for callers that take WebP, up to its 60th frame. Of a moving WebP or PNG the first frame is left.
 - `resize=fill` with one side keeps the other as it is. The local stack makes it a sliver, `1x99` for `width=60` of 301 by 99.
@@ -217,7 +224,7 @@ Neither needs anything that is missing here.
 - GraphQL also answers for a table without columns and for `or: [{}]`, where pg_graphql fails. A column that holds a row of another table is left out.
 - Of an `orderBy` object with several keys the order is not defined; give a list, one key each.
 - Some GraphQL refusals are worded differently, such as those about a bad token or a wrong comment directive.
-- `migrate` leaves `create extension pg_graphql` out where PostgreSQL does not have it, and says so. Other statements about it, such as `comment on extension`, and one within a `do` block fail.
+- `graphql_public.graphql` within SQL answers with an error that says where GraphQL is: at `/graphql/v1`.
 - Types are those the CLI writes, also at `/pg/generators/typescript`: not formatted, and with columns of views that cannot be null as such, which postgres-meta 0.100.0 does not do. Names beyond ASCII may come in another order.
 - Without a login of its own `/pg` leaves out schemas, tables and columns that `service_role` may not use. It still tells of functions with their source, views, policies and indexes, since PostgreSQL's catalog is open to every role.
 - `/pg/indexes` has every index with its own definition; postgres-meta leaves most out and mixes up those of one name. Triggers on `TRUNCATE` are there too. A foreign table that does not exist is `404`.

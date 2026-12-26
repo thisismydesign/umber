@@ -224,7 +224,7 @@ async fn applies_each_migration_once_and_all_or_nothing() {
     write("3_broken.sql", "insert into notes values (3); select nope;");
     let broken = migrate(&database.admin_url, directory.path()).await;
     let message = broken.unwrap_err().to_string();
-    assert!(message.starts_with("migration 3_broken: "), "{message}");
+    assert!(message.starts_with("migration 3_broken, line 1: "), "{message}");
     assert_eq!(database.scalar("select count(*) from notes").await, json!(2));
 }
 
@@ -261,7 +261,7 @@ async fn says_where_each_of_its_functions_looks() {
     // They are what policies call for each row, and none has become slow.
     let inlined = "(select count(*) from pg_proc where pronamespace in ('auth'::regnamespace, 'storage'::regnamespace)
       and proconfig is null)";
-    assert_eq!(database.scalar(inlined).await, json!(8));
+    assert_eq!(database.scalar(inlined).await, json!(10));
     let mut admin = PgConnection::connect(&database.admin_url).await.unwrap();
     let policy = "explain (verbose, costs off) select from storage.objects where owner = auth.uid()
       and (storage.foldername(name))[1] = auth.role() and storage.extension(name) = storage.operation()";
@@ -324,6 +324,190 @@ async fn leaves_out_what_it_made_itself() {
 }
 
 #[tokio::test]
+async fn says_once_and_where_a_migration_fails() {
+    let database = Database::ready().await;
+    let refused = async |sql: &str| {
+        let directory = TempDir::new().unwrap();
+        fs::write(directory.path().join("1_broken.sql"), sql).unwrap();
+        let refused = migrate(&database.admin_url, directory.path()).await.unwrap_err();
+        refused.to_string()
+    };
+    for (sql, wanted) in [
+        ("select 1;\n\n  selec 2;", ", line 3: syntax error at or near \"selec\""),
+        ("select 'é\n';\nselect 1,\n  nope;", ", line 4: column \"nope\" does not exist"),
+        // PostgreSQL does not say where: it is the first that did not go well.
+        (
+            "-- one; two\ncreate extension pg_cron;\nselect ';', 1;;\n/* a\n; */ drop role nobody_at_all;\nselect 1;",
+            ", line 5: role \"nobody_at_all\" does not exist",
+        ),
+        (
+            "create table t (id int primary key);\ninsert into t values (1);\ninsert into t values\n  (1);",
+            ", line 3: duplicate key value violates unique constraint \"t_pkey\"\nDETAIL: Key (id)=(1) already exists.",
+        ),
+        (
+            "create function f(a int) returns int begin atomic\n  select 1;\n  select case when a = 1 then 2 end;\nend;
+create function g() returns int language sql as $$ select 1;\nselect 2; $$;\ndrop role nobody_at_all;",
+            ", line 7: role \"nobody_at_all\" does not exist",
+        ),
+        // Only at its end.
+        (
+            "create table u (id int references u deferrable initially deferred);
+alter table u add primary key (id);",
+            ", line 1: there is no primary key for referenced table \"u\"",
+        ),
+        (
+            "create table w (id int primary key, other int references w deferrable initially deferred);\ninsert into w values (1, 2);",
+            ": insert or update on table \"w\" violates foreign key constraint",
+        ),
+    ] {
+        let said = refused(sql).await;
+        assert!(said.starts_with(&format!("migration 1_broken{wanted}")), "{said}");
+    }
+    let said = refused("select 1;\ncreate extension if not exists nothing_like_it;").await;
+    for wanted in [
+        "migration 1_broken, line 2: extension \"nothing_like_it\" is not available\nDETAIL: ",
+        "docs/deploy.md#extensions",
+    ] {
+        assert!(said.contains(wanted), "{said}");
+    }
+    let nobody = "postgres://nobody@127.0.0.1:1/none";
+    let refused = migrate(nobody, TempDir::new().unwrap().path()).await.unwrap_err().to_string();
+    assert!(refused.starts_with("database: "), "{refused}");
+}
+
+#[tokio::test]
+async fn runs_what_supabase_dumps_and_its_dashboard_writes() {
+    let database = Database::ready().await;
+    let directory = TempDir::new().unwrap();
+    let write = |name: &str, sql: &str| fs::write(directory.path().join(name), sql).unwrap();
+    write(
+        "1_dump.sql",
+        r#"CREATE EXTENSION IF NOT EXISTS "pg_graphql" WITH SCHEMA "graphql";
+COMMENT ON EXTENSION "pg_graphql" IS 'GraphQL; support';
+alter extension pg_graphql update;
+CREATE EXTENSION IF NOT EXISTS "pgjwt" WITH SCHEMA "extensions";
+GRANT USAGE ON SCHEMA "graphql_public" TO "anon";
+GRANT ALL ON FUNCTION "graphql_public"."graphql"("operationName" "text", "query" "text", "variables" "jsonb", "extensions" "jsonb") TO "anon";
+create table public.shared (id int);
+grant select on public.shared to supabase_read_only_user, supabase_privileged_role, supabase_etl_admin,
+  supabase_replication_admin, pgbouncer, dashboard_user;"#,
+    );
+    write(
+        "2_if.sql",
+        r"do $$
+begin
+  if not exists (select from pg_extension where extname = 'pg_cron') then
+    create extension pg_cron;
+  end if;
+  perform cron.schedule('a', '@daily', 'select 1');
+exception when others then
+  create extension pg_net with schema extensions; raise;
+end $$;
+do language plpgsql $a$ declare b text = $b$ create extension pg_cron; $b$; begin
+  insert into public.shared values (length(b)); end $a$;",
+    );
+    let applied = migrate(&database.admin_url, directory.path()).await.unwrap();
+    assert_eq!(applied[0].without, ["pg_graphql", "pgjwt"]);
+    assert_eq!(applied[1].without, ["pg_cron", "pg_net"]);
+    let kept =
+        "(select jsonb_build_array((select count(*) from cron.job), (select id from shared)))";
+    assert_eq!(database.scalar(kept).await, json!([1, 27]));
+    let said = "graphql_public.graphql(query := '{ a }') -> 'errors' -> 0 -> 'message'";
+    assert!(database.scalar(said).await.as_str().unwrap().contains("Ask /graphql/v1"));
+}
+
+#[tokio::test]
+async fn signs_and_verifies_tokens_as_pgjwt_does() {
+    let database = Database::ready().await;
+    let signed =
+        r#"extensions.sign('{"sub":"1234567890","name":"John Doe","admin":true}', 'secret')"#;
+    // From pgjwt's own tests.
+    let known = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWV9.TJVA95OrM7E2cBab30RMHrHDcEfxjoYZgeFONFh7HgQ";
+    assert_eq!(database.scalar(signed).await, json!(known));
+    let verify = |token: &str, more: &str| {
+        format!(
+            "(select jsonb_build_array(header, payload, valid) from extensions.verify({token}, {more}))"
+        )
+    };
+    let said = database.scalar(&verify(signed, "'secret'")).await;
+    assert_eq!(
+        (&said[0]["alg"], &said[1]["admin"], &said[2]),
+        (&json!("HS256"), &json!(true), &json!(true))
+    );
+    assert_eq!(database.scalar(&verify(signed, "'another'")).await[2], json!(false));
+    for (claims, valid) in [
+        (r#"{"exp": 1}"#, false),
+        (r#"{"exp": 99999999999}"#, true),
+        (r#"{"nbf": 99999999999}"#, false),
+        (r#"{"exp": "soon"}"#, true),
+    ] {
+        for algorithm in ["HS384", "HS512"] {
+            let signed = format!("extensions.sign('{claims}', 'k', '{algorithm}')");
+            let said = database.scalar(&verify(&signed, &format!("'k', '{algorithm}'"))).await;
+            assert_eq!(said[2], json!(valid), "{claims}");
+        }
+    }
+}
+
+/// An older one than what is written here goes by, with fewer arguments.
+#[tokio::test]
+async fn leaves_to_storage_api_what_it_made() {
+    let database = Database::empty().await;
+    database
+        .run(
+            "create schema storage; create table storage.migrations (id int primary key);
+             create table storage.buckets (id text primary key, name text, owner uuid, public boolean, created_at timestamptz,
+               updated_at timestamptz, avif_autodetection boolean, file_size_limit bigint, allowed_mime_types text[], owner_id text);
+             create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets,
+               name text, owner uuid, created_at timestamptz default now(), updated_at timestamptz default now(),
+               last_accessed_at timestamptz default now(), metadata jsonb, version text, owner_id text,
+               path_tokens text[] generated always as (string_to_array(name, '/')) stored);
+             create function storage.search(prefix text, bucketname text, limits int default 100, levels int default 1,
+               offsets int default 0, search text default '', sortcolumn text default 'name', sortorder text default 'asc')
+               returns table (name text) language sql as $$ select 'theirs' $$;
+             create function storage.search_v2(prefix text, bucket_name text, limits int default 100, levels int default 1,
+               start_after text default '') returns table (name text) language sql as $$ select 'theirs' $$;
+             create function storage.get_size_by_bucket() returns table (size bigint) language sql as 'select 7::bigint';",
+        )
+        .await;
+    for _ in 0..2 {
+        bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    }
+    for (call, said) in [
+        (
+            "(select name from storage.search('a', 'b', 10, 1, 0, '', 'name', 'asc'))",
+            json!("theirs"),
+        ),
+        ("(select name from storage.search_v2('a', 'b', 10, 1, ''))", json!("theirs")),
+        ("(select size from storage.get_size_by_bucket())", json!(7)),
+        // One that does not say so could delete nothing any more.
+        ("(select count(*) from pg_trigger where tgname like 'protect_%_delete')", json!(0)),
+        ("storage.allow_any_operation(array['object.get'])", json!(false)),
+        // Each upload writes it.
+        ("(select count(user_metadata) from storage.objects)", json!(0)),
+        (
+            "(select count(*) from pg_proc where pronamespace = 'storage'::regnamespace
+               and proname in ('operation', 'filename', 'allow_any_operation')
+               and proowner <> 'supabase_storage_admin'::regrole)",
+            json!(0),
+        ),
+    ] {
+        assert_eq!(database.scalar(call).await, said, "{call}");
+    }
+}
+
+#[tokio::test]
+async fn deletes_no_object_without_its_file() {
+    let database = Database::ready().await;
+    let mut admin = PgConnection::connect(&database.admin_url).await.unwrap();
+    for table in ["objects", "buckets"] {
+        let delete = ferrumbase::sqlx::AssertSqlSafe(format!("delete from storage.{table}"));
+        let refused = ferrumbase::sqlx::raw_sql(delete).execute(&mut admin).await.unwrap_err();
+        assert!(refused.to_string().contains("Use the Storage API instead"), "{refused}");
+    }
+}
+
+#[tokio::test]
 async fn leaves_out_extensions_the_server_answers_for_itself() {
     let database = Database::ready().await;
     let directory = TempDir::new().unwrap();
@@ -341,7 +525,7 @@ insert into said values ($$create extension pg_graphql;$$, 'é $a$ --', default)
     write("2_last.sql", "create table last (id int); create extension pg_graphql -- the last");
     write("3_broken.sql", "create extension pg_graphql;\nselect nope;");
     let broken = migrate(&database.admin_url, directory.path()).await.unwrap_err();
-    assert!(broken.to_string().starts_with("migration 3_broken: "), "{broken}");
+    assert!(broken.to_string().starts_with("migration 3_broken, line 2: "), "{broken}");
     let said = "(select array[body, (select count(*)::text from pg_extension where extname = 'pg_graphql')] from said)";
     assert_eq!(database.scalar(said).await, json!(["create extension pg_graphql;", "0"]));
     let ledger = "(select bool_and(statements[1] like '%pg_graphql%') from supabase_migrations.schema_migrations)";

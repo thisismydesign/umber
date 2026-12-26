@@ -18,7 +18,12 @@ begin
       ('supabase_replication_admin', 'nologin noinherit replication'),
       ('supabase_admin', 'nologin noinherit'),
       ('supabase_functions_admin', 'nologin noinherit'),
-      ('dashboard_user', 'nologin noinherit')
+      ('dashboard_user', 'nologin noinherit'),
+      -- For migrations that name them. They have no rights here.
+      ('pgbouncer', 'nologin noinherit'),
+      ('supabase_etl_admin', 'nologin noinherit'),
+      ('supabase_privileged_role', 'nologin noinherit'),
+      ('supabase_read_only_user', 'nologin noinherit')
     ) as wanted (name, attributes)
     where not exists (select from pg_catalog.pg_roles where rolname = wanted.name)
   loop

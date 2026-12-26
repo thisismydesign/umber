@@ -260,20 +260,65 @@ pub async fn copy(
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
     let (from, to) = endpoints(&body)?;
+    let upsert = header(&headers, "x-upsert") == Some("true");
+    // Onto itself it may be described anew.
+    if from == to && !upsert {
+        return Err(StorageError::duplicate("KeyAlreadyExists"));
+    }
     let source = storage.find(&caller, "storage.object.copy", from.0, from.1).await?;
     let target = Target {
         caller: &caller,
         owner: caller.user_id(),
         bucket: to.0,
         name: to.1,
-        upsert: header(&headers, "x-upsert") == Some("true"),
+        upsert,
         operation: "storage.object.copy",
     };
     let contents = storage.files.open(from.0, from.1, source.version()).await?;
-    let known = source.metadata.clone().unwrap_or_default();
-    let id = storage.write(&target, source.description(), known, contents).await?.id;
-    let key = format!("{}/{}", to.0, to.1);
-    Ok(Json(json!({ "Key": key, "Id": id })).into_response())
+    let mut known = source.metadata.clone().unwrap_or_else(|| json!({}));
+    let mut description = source.description();
+    if [json!(false), json!("false"), json!(0)].contains(&body["copyMetadata"]) {
+        for name in ["mimetype", "cacheControl", "contentEncoding"] {
+            let Some(given) = body["metadata"][name].as_str() else { continue };
+            known[name] = given.into();
+            match name {
+                "mimetype" => description.mime = given.into(),
+                "cacheControl" => description.cache_control = given.into(),
+                _ => description.encoding = content_encoding(given)?,
+            }
+        }
+        description.user_metadata = match header(&headers, "x-metadata") {
+            Some(given) => from_base64(given),
+            // What is there keeps what its owner said of it.
+            None => {
+                let kept =
+                    "select user_metadata from storage.objects where bucket_id = $1 and name = $2";
+                sqlx::query_scalar(kept)
+                    .bind(to.0)
+                    .bind(to.1)
+                    .fetch_optional(
+                        &mut *storage.begin(&Caller::service(), target.operation).await?,
+                    )
+                    .await?
+                    .flatten()
+            }
+        };
+    }
+    let id = storage.write(&target, description, known, contents).await?.id;
+    // Of what they have just made, whether they may read it or not. Somebody may have removed it since.
+    let made: Option<Value> = sqlx::query_scalar(
+        "select to_jsonb(it) - 'path_tokens' || jsonb_build_object(
+           'owner', coalesce(owner_id, ''), 'owner_id', coalesce(owner_id, ''),
+           'archived_at', null, 'is_delete_marker', false, 'is_versioned', false
+         ) from storage.objects it where id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *storage.begin(&Caller::service(), target.operation).await?)
+    .await?;
+    let mut answer = made.unwrap_or_else(|| json!({}));
+    answer["Key"] = format!("{}/{}", to.0, to.1).into();
+    answer["Id"] = json!(id);
+    Ok(Json(answer).into_response())
 }
 
 pub async fn relocate(
@@ -283,6 +328,9 @@ pub async fn relocate(
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
     let (from, to) = endpoints(&body)?;
+    if from == to {
+        return Err(StorageError::duplicate("KeyAlreadyExists"));
+    }
     let object = storage.find(&caller, "storage.object.move", from.0, from.1).await?;
     let rules = Rules::of(to.0, &mut *storage.begin(&Caller::service(), "").await?).await?;
     rules.check_mime(object.mime())?;
@@ -326,9 +374,6 @@ fn endpoints(body: &Value) -> Result<(Place<'_>, Place<'_>), StorageError> {
     }
     for name in [from, to] {
         check_name(name)?;
-    }
-    if (bucket, from) == (to_bucket, to) {
-        return Err(StorageError::duplicate("KeyAlreadyExists"));
     }
     Ok(((bucket, from), (to_bucket, to)))
 }

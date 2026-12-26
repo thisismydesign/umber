@@ -133,7 +133,13 @@ impl Graphql {
             pool,
             jwt,
             database_url: config.database_url.to_string(),
-            schemas: config.schemas.clone(),
+            // What is there is GraphQL itself.
+            schemas: config
+                .schemas
+                .iter()
+                .filter(|name| *name != "graphql_public")
+                .cloned()
+                .collect(),
             kept: Mutex::default(),
             places: Arc::new(Semaphore::new(available_parallelism().map_or(1, NonZero::get))),
             large_places: Arc::new(Semaphore::new(2)),

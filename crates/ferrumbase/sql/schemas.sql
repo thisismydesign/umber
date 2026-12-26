@@ -102,6 +102,8 @@ create table if not exists storage.objects (
   path_tokens text[] generated always as (string_to_array(name, '/')) stored,
   version text
 );
+-- An older storage-api made the table without it, and will not mind.
+alter table storage.objects add column if not exists user_metadata jsonb;
 create unique index if not exists objects_bucket_id_name on storage.objects (bucket_id, name collate "C");
 
 alter table storage.buckets enable row level security;
@@ -127,6 +129,179 @@ $$;
 create or replace function storage.operation() returns text language sql stable as $$
   select pg_catalog.current_setting('storage.operation', true)
 $$;
+
+-- `object.upload` is as good as `storage.object.upload`.
+create or replace function storage.allow_any_operation(expected_operations text[]) returns boolean language sql stable
+as $$
+  select exists (
+    select from pg_catalog.unnest(expected_operations) wanted
+    where wanted operator(pg_catalog.<>) '' and pg_catalog.regexp_replace(wanted, '^storage[.]', '')
+      operator(pg_catalog.=) pg_catalog.regexp_replace(storage.operation(), '^storage[.]', '')
+  )
+$$;
+create or replace function storage.allow_only_operation(expected_operation text) returns boolean language sql stable
+as $$ select storage.allow_any_operation(array[expected_operation]) $$;
+
+-- storage-api made the schema where it keeps its own ledger there. What it has of the rest it changes in its later
+-- migrations, going by what the earlier ones left, and an older one does not say yet that it deletes for itself.
+do $storage$
+begin
+if to_regclass('storage.migrations') is not null then
+  return;
+end if;
+
+-- A row that goes by itself leaves its file. The server says that it sees to those.
+create or replace function storage.protect_delete() returns trigger
+language plpgsql set search_path = pg_catalog, pg_temp
+as $$
+begin
+  if coalesce(current_setting('storage.allow_delete_query', true), '') <> 'true' then
+    raise 'Direct deletion from storage tables is not allowed. Use the Storage API instead.' using
+      errcode = 'insufficient_privilege', hint = 'This prevents accidental data loss from orphaned objects.';
+  end if;
+  return null;
+end $$;
+create or replace trigger protect_objects_delete before delete on storage.objects
+  for each statement execute function storage.protect_delete();
+create or replace trigger protect_buckets_delete before delete on storage.buckets
+  for each statement execute function storage.protect_delete();
+
+create or replace function storage.get_size_by_bucket(
+  noncurrent_versions text default 'include', delete_markers text default 'include'
+) returns table (size bigint, bucket_id text)
+language sql stable set search_path = pg_catalog, pg_temp
+as $$
+  select sum((metadata ->> 'size')::bigint)::bigint, it.bucket_id from storage.objects it
+  -- There are no versions here.
+  where 'only' not in (coalesce(noncurrent_versions, ''), coalesce(delete_markers, ''))
+  group by it.bucket_id
+$$;
+
+-- What is in a folder, whatever the case of `prefix` and `search`: files, and folders without an id.
+create or replace function storage.search(
+  prefix text, bucketname text, limits integer default 100, levels integer default 1, offsets integer default 0,
+  search text default '', sortcolumn text default 'name', sortorder text default 'asc',
+  noncurrent_versions text default 'exclude', delete_markers text default 'exclude'
+) returns table (
+  name text, id uuid, updated_at timestamptz, created_at timestamptz, last_accessed_at timestamptz, metadata jsonb,
+  version text, archived_at timestamptz, is_delete_marker boolean, is_versioned boolean
+)
+language sql stable set search_path = pg_catalog, pg_temp
+as $$
+  with asked as (
+    select coalesce(prefix, '') || coalesce(search, '') as start, lower(coalesce(sortorder, 'asc')) = 'asc' as up,
+      case when lower(sortcolumn) in ('updated_at', 'created_at', 'last_accessed_at') then lower(sortcolumn) end as by
+  ), found as (
+    select it.*, asked.*, strpos(substr(it.name, length(start) + 1), '/') as cut from storage.objects it, asked
+    where it.bucket_id = bucketname and starts_with(lower(it.name), lower(start))
+      and 'only' not in (coalesce(noncurrent_versions, ''), coalesce(delete_markers, ''))
+  ), entries as (
+    select it.name as path, lower(it.name) as sorted, it.id, it.updated_at, it.created_at, it.last_accessed_at,
+      it.metadata, it.version, up, by,
+      case by when 'updated_at' then it.updated_at when 'created_at' then it.created_at
+        when 'last_accessed_at' then it.last_accessed_at end as at
+    from found it where cut = 0
+    union all
+    -- Sorted by name, folders whose names differ in case alone are one.
+    select (array_agg(folder order by lower(it.name) collate "C"))[1], lower(folder) || '/', null, null, null, null,
+      null, null, up, by, null
+    from found it, lateral (values (left(it.name, length(start) + cut - 1))) said (folder)
+    where cut > 0 group by up, by, lower(folder), case when by is not null then folder end
+  )
+  select case
+      when by is null then substr(path, coalesce(length(prefix), 0) + 1)
+      else array_to_string((string_to_array(path, '/'))[coalesce(cardinality(string_to_array(prefix, '/')), 1) :], '/')
+    end, it.id, it.updated_at, it.created_at, it.last_accessed_at, it.metadata, it.version, null::timestamptz,
+    case when it.id is not null then false end, case when it.id is not null then false end
+  from entries it
+  order by by is not null and it.id is not null,
+    case when up and by is not null and it.id is null then path end,
+    case when not up and by is not null and it.id is null then path end desc,
+    case when up then at end, case when not up then at end desc,
+    case when up then case when by is null then sorted else path end end collate "C",
+    case when not up then case when by is null then sorted else path end end collate "C" desc
+  limit least(coalesce(limits, 100), 1500) offset offsets
+$$;
+
+-- The same page by page, with whole names, and case counting.
+create or replace function storage.search_v2(
+  prefix text, bucket_name text, limits integer default 100, levels integer default 1, start_after text default '',
+  sort_order text default 'asc', sort_column text default 'name', sort_column_after text default '',
+  noncurrent_versions text default 'exclude', delete_markers text default 'exclude',
+  start_after_archived_at timestamptz default null, start_after_version text default '',
+  start_after_is_continuation boolean default false
+) returns table (
+  key text, name text, id uuid, updated_at timestamptz, created_at timestamptz, last_accessed_at timestamptz,
+  metadata jsonb, version text, archived_at timestamptz, is_delete_marker boolean, is_versioned boolean
+)
+language sql stable set search_path = pg_catalog, pg_temp
+as $$
+  with asked as (
+    select coalesce(prefix, '') as start, coalesce(start_after, '') as past, lower(sort_order) is distinct from 'desc' as up,
+      case when lower(sort_column) in ('updated_at', 'created_at') then lower(sort_column) end as by,
+      date_trunc('milliseconds', coalesce(nullif(sort_column_after, '')::timestamptz, 'epoch')) as past_at
+  ), found as (
+    select it.*, asked.*, strpos(substr(it.name, length(start) + 1), '/') as cut from storage.objects it, asked
+    where it.bucket_id = bucket_name and starts_with(it.name, start)
+      and 'only' not in (coalesce(noncurrent_versions, ''), coalesce(delete_markers, ''))
+      and (by is not null or past = ''
+        or case when up then it.name collate "C" > past else it.name collate "C" < past end)
+  ), entries as (
+    select it.name as path, it.id, it.updated_at, it.created_at, it.last_accessed_at, it.metadata, it.version, up, by,
+      past, past_at, case by when 'updated_at' then it.updated_at when 'created_at' then it.created_at end as at
+    from found it where cut = 0
+    union all
+    select folder, null, first, first, null, null, null, up, by, past, past_at, case when by is not null then first end
+    from (
+      select left(it.name, length(start) + cut) as folder, min(it.created_at) as first, up, by, past, past_at
+      from found it where cut > 0 group by 1, up, by, past, past_at
+    ) folders
+    -- Its name may be past while there is more in it.
+    where by is not null or up or folder collate "C" < past or past = ''
+  )
+  select split_part(path, '/', levels), path, it.id, case when it.id is not null or by is not null then it.updated_at end,
+    case when it.id is not null or by is not null then it.created_at end, it.last_accessed_at, it.metadata, it.version,
+    null::timestamptz, case when it.id is not null then false end, case when it.id is not null then false end
+  from entries it
+  where past = '' or by is null and path <> past or by is not null and case
+    when up then (date_trunc('milliseconds', at), path collate "C") > (past_at, past)
+    else (date_trunc('milliseconds', at), path collate "C") < (past_at, past) end
+  order by case when up then date_trunc('milliseconds', at) end, case when not up then date_trunc('milliseconds', at) end desc,
+    case when up then path end collate "C", case when not up then path end collate "C" desc
+  limit least(coalesce(limits, 100), 1500)
+$$;
+end $storage$;
+
+-- Or storage-api could not replace these when it takes the database back.
+do $$
+declare
+  helper regprocedure;
+begin
+  for helper in select oid from pg_catalog.pg_proc where pronamespace = 'storage'::regnamespace
+    and proname in ('foldername', 'filename', 'extension', 'operation', 'allow_any_operation', 'allow_only_operation')
+    and proowner <> 'supabase_storage_admin'::regrole
+  loop
+    execute format('alter function %s owner to supabase_storage_admin', helper);
+  end loop;
+end $$;
+
+-- Where pg_graphql is, it fills these itself. Migrations made elsewhere name them.
+do $$
+begin
+  if not exists (select from pg_available_extensions where name = 'pg_graphql') then
+    create schema if not exists graphql;
+    create schema if not exists graphql_public;
+    grant usage on schema graphql, graphql_public to postgres, anon, authenticated, service_role;
+    if to_regprocedure('graphql_public.graphql(text, text, jsonb, jsonb)') is null then
+      create function graphql_public.graphql(
+        "operationName" text default null, query text default null, variables jsonb default null,
+        extensions jsonb default null
+      ) returns jsonb
+      language sql stable set search_path = pg_catalog, pg_temp
+      as $f$ select '{"errors": [{"message": "GraphQL within SQL is not supported by Ferrumbase. Ask /graphql/v1."}]}'::jsonb $f$;
+    end if;
+  end if;
+end $$;
 
 -- What once took the place of a vault and kept nothing.
 do $$

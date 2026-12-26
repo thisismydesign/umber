@@ -1,7 +1,10 @@
 //! Turns an ordinary PostgreSQL database into one Supabase clients and migrations expect.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use futures_util::TryStreamExt;
+use sqlx::postgres::{PgDatabaseError, PgErrorPosition};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
 use url::Url;
 
@@ -22,20 +25,22 @@ const EXTENSIONS: [(&str, Option<&str>, &str); 5] = [
     ("vault", Some("supabase_vault"), include_str!("../sql/vault.sql")),
 ];
 
-/// Other extensions whose work this server does itself.
-const ANSWERED: &[&str] = &["pg_graphql"];
+/// Other extensions whose work this server does itself, or what it makes in their place.
+const ANSWERED: &[&str] = &["pg_graphql", "pgjwt"];
+
+const PGJWT: &str = include_str!("../sql/pgjwt.sql");
 
 /// What the server runs jobs as.
 pub const CRON_ROLE: &str = "ferrumbase_cron";
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrateError {
-    #[error("database: {0}")]
+    #[error("database: {}", told(.0))]
     Database(#[from] sqlx::Error),
     #[error("{}: {source}", path.display())]
     Read { path: PathBuf, source: std::io::Error },
-    #[error("migration {name}: {source}")]
-    Migration { name: String, source: sqlx::Error },
+    #[error("migration {name}{}: {}", line.map(|line| format!(", line {line}")).unwrap_or_default(), told(source))]
+    Migration { name: String, line: Option<usize>, source: sqlx::Error },
 }
 
 /// Creates the roles, schemas and helpers, and gives the service roles the password in `service_url`.
@@ -75,6 +80,8 @@ pub async fn bootstrap(admin_url: &str, service_url: &Url) -> Result<(), Migrate
     }
     sqlx::raw_sql(SCHEMAS).execute(&mut *tx).await?;
     sqlx::raw_sql(REALTIME).execute(&mut *tx).await?;
+    let pgjwt = missing(&mut tx).await?.contains(&"pgjwt");
+    sqlx::raw_sql(if pgjwt { PGJWT } else { "" }).execute(&mut *tx).await?;
     for (schema, extension, sql) in EXTENSIONS {
         // A database that can have the extension itself is better off with that, and somebody else's schema of the name
         // stays theirs.
@@ -167,9 +174,14 @@ pub async fn migrate_with(
             std::fs::read_to_string(&path).map_err(|source| MigrateError::Read { path, source })?;
         let file = format!("{version}_{name}");
         let (run, without) = without_extensions(&sql, &missing);
-        apply(&mut connection, keys, &version, &name, &sql, &run)
-            .await
-            .map_err(|source| MigrateError::Migration { name: file.clone(), source })?;
+        let mut done = 0;
+        apply(&mut connection, keys, [&version, &name, &sql], &run, &mut done).await.map_err(
+            |source| MigrateError::Migration {
+                name: file.clone(),
+                line: line(&run, done, &source),
+                source,
+            },
+        )?;
         applied.push(Applied { name: file, without });
     }
     Ok(applied)
@@ -179,20 +191,24 @@ async fn connect(url: &str) -> Result<PgConnection, sqlx::Error> {
     db::options(url)?.connect().await
 }
 
+/// Counts the statements that went well in `done`.
 async fn apply(
     connection: &mut PgConnection,
     keys: &EncryptionKeys,
-    version: &str,
-    name: &str,
-    sql: &str,
+    [version, name, sql]: [&str; 3],
     run: &str,
+    done: &mut usize,
 ) -> Result<(), sqlx::Error> {
     // What one migration sets for its session is not meant for the next, nor for the ledger.
     const FRESH: &str = r#"reset session authorization; reset role; reset all; set search_path = "$user", public, extensions"#;
     sqlx::raw_sql(FRESH).execute(&mut *connection).await?;
     db::open_vault(connection, &keys.for_vault()).await?;
     let mut tx = connection.begin().await?;
-    sqlx::raw_sql(AssertSqlSafe(run.to_owned())).execute(&mut *tx).await?;
+    let mut results = sqlx::raw_sql(AssertSqlSafe(run.to_owned())).fetch_many(&mut *tx);
+    while let Some(result) = results.try_next().await? {
+        *done += usize::from(result.is_left());
+    }
+    drop(results);
     sqlx::raw_sql(FRESH).execute(&mut *tx).await?;
     sqlx::query(
         "insert into supabase_migrations.schema_migrations (version, name, statements) values ($1, $2, array[$3])",
@@ -205,43 +221,135 @@ async fn apply(
     tx.commit().await
 }
 
-/// `sql` with the statements that create one of `missing` blanked out, and which they were.
-fn without_extensions<'a>(sql: &str, missing: &[&'a str]) -> (String, Vec<&'a str>) {
-    let (mut run, mut without) = (sql.to_owned(), vec![]);
-    let mut start = 0;
-    // The words the statement begins with, as many as it takes to tell.
-    let mut words: Vec<&str> = vec![];
-    let mut at = 0;
+struct Statement<'a> {
+    /// From the first word to the semicolon.
+    at: Range<usize>,
+    /// The first of them, as many as it takes to tell what it is.
+    words: Vec<&'a str>,
+    /// The text of a `do`.
+    code: Option<Range<usize>>,
+}
+
+/// What `sql` consists of; within a `do`, where `code` is set, statements also begin after `then` and the like.
+fn statements(sql: &str, code: bool) -> Vec<Statement<'_>> {
+    let mut statements = vec![];
+    let (mut start, mut at) = (None, 0);
+    let (mut words, mut text, mut last) = (vec![], None, String::new());
+    // How deep in a function's body that is not in quotes, or in parentheses. Both have semicolons of their own.
+    let (mut depth, mut parentheses) = (0, 0_usize);
     while at < sql.len() {
         let rest = &sql[at..];
         let length = token(rest);
-        let (word, ends) = (&rest[..length], rest.starts_with(';'));
+        let word = &rest[..length];
+        let from = at;
         at += length;
         let blank = word.trim().is_empty() || word.starts_with("--") || word.starts_with("/*");
-        if !blank && !ends && words.len() < 6 {
-            words.push(word);
+        let ends = word == ";" && depth == 0 && parentheses == 0;
+        if !blank && !(ends && start.is_none()) {
+            start.get_or_insert(from);
         }
-        if !ends && at < sql.len() {
-            continue;
+        if !blank && !ends {
+            let word_ = word.to_ascii_lowercase();
+            depth = match &*word_ {
+                // A name.
+                _ if last == "." => depth,
+                "atomic" if last == "begin" => 1,
+                "case" if depth > 0 => depth + 1,
+                "end" if depth > 0 => depth - 1,
+                _ => depth,
+            };
+            match word {
+                "(" => parentheses += 1,
+                ")" => parentheses = parentheses.saturating_sub(1),
+                _ if words.first().is_some_and(is("do")) => {
+                    text = text.or(quoted(word).map(|it| from + it.start..from + it.end));
+                }
+                _ => {}
+            }
+            if words.len() < 6 {
+                words.push(word);
+            }
+            last = word_;
         }
-        let begins: Vec<_> = words.iter().map(|word| word.to_ascii_lowercase()).collect();
-        let begins: Vec<_> = begins.iter().map(String::as_str).collect();
-        let name = match begins[..] {
-            ["create", "extension", "if", "not", "exists", name, ..] => name,
-            ["create", "extension", name, ..] => name,
-            _ => "",
+        let opens = code && ["begin", "then", "else", "loop", "declare"].contains(&&*last);
+        if let Some(first) = start.filter(|_| ends || at == sql.len() || opens && !blank) {
+            let words = std::mem::take(&mut words);
+            statements.push(Statement { at: first..at, words, code: text.take() });
+            start = None;
+        }
+    }
+    statements
+}
+
+/// Where in `$a$ … $a$` the text is.
+fn quoted(word: &str) -> Option<Range<usize>> {
+    let tag = &word[..word.strip_prefix('$')?.find('$')? + 2];
+    let text = word[tag.len()..].strip_suffix(tag)?;
+    Some(tag.len()..tag.len() + text.len())
+}
+
+fn is(wanted: &str) -> impl Fn(&&str) -> bool {
+    move |word| word.eq_ignore_ascii_case(wanted)
+}
+
+/// `sql` without the statements about extensions in `missing`, and which those are.
+fn without_extensions<'a>(sql: &str, missing: &[&'a str]) -> (String, Vec<&'a str>) {
+    let (mut run, mut without) = (sql.to_owned(), vec![]);
+    let mut todo: Vec<_> =
+        statements(sql, false).into_iter().map(|statement| (0, statement)).rev().collect();
+    while let Some((offset, Statement { at, words, code })) = todo.pop() {
+        if let Some(code) = code {
+            let within = statements(&sql[code.clone()], true).into_iter();
+            todo.extend(within.map(|statement| (code.start, statement)).rev());
+        }
+        let words: Vec<_> = words.iter().map(|word| word.to_ascii_lowercase()).collect();
+        let words: Vec<_> = words.iter().map(String::as_str).collect();
+        let name = match words[..] {
+            ["create", "extension", "if", "not", "exists", name, ..]
+            | ["create" | "alter", "extension", name, ..]
+            | ["comment", "on", "extension", name, ..] => name,
+            _ => continue,
         };
         if let Some(name) = missing.iter().find(|each| **each == name.trim_matches('"')) {
             // As long as it was, so that errors still point to the right place.
-            let blank = |c: char| if c == '\n' { '\n' } else { ' ' };
-            let text: String = sql[start..at].bytes().map(|byte| blank(byte.into())).collect();
-            run.replace_range(start..at, &text);
-            without.push(*name);
+            let at = at.start + offset..at.end + offset;
+            let blank = |byte| if byte == b'\n' { '\n' } else { ' ' };
+            let text: String = sql[at.clone()].bytes().map(blank).collect();
+            run.replace_range(at, &text);
+            if !without.contains(name) {
+                without.push(*name);
+            }
         }
-        words.clear();
-        start = at;
     }
     (run, without)
+}
+
+/// Where in `sql` PostgreSQL stopped, having done as many of its statements.
+fn line(sql: &str, done: usize, error: &sqlx::Error) -> Option<usize> {
+    let error = error.as_database_error()?.try_downcast_ref::<PgDatabaseError>()?;
+    let before = match error.position() {
+        Some(PgErrorPosition::Original(position)) => {
+            sql.char_indices().nth(position.saturating_sub(1)).map(|(at, _)| at)
+        }
+        _ => statements(sql, false).get(done).map(|statement| statement.at.start),
+    };
+    Some(sql[..before?].matches('\n').count() + 1)
+}
+
+/// In PostgreSQL's words, once, and with what else it has to say.
+fn told(error: &sqlx::Error) -> String {
+    let database = error.as_database_error();
+    let Some(error) = database.and_then(|error| error.try_downcast_ref::<PgDatabaseError>()) else {
+        return error.to_string();
+    };
+    let mut told = error.message().to_owned();
+    for (name, more) in [("DETAIL", error.detail()), ("HINT", error.hint())] {
+        told += &more.map(|more| format!("\n{name}: {more}")).unwrap_or_default();
+    }
+    if error.code() == "0A000" && error.message().starts_with("extension ") {
+        told += "\ndocs/deploy.md#extensions says what goes without, and how to get what does not";
+    }
+    told
 }
 
 /// How long the piece of SQL at the start of `sql` is: a word, a quoted text, a comment, white space or a sign.
@@ -307,4 +415,84 @@ fn migration_files(directory: &Path) -> std::io::Result<Vec<(String, String, Pat
         }
     }
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_whatever_is_written() {
+        // Pieces that begin something, end it, or are longer than a byte, in any order.
+        const PIECES: [&str; 24] = [
+            "do ",
+            "$$",
+            "$a$",
+            "$é$",
+            "€",
+            "é",
+            "😀",
+            "'",
+            "\"",
+            "e'",
+            "\\",
+            "--",
+            "\n",
+            "/*",
+            "*/",
+            ";",
+            "(",
+            ")",
+            "begin atomic ",
+            " end",
+            " case ",
+            ".",
+            "create extension pg_cron",
+            "$",
+        ];
+        let mut seed = 1_u64;
+        for _ in 0..200_000 {
+            let mut sql = String::new();
+            for _ in 0..seed % 9 {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                sql += PIECES[(seed >> 33) as usize % PIECES.len()];
+            }
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407)
+                >> 1;
+            let (run, _) = without_extensions(&sql, &["pg_cron"]);
+            assert_eq!(run.len(), sql.len(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn tells_statements_apart() {
+        for (sql, wanted) in [
+            ("a; b;; c", vec!["a;", "b;", "c"]),
+            (
+                "create rule r as on insert to t do also (a; b); c",
+                vec!["create rule r as on insert to t do also (a; b);", "c"],
+            ),
+            (
+                "create function f() begin atomic select e.end from e; select case when 1 then 2 end; end; c",
+                vec![
+                    "create function f() begin atomic select e.end from e; select case when 1 then 2 end; end;",
+                    "c",
+                ],
+            ),
+            ("select ')'; b) ; c", vec!["select ')';", "b) ;", "c"]),
+            ("do $$ begin €", vec!["do $$ begin €"]),
+        ] {
+            let found: Vec<_> = statements(sql, false).into_iter().map(|it| &sql[it.at]).collect();
+            assert_eq!(found, wanted);
+        }
+        assert_eq!(quoted("$a$ é $$ $a$"), Some(3..10));
+        assert_eq!(
+            [quoted("$$"), quoted("$$ begin €"), quoted("$a$ $"), quoted("$1")],
+            [None, None, None, None]
+        );
+    }
 }

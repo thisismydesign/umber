@@ -7,7 +7,8 @@ Ferrumbase is under the [MIT License](LICENSE). It does what Supabase's services
 | [Postrust](https://github.com/postrust/postrust) | Two crates whole, with changes marked `Ferrumbase:` | `vendor/` | MIT |
 | [GoTrue](https://github.com/supabase/auth) | The `auth` schema, as its migrations leave it, and `auth.uid()` and its like; the mails; the words of errors | `sql/auth.sql`, `sql/schemas.sql`, `src/auth/` | MIT |
 | [PostgREST](https://github.com/PostgREST/postgrest) | The words of errors and of the OpenAPI description | `src/rest/` | MIT |
-| [storage-api](https://github.com/supabase/storage) | The shape of the `storage` schema and its functions; the words of errors | `sql/schemas.sql`, `src/storage/` | Apache 2.0 |
+| [storage-api](https://github.com/supabase/storage) | The shape of the `storage` schema, and the signatures of its functions; the words of errors | `sql/schemas.sql`, `src/storage/` | Apache 2.0 |
+| [pgjwt](https://github.com/michelp/pgjwt) | Its functions, shortened | `sql/pgjwt.sql` | MIT |
 | [Realtime](https://github.com/supabase/realtime) | The shape of `realtime.messages`; `realtime.topic`, `send`, `send_binary` and `broadcast_changes` | `sql/realtime.sql` | Apache 2.0 |
 | [postgres-meta](https://github.com/supabase/postgres-meta) | The helper types in generated TypeScript; parts of the queries over PostgreSQL's catalog | `src/meta/` | Apache 2.0 |
 | [pg_graphql](https://github.com/supabase/pg_graphql) | The descriptions of its types and arguments | `src/graphql/` | Apache 2.0 |
@@ -29,6 +30,7 @@ The crates that are linked into the binary have licences of their own: `scripts/
 - Postrust: Copyright (c) 2024 Postrust Contributors
 - GoTrue: Copyright (c) 2021-2025 Supabase <support@supabase.com>, Copyright (c) 2017 Netlify
 - PostgREST: Copyright (c) 2014-2026 The PostgREST contributors
+- pgjwt: Copyright (c) 2016 Michel Pelletier
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -5,10 +5,10 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use ferrumbase::{
-    Config, EncryptionKeys, Ferrumbase, PUBLISHABLE_PREFIX, SECRET_PREFIX, generate_key,
-    generate_signing_key,
+    Config, EncryptionKeys, Ferrumbase, MigrateError, PUBLISHABLE_PREFIX, SECRET_PREFIX,
+    generate_key, generate_signing_key,
 };
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -75,10 +75,12 @@ async fn prepare(directory: Option<PathBuf>) -> Result<()> {
     let service = service.parse().context("DATABASE_URL")?;
     let keys = std::env::var("FERRUMBASE_ENCRYPTION_KEYS").unwrap_or_default();
     let keys = EncryptionKeys::parse(&keys)?;
-    ferrumbase::bootstrap(&admin, &service).await?;
+    // They say all there is to say, so what is behind them would only repeat it.
+    let told = |error: MigrateError| anyhow!("{error}");
+    ferrumbase::bootstrap(&admin, &service).await.map_err(told)?;
     println!("The database is ready");
     if let Some(directory) = directory {
-        for migration in ferrumbase::migrate_with(&keys, &admin, &directory).await? {
+        for migration in ferrumbase::migrate_with(&keys, &admin, &directory).await.map_err(told)? {
             println!("Applied {}", migration.name);
             for extension in migration.without {
                 println!("  without extension {extension}, whose work this server does");

@@ -251,8 +251,28 @@ async fn manages_buckets() {
     assert_eq!(bucket["file_size_limit"], 1000);
     assert_eq!(bucket["allowed_mime_types"], json!(["text/*"]));
     assert_eq!(bucket["public"], true);
-    let all = storage("GET", "/bucket", json!({})).await.json();
-    assert_eq!(all.as_array().map(Vec::len), Some(6));
+    let list = async |query: &str| {
+        let answer = storage("GET", &format!("/bucket{query}"), json!({})).await;
+        let names = answer.json().as_array().map(|all| {
+            all.iter().map(|bucket| bucket["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        });
+        names.ok_or_else(|| answer.json()["message"].as_str().unwrap().to_owned())
+    };
+    let there = "select jsonb_agg(name order by name) from storage.buckets";
+    assert_eq!(json!(list("").await.unwrap()), app.database.scalar(there).await);
+    let of_ours = "?search=O&sortColumn=name&sortOrder=desc";
+    assert_eq!(list(of_ours).await.unwrap()[..2], ["open", "names only"]);
+    let some = format!("{of_ours}&limit=1&offset=1");
+    assert_eq!(list(&some).await.unwrap(), ["names only"]);
+    assert!(list("?search=%25").await.unwrap().is_empty());
+    for (query, refused) in [
+        ("limit=0", "querystring/limit must be >= 1"),
+        ("offset=x", "querystring/offset must be integer"),
+        ("sortOrder=up", "querystring/sortOrder must be equal to one of the allowed values"),
+        ("limit=1&limit=2", "Failed to deserialize query string: duplicate field `limit`"),
+    ] {
+        assert_eq!(list(&format!("?{query}")).await.unwrap_err(), refused);
+    }
 
     let upload = app
         .call("POST", "/storage/v1/object/docs/a/b.txt")
@@ -351,6 +371,12 @@ async fn moves_and_copies_under_the_callers_rights() {
     });
     let copied = app.storage("POST", "/object/copy", &service, across.clone()).await;
     assert_eq!(copied.json()["Key"], "open/a");
+    let itself = json!({ "bucketId": "open", "sourceKey": "a", "destinationKey": "a" });
+    for verb in ["move", "copy"] {
+        let path = format!("/object/{verb}");
+        let answer = app.storage("POST", &path, &service, itself.clone()).await;
+        assert_eq!(refusal(&answer), refused("409", "KeyAlreadyExists"));
+    }
     let mut nowhere = across;
     nowhere["destinationBucket"] = json!("none");
     for verb in ["move", "copy"] {
@@ -372,13 +398,16 @@ async fn asks_policies_about_a_copy_as_supabase_does() {
     let (id, token) = app.user().await;
     let from = format!("{id}/a");
     app.put_png(&token, &from).await;
-    let copy = async |policy: &str| {
+    let policy = async |policy: &str| {
         let policy = format!(
             "drop policy if exists tried on storage.objects;
              create policy tried on storage.objects for insert to authenticated
                with check (bucket_id = 'inbox' and {policy})"
         );
         app.database.run(&policy).await;
+    };
+    let copy = async |sql: &str| {
+        policy(sql).await;
         let body = json!({
             "bucketId": "images", "sourceKey": from, "destinationBucket": "inbox",
             "destinationKey": uuid::Uuid::new_v4(),
@@ -389,6 +418,24 @@ async fn asks_policies_about_a_copy_as_supabase_does() {
     assert!(copy("storage.operation() = 'storage.object.copy'").await);
     assert!(copy("(metadata ->> 'size')::int > 0 and metadata ->> 'eTag' <> ''").await);
     assert!(!copy("metadata ->> 'contentEncoding' = 'gzip'").await);
+
+    // Described anew, which policies are shown.
+    policy("metadata ->> 'mimetype' = 'text/plain' and metadata ->> 'contentEncoding' = 'gzip'")
+        .await;
+    let anew = async |encoding: &str| {
+        let body = json!({
+            "bucketId": "images", "sourceKey": from, "destinationBucket": "inbox",
+            "destinationKey": uuid::Uuid::new_v4(), "copyMetadata": false, "metadata": {
+                "mimetype": "text/plain", "cacheControl": "max-age=5", "contentEncoding": encoding,
+            },
+        });
+        app.storage("POST", "/object/copy", &token, body).await
+    };
+    let made = anew("gzip").await.json();
+    assert_eq!(made["metadata"]["mimetype"], "text/plain");
+    assert_eq!(made["metadata"]["cacheControl"], "max-age=5");
+    assert_eq!(made["owner_id"], json!(id));
+    assert_eq!(refusal(&anew("two words").await), refused("400", "InvalidParameter"));
 }
 
 #[tokio::test]
@@ -415,7 +462,8 @@ async fn does_not_move_what_was_just_removed() {
     app.put_png(&token, &format!("{id}/a")).await;
     let mut admin = PgConnection::connect(&app.database.admin_url).await.unwrap();
     let mut removing = admin.begin().await.unwrap();
-    sqlx::raw_sql("delete from storage.objects").execute(&mut *removing).await.unwrap();
+    let remove = "set local storage.allow_delete_query = 'true'; delete from storage.objects";
+    sqlx::raw_sql(remove).execute(&mut *removing).await.unwrap();
     let body = json!({
         "bucketId": "images", "sourceKey": format!("{id}/a"), "destinationKey": format!("{id}/b"),
     });

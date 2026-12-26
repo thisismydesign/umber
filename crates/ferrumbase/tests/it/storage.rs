@@ -436,6 +436,17 @@ async fn asks_policies_about_a_copy_as_supabase_does() {
     assert_eq!(made["metadata"]["cacheControl"], "max-age=5");
     assert_eq!(made["owner_id"], json!(id));
     assert_eq!(refusal(&anew("two words").await), refused("400", "InvalidParameter"));
+    policy("true").await;
+    let body = json!({
+        "bucketId": "images", "sourceKey": from, "destinationBucket": "inbox",
+        "destinationKey": "told", "copyMetadata": false,
+    });
+    let metadata = base64::engine::general_purpose::STANDARD.encode(r#"{"by": "ada"}"#);
+    let told = app.call("POST", "/storage/v1/object/copy").token(&token).json(body);
+    let told = told.header("x-metadata", &metadata).send().await;
+    assert_eq!(told.status, StatusCode::OK);
+    let kept = "select user_metadata from storage.objects where name = 'told'";
+    assert_eq!(app.database.scalar(kept).await, json!({ "by": "ada" }));
 }
 
 #[tokio::test]

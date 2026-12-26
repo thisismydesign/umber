@@ -438,6 +438,8 @@ test("leaves another dialog alone when a slow save comes through, or does not", 
     await page.keyboard.press("Escape");
     await row("south").getByRole("button", { name: "Edit" }).click();
     await dialog().getByLabel("note · text").fill("not yet");
+    // Not what an earlier save said.
+    await page.locator("#toast.shown").waitFor({ state: "hidden" });
     held.resolve();
     const told = refused ? "invalid input syntax" : "Saved";
     await page.locator("#toast.shown").getByText(told).waitFor();

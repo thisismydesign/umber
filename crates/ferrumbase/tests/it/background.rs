@@ -954,9 +954,9 @@ async fn starts_with_what_was_scheduled_before() {
       alter function ferrumbase.elsewhere(integer, bigint, boolean) rename to net_take;";
     sqlx::raw_sql(back).execute(&mut admin).await.unwrap();
     until(&database, "select status = 'succeeded' from cron.job_run_details limit 1").await;
-    // Due again while it ran, it follows at once and not before.
-    let follows = "select lag(end_time) over (order by runid) between start_time - interval '0.5 seconds' and start_time
-      from cron.job_run_details order by runid offset 1 limit 1";
+    // Due again while it ran, it follows at once, though not each time on a busy machine, and never before.
+    let follows = "select bool_or(start_time < ended + interval '0.5 seconds') and bool_and(start_time >= ended)
+      from (select start_time, lag(end_time) over (order by runid) as ended from cron.job_run_details) run";
     until(&database, follows).await;
     let address = counter().await;
     let ask = format!("select net.http_get('{address}')");

@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { createClient } from "@supabase/supabase-js";
 import pg from "pg";
+import { letIn, settings } from "./lib/application.ts";
 import { Authenticator } from "./lib/authenticator.ts";
 import { type Stack, start } from "./lib/stack.ts";
 
@@ -119,11 +120,12 @@ test("users, sessions, rows, files and links come along", async () => {
   assert.equal(raised.error, null);
 });
 
-test("recovery codes move over from GoTrue with their factor", async () => {
+test("recovery codes and applications move over from GoTrue", async () => {
   const theirs = await start("gotrue_postgrest", {
     gotrue: {
       GOTRUE_MFA_RECOVERY_CODES_ENROLL_ENABLED: "true",
       GOTRUE_MFA_RECOVERY_CODES_VERIFY_ENABLED: "true",
+      ...settings("GOTRUE"),
     },
   });
   stacks.push(theirs);
@@ -131,6 +133,7 @@ test("recovery codes move over from GoTrue with their factor", async () => {
     env: {
       FERRUMBASE_MFA_RECOVERY_CODES_ENROLL: "true",
       FERRUMBASE_MFA_RECOVERY_CODES_VERIFY: "true",
+      ...settings("FERRUMBASE"),
     },
   });
   stacks.push(ours);
@@ -147,6 +150,10 @@ test("recovery codes move over from GoTrue with their factor", async () => {
   const code = await new Authenticator(data!.totp.secret).code();
   await there.auth.mfa.challengeAndVerify({ factorId: data!.id, code });
   const { codes } = (await there.auth.mfa.recoveryCodes.generate()).data!;
+  // Last, since a second factor ends every other session.
+  const application = await letIn(theirs, there);
+  // As GoTrue had it until January 2026.
+  await query(theirs.databaseUrl, "alter table auth.oauth_clients drop token_endpoint_auth_method");
   execFileSync(join(ROOT, "scripts/import-from-supabase.sh"), {
     env: {
       ...process.env,
@@ -155,6 +162,8 @@ test("recovery codes move over from GoTrue with their factor", async () => {
     },
   });
   const here = await signedIn(ours);
+  await application.go(ours.url);
+  assert.equal((await here.auth.oauth.listGrants()).data![0].client.id, application.id);
   assert.equal((await here.auth.mfa.recoveryCodes.verify({ code: codes[0] })).error, null);
   const { data: left } = await here.auth.mfa.recoveryCodes.getStatus();
   assert.equal(left!.remaining, codes.length - 1);

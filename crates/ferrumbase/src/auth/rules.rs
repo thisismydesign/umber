@@ -19,6 +19,7 @@ pub struct AuthRules {
     /// The same in one minute.
     pub mfa_rate_limit: Option<u32>,
     pub recovery_codes: RecoveryCodes,
+    pub oauth_server: OAuthServer,
     /// Whether `auth.audit_log_entries` is written.
     pub audit_log: bool,
 }
@@ -49,6 +50,20 @@ pub struct RecoveryCodes {
     pub lockout: u32,
 }
 
+/// Whether other applications may sign people in here, once they agree.
+#[derive(Clone)]
+pub struct OAuthServer {
+    pub enabled: bool,
+    /// Where the web app has the page on which somebody agrees.
+    pub path: String,
+    /// Seconds an application waits for that, and may take to trade its code.
+    pub ttl: u32,
+    /// Applications may enter themselves.
+    pub register: bool,
+    /// How many may do so per client address in five minutes; 0 is no limit.
+    pub register_rate_limit: u32,
+}
+
 impl Default for AuthRules {
     fn default() -> Self {
         Self {
@@ -66,6 +81,13 @@ impl Default for AuthRules {
                 length: 16,
                 attempts: 5,
                 lockout: 900,
+            },
+            oauth_server: OAuthServer {
+                enabled: false,
+                path: String::new(),
+                ttl: 600,
+                register: false,
+                register_rate_limit: 10,
             },
             audit_log: true,
         }
@@ -107,6 +129,9 @@ impl AuthRules {
             }
         }
         let (sessions, codes) = (&mut rules.sessions, &mut rules.recovery_codes);
+        let server = &mut rules.oauth_server;
+        const PATH: &str = "FERRUMBASE_OAUTH_SERVER_AUTHORIZATION_PATH";
+        server.path = var(PATH).unwrap_or_default().trim().into();
         for (name, field) in [
             ("FERRUMBASE_SESSION_TIMEBOX", &mut sessions.timebox),
             ("FERRUMBASE_SESSION_INACTIVITY_TIMEOUT", &mut sessions.inactivity),
@@ -115,6 +140,11 @@ impl AuthRules {
             ("FERRUMBASE_MFA_RECOVERY_CODES_LENGTH", &mut codes.length),
             ("FERRUMBASE_MFA_RECOVERY_CODES_MAX_VERIFY_ATTEMPTS", &mut codes.attempts),
             ("FERRUMBASE_MFA_RECOVERY_CODES_LOCKOUT_DURATION", &mut codes.lockout),
+            ("FERRUMBASE_OAUTH_SERVER_AUTHORIZATION_TTL", &mut server.ttl),
+            (
+                "FERRUMBASE_RATE_LIMIT_OAUTH_DYNAMIC_CLIENT_REGISTER",
+                &mut server.register_rate_limit,
+            ),
         ] {
             if let Some(value) = var(name) {
                 *field = parse(name, &value)?;
@@ -135,6 +165,8 @@ impl AuthRules {
             ("FERRUMBASE_MFA_RECOVERY_CODES_ENROLL", &mut codes.enroll),
             ("FERRUMBASE_MFA_RECOVERY_CODES_VERIFY", &mut codes.verify),
             ("FERRUMBASE_AUDIT_LOG", &mut rules.audit_log),
+            ("FERRUMBASE_OAUTH_SERVER_ENABLED", &mut server.enabled),
+            ("FERRUMBASE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION", &mut server.register),
         ] {
             if let Some(value) = var(name) {
                 *field = parse(name, &value)?;
@@ -146,10 +178,15 @@ impl AuthRules {
             ("FERRUMBASE_MFA_RECOVERY_CODES_LENGTH", codes.length, 13, 32),
             ("FERRUMBASE_MFA_RECOVERY_CODES_MAX_VERIFY_ATTEMPTS", codes.attempts, 3, 15),
             ("FERRUMBASE_MFA_RECOVERY_CODES_LOCKOUT_DURATION", codes.lockout, 60, 86_400),
+            ("FERRUMBASE_OAUTH_SERVER_AUTHORIZATION_TTL", server.ttl, 1, 86_400),
         ] {
             if !(least..=most).contains(&value) {
                 return Err(ConfigError::Invalid(name, format!("want {least} to {most}")));
             }
+        }
+        if server.enabled && server.path.is_empty() {
+            let want = "want the web app's page on which people agree, such as /consent".into();
+            return Err(ConfigError::Invalid(PATH, want));
         }
         Ok(rules)
     }

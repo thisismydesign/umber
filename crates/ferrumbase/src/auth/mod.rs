@@ -1,7 +1,9 @@
 //! `/auth/v1`: accounts, sessions and one-time tokens, on the schema GoTrue made and can take back.
 
+mod apps;
 mod audit;
 mod captcha;
+mod consent;
 mod error;
 mod factors;
 mod gateways;
@@ -41,7 +43,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::middleware::{from_fn, from_fn_with_state};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
@@ -62,11 +64,12 @@ use sessions::Device;
 use users::User;
 
 pub use captcha::Captcha;
+pub use consent::ELSEWHERE;
 pub use hooks::AuthHooks;
 pub use mail::Mail;
 pub use passwords::LeakedPasswords;
 pub use providers::OAuthProviders;
-pub use rules::{AuthRules, RecoveryCodes, SessionRules};
+pub use rules::{AuthRules, OAuthServer, RecoveryCodes, SessionRules};
 pub use sealed::EncryptionKeys;
 pub use sms::Sms;
 use sms::Texter;
@@ -115,6 +118,8 @@ pub struct Auth {
     captcha: Option<Captcha>,
     /// Those refused, by address.
     captchas: Limiter,
+    /// Requests of applications to be let in.
+    authorizations: Limiter,
     wallets: Vec<Chain>,
     encryption_keys: EncryptionKeys,
     providers: OAuthProviders,
@@ -128,6 +133,8 @@ struct Limits {
     verify: Option<Limiter>,
     refresh: Option<Limiter>,
     factor: Option<Limiter>,
+    /// None where applications may not enter themselves.
+    register: Option<Limiter>,
 }
 
 type Shared = State<Arc<Auth>>;
@@ -150,6 +157,11 @@ impl Auth {
                 verify: apart(rules.verify_rate_limit, WINDOW),
                 refresh: apart(rules.refresh_rate_limit, WINDOW),
                 factor: apart(rules.mfa_rate_limit, Duration::from_secs(60)),
+                register: {
+                    let server = &rules.oauth_server;
+                    let may = server.enabled && server.register;
+                    apart(may.then_some(server.register_rate_limit), WINDOW)
+                },
             },
             guesses: Guesses::new(),
             guests: Limiter::new(config.anonymous_rate_limit, HOUR),
@@ -177,6 +189,8 @@ impl Auth {
             party: config.party(),
             captcha: config.captcha.clone(),
             captchas: Limiter::new(config.auth_rate_limit, WINDOW),
+            // Most come signed in already, a whole office from one address, and a row is small.
+            authorizations: Limiter::new(config.auth_rate_limit.saturating_mul(10), WINDOW),
             wallets: config.wallets.clone(),
             encryption_keys: config.encryption_keys.clone(),
             providers: config.oauth_providers.clone(),
@@ -238,13 +252,37 @@ impl Auth {
             let refuse = async || AuthError::unsupported("Changing providers while running");
             router = router.route(path, any(refuse));
         }
-        for path in ["/sso", "/sso/{*rest}"] {
-            router = router.route(path, any(async || AuthError::unsupported("SSO")));
+        let applications = Router::new()
+            .route("/oauth/authorize", get(consent::authorize))
+            .route("/oauth/token", post(consent::token))
+            .route("/oauth/userinfo", get(consent::userinfo))
+            .route("/oauth/clients/register", post(apps::register))
+            .route("/oauth/authorizations/{id}", get(consent::details))
+            .route("/oauth/authorizations/{id}/consent", post(consent::decide))
+            .route("/user/oauth/grants", get(consent::grants).delete(consent::revoke))
+            .route("/admin/oauth/clients", get(apps::list).post(apps::create))
+            .route(
+                "/admin/oauth/clients/{id}",
+                get(apps::read).put(apps::update).delete(apps::delete),
+            )
+            .route("/admin/oauth/clients/{id}/regenerate_secret", post(apps::renew_secret))
+            .route("/.well-known/oauth-authorization-server", get(consent::description))
+            .route_layer(from_fn_with_state(self.clone(), only_if_enabled));
+        router = router
+            .merge(applications)
+            .route("/.well-known/openid-configuration", get(consent::description));
+        for path in ["/sso", "/sso/{*rest}", "/admin/sso/{*rest}"] {
+            router = router
+                .route(path, any(async || AuthError::unsupported("Single sign-on with SAML")));
         }
         router
             .fallback(async || (StatusCode::NOT_FOUND, "404 page not found\n"))
             .merge(passkeys::router(&self))
             .with_state(self)
+    }
+
+    pub fn lets_applications_in(&self) -> bool {
+        self.rules.oauth_server.enabled
     }
 
     fn limit(&self, address: Option<ClientAddr>) -> Result<(), AuthError> {
@@ -263,6 +301,14 @@ impl Auth {
     fn limit_factor(&self, address: Option<ClientAddr>) -> Result<(), AuthError> {
         within(self.limits.factor.as_ref().unwrap_or(&self.limiter), address)
     }
+}
+
+async fn only_if_enabled(State(auth): Shared, request: Request, next: Next) -> Response {
+    if auth.lets_applications_in() {
+        return next.run(request).await;
+    }
+    let status = StatusCode::NOT_FOUND;
+    AuthError::new(status, "feature_disabled", "OAuth server is disabled").into_response()
 }
 
 /// Calls from this process carry no address, and are not guesses.
@@ -391,6 +437,23 @@ struct SignedIn {
     aal2: bool,
 }
 
+/// The same, or an application that somebody let in. Whatever takes this instead of [`SignedIn`] MUST be fit for it:
+/// it is not they who ask.
+struct AnyoneSignedIn {
+    user: User,
+    session: Uuid,
+    aal2: bool,
+    tenant: Option<sessions::Tenant>,
+}
+
+impl FromRequestParts<Arc<Auth>> for AnyoneSignedIn {
+    type Rejection = AuthError;
+
+    async fn from_request_parts(parts: &mut Parts, auth: &Arc<Auth>) -> Result<Self, AuthError> {
+        Self::read(auth, &parts.headers).await
+    }
+}
+
 impl FromRequestParts<Arc<Auth>> for SignedIn {
     type Rejection = AuthError;
 
@@ -401,6 +464,18 @@ impl FromRequestParts<Arc<Auth>> for SignedIn {
 
 impl SignedIn {
     async fn read(auth: &Auth, headers: &HeaderMap) -> Result<Self, AuthError> {
+        let AnyoneSignedIn { user, session, aal2, tenant } =
+            AnyoneSignedIn::read(auth, headers).await?;
+        if tenant.is_some() {
+            let message = "An application may not do this for somebody";
+            return Err(AuthError::new(StatusCode::FORBIDDEN, "no_authorization", message));
+        }
+        Ok(Self { user, session, aal2 })
+    }
+}
+
+impl AnyoneSignedIn {
+    async fn read(auth: &Auth, headers: &HeaderMap) -> Result<Self, AuthError> {
         let claims = claims(headers, auth)?;
         let id = |claim: &str| claims[claim].as_str().and_then(|id| id.parse::<Uuid>().ok());
         let user = id("sub").ok_or_else(|| {
@@ -410,9 +485,10 @@ impl SignedIn {
         let session = id("session_id").ok_or_else(AuthError::no_session)?;
         let mut db = auth.pool.acquire().await?;
         // Verifying a code raises the session, but not a copy of its token from before.
-        let aal2 = sessions::alive(&mut db, session, user).await? && claims["aal"] == "aal2";
+        let sessions::Alive { aal2, tenant } = sessions::alive(&mut db, session, user).await?;
+        let aal2 = aal2 && claims["aal"] == "aal2";
         let user = User::by_id(&mut db, user).await?.ok_or_else(AuthError::no_session)?;
-        Ok(Self { user, session, aal2 })
+        Ok(Self { user, session, aal2, tenant })
     }
 }
 

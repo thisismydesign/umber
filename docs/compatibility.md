@@ -33,7 +33,8 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Hook `after_user_created` | refused at start |
 | Other providers, changing them while the server runs, an invitation accepted with one | refused |
 | Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `FERRUMBASE_SMS_PROVIDER`, else refused |
-| SSO | `501` |
+| Other applications that sign people in with this server, once they agree: OAuth 2.1 with PKCE, OpenID Connect, discovery, refresh, userinfo; `auth.oauth.*`, `auth.admin.oauth.*`, and applications that enter themselves; `client_id` in their tokens | off unless `FERRUMBASE_OAUTH_SERVER_ENABLED`; see [Deploy](deploy.md#other-applications) |
+| Single sign-on with SAML: `signInWithSSO`, `/sso`, `/admin/sso` | `501`; [why](technical.md#decisions), and what to do instead |
 
 ## REST
 
@@ -268,6 +269,13 @@ Neither needs anything that is missing here.
 - Azure is told apart by the tenant in the token, and a tenant may be configured by its domain. Tokens of its version 1 are refused.
 - ID tokens are signed with RS256, ES256 or PS256, and name their provider; `issuer` with `client_id` instead is `501`.
 - A code from a provider is tried once: when that fails, signing in starts over.
+- An application that somebody let in reads who they are and signs itself out. It changes nothing about the account: no address, password, second factor or provider, and it lets no other application in. GoTrue takes its token for the person's own.
+- Whoever has a second factor lets an application in only once they have used it; with GoTrue the password is enough. An application that was let in stays when the password changes, as there.
+- Requests of applications are counted by address, as many as `FERRUMBASE_AUTH_RATE_LIMIT` allows. `state`, `nonce`, `resource` and `scope` hold 2048 bytes together, and so does the address to return to.
+- An ID token made for an application is refused wherever an access token belongs. Supabase lets it in as a visitor whom `auth.uid()` knows, and so does this server with one that GoTrue made, for its hour.
+- An application whose address is not HTTPS, such as one on a phone, asks each time: anything there may listen in its place. GoTrue lets it through once somebody has agreed.
+- `openid` needs a key in `FERRUMBASE_JWT_KEYS`. An application's address holds no bare comma, and `client_uri` and `logo_uri` are web addresses.
+- Deleting an application ends its sessions, and a new password ends the codes it has not traded yet. With `FERRUMBASE_SESSION_SINGLE_PER_USER` an application and its user do not end each other's sessions.
 - Realtime runs in one process: two servers on a database do not share channels.
 - Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind.
 - A message longer than `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB unless set, closes the connection. The reference takes 3 MB, and refuses the message alone. A broadcast from the database with a longer payload is not delivered, live or replayed; the log names it. `broadcast_changes` sends a changed row twice, as it was and as it is.

@@ -1,6 +1,6 @@
 // Huddle: shared task lists. Every feature of the backend it uses shows up in the panel on the right.
 
-const { key, digest } = await (await fetch("/config.json")).json();
+const { key, digest, applications } = await (await fetch("/config.json")).json();
 const settings = await (await fetch("/auth/v1/settings", { headers: { apikey: key } })).json();
 const $ = (id) => document.getElementById(id);
 
@@ -182,7 +182,7 @@ async function loadLists() {
   state.lists = await ok(
     db
       .from("lists")
-      .select("id,name,owner,room,invite_code,calendar_token,progress")
+      .select("id,name,owner,room,progress,...list_keys(invite_code,calendar_token)")
       .order("created_at"),
   );
   state.list &&= state.lists.find((list) => list.id === state.list.id) ?? state.list;
@@ -685,6 +685,62 @@ async function passkeyList() {
   return list;
 }
 
+/** Asks whether another application may come in, which it says it is itself. */
+async function askToLetIn(id) {
+  const home = () => location.replace("/");
+  const asked = await ok(db.auth.oauth.getAuthorizationDetails(id)).catch(() => null);
+  if (!asked) return setTimeout(home, 3000);
+  // Somebody agreed to this before.
+  if (asked.redirect_url) return location.replace(asked.redirect_url);
+  const { client, redirect_uri, user } = asked;
+  const answer = (method) => () =>
+    ok(db.auth.oauth[method](id, { skipBrowserRedirect: true })).then(
+      ({ redirect_url }) => location.replace(redirect_url),
+      () => {},
+    );
+  const button = (text, method, className = "") =>
+    h("button", { type: "button", className, onclick: answer(method) }, text);
+  $("app").replaceChildren(
+    h(
+      "form",
+      { className: "card" },
+      h("h1", {}, `Let ${client.name || "an application"} in?`),
+      h("p", {}, `It is at ${new URL(redirect_uri).host}, and you are ${user.email ?? "a guest"}.`),
+      h("p", {}, "It will see your lists, all on them and your account, and change nothing."),
+      h(
+        "div",
+        { className: "row" },
+        button("Let it in", "approveAuthorization"),
+        button("No", "denyAuthorization", "quiet"),
+      ),
+    ),
+  );
+}
+
+/** The applications somebody let in, each to be shut out again. */
+async function letIn() {
+  const grants = applications ? await ok(db.auth.oauth.listGrants()) : [];
+  if (!grants.length) return [];
+  const named = ({ client }) => client.name || "An application";
+  const shut = async (grant) => {
+    await ok(db.auth.oauth.revokeGrant({ clientId: grant.client.id }));
+    await account();
+    toast(`${named(grant)} is shut out.`);
+  };
+  const line = (grant) =>
+    h(
+      "li",
+      {},
+      `${named(grant)}, since ${new Date(grant.granted_at).toLocaleDateString()} `,
+      h(
+        "button",
+        { type: "button", className: "quiet danger", onclick: () => shut(grant).catch(() => {}) },
+        "Shut out",
+      ),
+    );
+  return [h("p", {}, "You let these in:"), h("ul", { className: "grants" }, ...grants.map(line))];
+}
+
 /** Where somebody turns their authenticator on, and off again. */
 async function account() {
   const { user } = await ok(db.auth.getUser());
@@ -696,6 +752,7 @@ async function account() {
     "Close",
   );
   const form = h("form", { method: "dialog" }, h("h2", {}, "Account"), h("p", {}, user.email));
+  form.append(...(await letIn()));
   if (factor) {
     const off = async () => {
       const { currentAuthenticationMethods } = await ok(
@@ -772,7 +829,7 @@ async function account() {
   }
   if (passkeys && !user.is_anonymous) form.append(await passkeyList());
   $("task").replaceChildren(form);
-  $("task").showModal();
+  if (!$("task").open) $("task").showModal();
 }
 
 /** What stands between the password and the lists of somebody with an authenticator. */
@@ -1064,6 +1121,8 @@ async function start(session) {
   if (currentLevel !== nextLevel) return askForCode(state.me);
   // Put there by a hook, and read without asking the server who this is where it signs with a key of its own.
   state.greeting = (await ok(db.auth.getClaims()))?.claims.name;
+  const asked = new URLSearchParams(location.search).get("authorization_id");
+  if (asked) return askToLetIn(asked);
   const code =
     new URLSearchParams(location.hash.slice(1)).get("join") ?? localStorage.getItem("join");
   let joined = null;

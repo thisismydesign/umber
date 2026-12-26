@@ -21,7 +21,7 @@ use super::pkce::{self, Challenge};
 use super::requests::by_phone;
 use super::sms::{Errand, Purpose, number};
 use super::users::{INSTANCE, NewUser, User, address};
-use super::{Auth, Input, SessionRules, Shared, SignedIn, within};
+use super::{AnyoneSignedIn, Auth, Input, SessionRules, Shared, SignedIn, within};
 use crate::gateway::ClientAddr;
 
 /// How a session was opened, as its tokens say; a session by PKCE names the kind of link instead.
@@ -39,11 +39,20 @@ pub struct Device {
     pub address: Option<ClientAddr>,
     /// The session they get, if they get one.
     pub session: Uuid,
+    /// The application that opens it for them.
+    pub tenant: Option<Tenant>,
+}
+
+/// An application that somebody let into their account, and for what.
+#[derive(Clone)]
+pub struct Tenant {
+    pub app: Uuid,
+    pub scopes: String,
 }
 
 impl Default for Device {
     fn default() -> Self {
-        Self { user_agent: None, address: None, session: Uuid::new_v4() }
+        Self { user_agent: None, address: None, session: Uuid::new_v4(), tenant: None }
     }
 }
 
@@ -70,6 +79,9 @@ pub struct Issued {
     pub user: User,
 }
 
+/// How it was opened, by whom and for what.
+type Issue = (Vec<String>, Vec<DateTime<Utc>>, DateTime<Utc>, Option<Uuid>, Option<String>);
+
 impl Auth {
     /// Opens a session; whoever calls has established that it is `user`'s to open.
     pub async fn open_session(
@@ -84,13 +96,16 @@ impl Auth {
         }
         let session = device.session;
         sqlx::query(
-            "insert into auth.sessions (id, user_id, created_at, updated_at, aal, user_agent, ip)
-             values ($1, $2, now(), now(), 'aal1', $3, $4::inet)",
+            "insert into auth.sessions (id, user_id, created_at, updated_at, aal, user_agent, ip,
+               oauth_client_id, scopes)
+             values ($1, $2, now(), now(), 'aal1', $3, $4::inet, $5, $6)",
         )
         .bind(session)
         .bind(user.id)
         .bind(&device.user_agent)
         .bind(device.address.map(|address| address.0.to_string()))
+        .bind(device.tenant.as_ref().map(|tenant| tenant.app))
+        .bind(device.tenant.as_ref().map(|tenant| &tenant.scopes))
         .execute(&mut *db)
         .await?;
         sqlx::query(
@@ -119,27 +134,29 @@ impl Auth {
         method: &str,
         device: &Device,
     ) -> Result<Issued, AuthError> {
-        let methods: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
-            "select authentication_method, updated_at from auth.mfa_amr_claims
-             where session_id = $1 order by updated_at desc",
+        let (methods, times, opened, app, scopes): Issue = sqlx::query_as(
+            "select coalesce(array_agg(a.authentication_method order by a.updated_at desc)
+                 filter (where a.id is not null), '{}'),
+               coalesce(array_agg(a.updated_at order by a.updated_at desc) filter (where a.id is not null), '{}'),
+               s.created_at, s.oauth_client_id, s.scopes
+             from auth.sessions s left join auth.mfa_amr_claims a on a.session_id = s.id
+             where s.id = $1 group by s.id",
         )
         .bind(session)
-        .fetch_all(&mut *db)
+        .fetch_one(&mut *db)
         .await?;
-        let second = methods.iter().any(|(method, _)| SECOND.contains(&method.as_str()));
+        let second = methods.iter().any(|method| SECOND.contains(&method.as_str()));
         let amr = methods
             .iter()
+            .zip(times)
             .map(|(method, at)| json!({ "method": method, "timestamp": at.timestamp() }));
         let now = Utc::now().timestamp();
         let mut expires_at = now + i64::from(self.jwt_expiry);
         let low_aal = self.rules.sessions.low_aal;
         if low_aal > 0 && !second && user.has_factor() {
-            let opened = "select created_at from auth.sessions where id = $1";
-            let opened: DateTime<Utc> =
-                sqlx::query_scalar(opened).bind(session).fetch_one(&mut *db).await?;
             expires_at = expires_at.min(opened.timestamp() + i64::from(low_aal));
         }
-        let claims = json!({
+        let mut claims = json!({
             "iss": self.issuer,
             "sub": user.id,
             "aud": user.aud,
@@ -155,6 +172,10 @@ impl Auth {
             "session_id": session,
             "is_anonymous": user.is_anonymous,
         });
+        if let Some(app) = app {
+            claims["client_id"] = json!(app);
+            claims["scope"] = json!(scopes.unwrap_or_default());
+        }
         let claims = self.hooks.claims_within(db, device, &claims, method).await?;
         let (access_token, method) = (String::new(), method.to_owned());
         let expires_in = expires_at - now;
@@ -317,14 +338,17 @@ impl Auth {
     /// tokens all end.
     async fn refresh_grant(&self, body: &Value, device: Device) -> Result<Response, AuthError> {
         let token = body["refresh_token"].as_str().unwrap_or_default();
-        if token.len() != TOKEN_LENGTH {
-            return Err(AuthError::invalid("Refresh token is not valid"));
-        }
         if let Some(limiter) = &self.limits.refresh {
             within(limiter, device.address)?;
         }
-        let trade = || self.trade(token, &device);
-        Ok(self.answer(&self.settle(&device, trade).await?))
+        Ok(self.answer(&self.refresh(token, &device).await?))
+    }
+
+    pub async fn refresh(&self, token: &str, device: &Device) -> Result<Issued, AuthError> {
+        if token.len() != TOKEN_LENGTH {
+            return Err(AuthError::invalid("Refresh token is not valid"));
+        }
+        self.settle(device, || self.trade(token, device)).await
     }
 
     async fn trade(
@@ -335,15 +359,24 @@ impl Auth {
         let missing = || AuthError::refresh("refresh_token_not_found", "Refresh Token Not Found");
         let mut tx = self.pool.begin().await?;
         // The session's row makes requests for the same session take turns.
-        let session: Option<(Uuid, Uuid, bool)> = sqlx::query_as(
-            "select s.id, s.user_id, coalesce(s.not_after <= now(), false)
+        let session: Option<(Uuid, Uuid, bool, Option<Uuid>)> = sqlx::query_as(
+            "select s.id, s.user_id, coalesce(s.not_after <= now(), false), s.oauth_client_id
              from auth.sessions s
              where s.id = (select session_id from auth.refresh_tokens where token = $1) for update",
         )
         .bind(token)
         .fetch_optional(&mut *tx)
         .await?;
-        let (session, user, over) = session.ok_or_else(missing)?;
+        let (session, user, over, app) = session.ok_or_else(missing)?;
+        let refused = match (app, device.tenant.as_ref().map(|tenant| tenant.app)) {
+            (Some(_), None) => Some("Client authentication required for OAuth session"),
+            (None, Some(_)) => Some("Client authentication not allowed for non-OAuth session"),
+            (app, asks) if app != asks => Some("Client does not match the session's OAuth client"),
+            _ => None,
+        };
+        if let Some(message) = refused {
+            return Err(AuthError::oauth("invalid_client", message));
+        }
         if over {
             return Err(AuthError::refresh("session_expired", "Session Expired"));
         }
@@ -441,7 +474,8 @@ impl Auth {
                from auth.sessions s
                where user_id = (select user_id from auth.sessions where id = $1)
              ), judged as (
-               select own, last, coalesce(aal >= 'aal2', false) as high, coalesce(not_after <= now(), false) as ended,
+               select own, oauth_client_id as app, last, coalesce(aal >= 'aal2', false) as high,
+                 coalesce(not_after <= now(), false) as ended,
                  $3 > 0 and created_at <= now() - make_interval(secs => $3) as over,
                  $4 > 0 and coalesce(last <= now() - make_interval(secs => $4), false) as idle,
                  $5 > 0 and created_at <= now() - make_interval(secs => $5)
@@ -452,8 +486,8 @@ impl Auth {
              )
              select over, idle, low, $6 and exists (
                select from judged other
-               where not (own or ended or other.over or other.idle or other.low) and other.last > mine.last
-                 and (other.high or not mine.high)
+               where other.app is not distinct from mine.app and (other.high or not mine.high)
+                 and not (own or ended or other.over or other.idle or other.low) and other.last > mine.last
              ) from judged mine where own",
         )
         .bind(session)
@@ -517,11 +551,18 @@ pub async fn new_token(
     Ok(token)
 }
 
-/// Refuses a session of the user's that is over, or that a ban keeps from being used; otherwise, whether it has used a
-/// second factor.
-pub async fn alive(db: &mut PgConnection, session: Uuid, user: Uuid) -> Result<bool, AuthError> {
-    let found: Option<(bool, bool)> = sqlx::query_as(
-        "select coalesce(u.banned_until > now(), false), coalesce(s.aal >= 'aal2', false)
+/// What there is to know of a session that may be used.
+pub struct Alive {
+    /// It has used a second factor.
+    pub aal2: bool,
+    pub tenant: Option<Tenant>,
+}
+
+/// Refuses a session of the user's that is over, or that a ban keeps from being used.
+pub async fn alive(db: &mut PgConnection, session: Uuid, user: Uuid) -> Result<Alive, AuthError> {
+    let found: Option<(bool, bool, Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "select coalesce(u.banned_until > now(), false), coalesce(s.aal >= 'aal2', false),
+           s.oauth_client_id, s.scopes
          from auth.sessions s join auth.users u on u.id = s.user_id
          where s.id = $1 and u.id = $2 and coalesce(s.not_after > now(), true)",
     )
@@ -530,8 +571,11 @@ pub async fn alive(db: &mut PgConnection, session: Uuid, user: Uuid) -> Result<b
     .fetch_optional(db)
     .await?;
     match found.ok_or_else(AuthError::no_session)? {
-        (true, _) => Err(AuthError { status: StatusCode::FORBIDDEN, ..banned() }),
-        (false, aal2) => Ok(aal2),
+        (true, ..) => Err(AuthError { status: StatusCode::FORBIDDEN, ..banned() }),
+        (false, aal2, app, scopes) => {
+            let tenant = app.map(|app| Tenant { app, scopes: scopes.unwrap_or_default() });
+            Ok(Alive { aal2, tenant })
+        }
     }
 }
 
@@ -715,14 +759,15 @@ pub struct Scope {
 
 pub async fn logout(
     State(auth): Shared,
-    signed_in: SignedIn,
+    AnyoneSignedIn { user: whose, session, aal2, tenant }: AnyoneSignedIn,
     Query(query): Query<Scope>,
 ) -> Result<Response, AuthError> {
-    let (user, session) = (signed_in.user.id, signed_in.session);
+    let user = whose.id;
     let mut tx = auth.pool.begin().await?;
     // Somebody with only the password would otherwise end whatever the owner opens, before they have given a code.
+    // Nor does an application end more than what is its own.
     let low =
-        signed_in.user.has_factor() && !signed_in.aal2 && by_password(&mut tx, session).await?;
+        tenant.is_some() || whose.has_factor() && !aal2 && by_password(&mut tx, session).await?;
     match query.scope.as_deref().unwrap_or("global") {
         "others" if low => {}
         "global" if !low => end(&mut tx, user, None).await?,
@@ -738,12 +783,12 @@ pub async fn logout(
             return Err(AuthError::invalid(message));
         }
     }
-    auth.note(&mut tx, Actor::User(&signed_in.user), "logout", Value::Null).await?;
+    auth.note(&mut tx, Actor::User(&whose), "logout", Value::Null).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-pub async fn read_self(signed_in: SignedIn) -> Response {
+pub async fn read_self(signed_in: AnyoneSignedIn) -> Response {
     Json(signed_in.user).into_response()
 }
 

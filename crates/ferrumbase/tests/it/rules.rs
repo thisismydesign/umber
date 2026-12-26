@@ -50,6 +50,16 @@ fn says_what_is_wrong_with_a_rule() {
         (vec![("AUDIT_LOG", "pigeon")], "AUDIT_LOG", "`true` or `false`"),
         (vec![("MFA_RECOVERY_CODES_COUNT", "3")], "MFA_RECOVERY_CODES_COUNT", "want 4 to 16"),
         (vec![("MFA_RECOVERY_CODES_LENGTH", "12")], "MFA_RECOVERY_CODES_LENGTH", "want 13 to 32"),
+        (
+            vec![("OAUTH_SERVER_ENABLED", "true")],
+            "OAUTH_SERVER_AUTHORIZATION_PATH",
+            "on which people agree",
+        ),
+        (
+            vec![("OAUTH_SERVER_AUTHORIZATION_TTL", "0")],
+            "OAUTH_SERVER_AUTHORIZATION_TTL",
+            "want 1 to 86400",
+        ),
     ] {
         let Err(error) = read(&vars) else { panic!("{vars:?} is fine") };
         assert!(error.starts_with(&format!("FERRUMBASE_{name}: ")), "{error}");

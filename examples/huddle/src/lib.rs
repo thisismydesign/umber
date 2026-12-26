@@ -11,10 +11,18 @@ use ferrumbase::{Access, Caller, Context, Ferrumbase};
 use serde_json::json;
 use uuid::Uuid;
 
-/// Mounts the page, and the calendar at `/functions/v1/calendar/<token>`. `digest` is whether the server has the
-/// Edge Function of that name, which needs Deno.
-pub fn extend(app: Ferrumbase, digest: bool) -> Ferrumbase {
-    let site = site(app.context(), digest);
+/// What the page offers only where the server has it.
+#[derive(Clone, Copy, Default)]
+pub struct Offers {
+    /// The Edge Function of that name, which needs Deno.
+    pub digest: bool,
+    /// Letting other applications in.
+    pub applications: bool,
+}
+
+/// Mounts the page, and the calendar at `/functions/v1/calendar/<token>`.
+pub fn extend(app: Ferrumbase, offers: Offers) -> Ferrumbase {
+    let site = site(app.context(), offers);
     app.site(site).function("calendar", Access::Public, |context| {
         Router::new().route("/{token}", get(calendar)).with_state(context)
     })
@@ -39,14 +47,20 @@ pub async fn fill_vault(context: &Context, secret_key: &str) -> Result<(), sqlx:
     tx.commit().await
 }
 
-fn site(context: &Context, digest: bool) -> Router {
-    let config = Json(json!({ "key": context.publishable_key, "digest": digest }));
+fn site(context: &Context, offers: Offers) -> Router {
+    let config = Json(json!({
+        "key": context.publishable_key, "digest": offers.digest, "applications": offers.applications,
+    }));
     let typed = |kind: &'static str| [(header::CONTENT_TYPE, kind)];
     let (script, style) = (move || typed("text/javascript"), move || typed("text/css"));
     let page = (script(), include_str!("../web/app.js"));
     let style = (style(), include_str!("../web/style.css"));
+    // Nobody lays it, unseen, over a page of theirs to have "Let it in" clicked.
+    let alone = [(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'")];
+    let index = async move || (alone, Html(include_str!("../web/index.html")));
     Router::new()
-        .route("/", get(async || Html(include_str!("../web/index.html"))))
+        .route("/", get(index.clone()))
+        .route("/consent", get(index))
         .route("/app.js", get(async move || page))
         .route("/style.css", get(async move || style))
         .route("/config.json", get(async move || config))
@@ -85,7 +99,7 @@ async fn calendar(State(context): State<Context>, Path(token): Path<String>) -> 
 async fn due(context: &Context, token: &str) -> Result<Option<(String, Vec<Due>)>, sqlx::Error> {
     let mut tx = context.begin(&Caller::service()).await?;
     let list: Option<(Uuid, String)> =
-        sqlx::query_as("select id, name from public.lists where calendar_token = $1")
+        sqlx::query_as("select id, name from public.lists join public.list_keys on id = list_id where calendar_token = $1")
             .bind(token)
             .fetch_optional(&mut *tx)
             .await?;

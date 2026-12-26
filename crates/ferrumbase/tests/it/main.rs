@@ -1,5 +1,6 @@
 //! The library against a real PostgreSQL; the black-box suite in `compat/` covers the same ground from outside.
 
+mod applications;
 mod auth;
 mod background;
 mod bootstrap;

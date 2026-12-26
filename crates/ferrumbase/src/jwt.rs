@@ -28,6 +28,10 @@ pub enum JwtError {
     Signature,
 }
 
+/// In the header of a token that is for an application to read. Without a role it would pass for a visitor's, whom
+/// `auth.uid()` knows all the same.
+const IDENTITY: &str = "id_token";
+
 impl Jwt {
     pub fn new(secret: &str, previous: &[String], keys: &SigningKeys) -> Self {
         Self {
@@ -47,8 +51,21 @@ impl Jwt {
 
     /// For whoever has the public half to verify, where there is one.
     pub fn sign_session(&self, claims: &Value) -> String {
-        let signed = self.keys.iter().find_map(|key| key.sign(claims));
+        let signed = self.keys.iter().find_map(|key| key.sign(claims, None));
         signed.unwrap_or_else(|| self.sign(claims))
+    }
+
+    /// The same, but says who somebody is and opens nothing: [`Jwt::verify`] refuses it.
+    /// None without a key of which others have the public half.
+    pub fn sign_identity(&self, claims: &Value) -> Option<String> {
+        let mut signing = self.keys.iter().filter(|key| key.signs.is_some());
+        signing.next().filter(|key| !key.is_shared())?.sign(claims, Some(IDENTITY))
+    }
+
+    /// With what others can tell that a session is this server's; none while it is signed with a secret.
+    pub fn algorithms(&self) -> Vec<Algorithm> {
+        let signing = self.keys.iter().find(|key| key.signs.is_some());
+        signing.filter(|key| !key.is_shared()).map(|key| key.algorithm).into_iter().collect()
     }
 
     /// What anybody needs to verify a session: a JSON Web Key Set.
@@ -60,6 +77,9 @@ impl Jwt {
     /// The claims of a token this project signed that has not expired.
     pub fn verify<T: DeserializeOwned>(&self, token: &str) -> Result<T, JwtError> {
         let header = decode_header(token).map_err(|_| JwtError::Malformed)?;
+        if says_who(&header) {
+            return Err(JwtError::Malformed);
+        }
         // By the kind of key, never by what the token would like: a public key is no secret to sign with.
         let keys = self.keys.iter().filter(|key| key.algorithm == header.alg);
         let keys = keys.filter(|key| {
@@ -86,6 +106,15 @@ impl Jwt {
         }
         result
     }
+}
+
+fn says_who(header: &Header) -> bool {
+    header.cty.as_deref() == Some(IDENTITY)
+}
+
+/// Whether a token only says who somebody is; see [`Jwt::sign_identity`].
+pub fn is_identity(token: &str) -> bool {
+    decode_header(token).is_ok_and(|header| says_who(&header))
 }
 
 /// Whether a token says that a secret signed it, and which.
@@ -150,6 +179,17 @@ mod tests {
             let forged = encode(&header, &claims, &EncodingKey::from_secret(secret)).unwrap();
             assert_eq!(both.verify::<Value>(&forged), Err(JwtError::Signature));
         }
+    }
+
+    #[test]
+    fn opens_nothing_with_what_only_says_who_somebody_is() {
+        let keys = SigningKeys::parse(&crate::signing::generate()).ok().unwrap();
+        let jwt = Jwt::new(NEW, &[], &keys);
+        let token = jwt.sign_identity(&json!({ "sub": "a" })).unwrap();
+        assert_eq!(jwt.verify::<Value>(&token), Err(JwtError::Malformed));
+        assert!(is_identity(&token) && !is_identity(&jwt.sign_session(&json!({ "sub": "a" }))));
+        let secret = Jwt::new(NEW, &[], &SigningKeys::default());
+        assert_eq!(secret.sign_identity(&json!({ "sub": "a" })), None);
     }
 
     #[test]

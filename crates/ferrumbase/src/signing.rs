@@ -132,7 +132,7 @@ impl Key {
         let key = Self { id, algorithm, verifying, verifies, signs };
         if key.signs.is_some() {
             // Better now than when somebody signs in.
-            let signed = key.sign(&json!({})).ok_or(PRIVATE)?;
+            let signed = key.sign(&json!({}), None).ok_or(PRIVATE)?;
             let mut validation = Validation::new(key.algorithm);
             validation.validate_exp = false;
             validation.required_spec_claims.clear();
@@ -141,8 +141,9 @@ impl Key {
         Ok(key)
     }
 
-    pub fn sign(&self, claims: &Value) -> Option<String> {
-        let header = Header { kid: Some(self.id.clone()), ..Header::new(self.algorithm) };
+    pub fn sign(&self, claims: &Value, kind: Option<&str>) -> Option<String> {
+        let (kid, cty) = (Some(self.id.clone()), kind.map(str::to_owned));
+        let header = Header { kid, cty, ..Header::new(self.algorithm) };
         encode(&header, claims, self.signs.as_ref()?).ok()
     }
 }

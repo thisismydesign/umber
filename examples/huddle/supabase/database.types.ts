@@ -43,12 +43,37 @@ export type Database = {
           },
         ];
       };
-      lists: {
+      list_keys: {
         Row: {
           calendar_token: string;
+          invite_code: string;
+          list_id: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          calendar_token?: string;
+          invite_code?: string;
+          list_id: string;
+        };
+        Update: {
+          calendar_token?: string;
+          invite_code?: string;
+          list_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "list_keys_list_id_fkey";
+            columns: ["list_id"];
+            isOneToOne: true;
+            referencedRelation: "lists";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      lists: {
+        Row: {
           created_at: string;
           id: string;
-          invite_code: string;
           name: string;
           owner: string;
           room: string;
@@ -56,19 +81,15 @@ export type Database = {
         };
         ComputedFields: "progress";
         Insert: {
-          calendar_token?: string;
           created_at?: string;
           id?: string;
-          invite_code?: string;
           name: string;
           owner?: string;
           room?: string;
         };
         Update: {
-          calendar_token?: string;
           created_at?: string;
           id?: string;
-          invite_code?: string;
           name?: string;
           owner?: string;
           room?: string;
@@ -209,6 +230,7 @@ export type Database = {
       has_used_factor: { Args: Record<PropertyKey, never>; Returns: boolean };
       in_the_room: { Args: Record<PropertyKey, never>; Returns: boolean };
       is_member: { Args: { list: string }; Returns: boolean };
+      is_person: { Args: Record<PropertyKey, never>; Returns: boolean };
       join_list: {
         Args: { code: string };
         Returns: {

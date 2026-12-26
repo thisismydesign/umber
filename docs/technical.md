@@ -61,6 +61,12 @@ client ── /auth/v1 ──────┐
 
 - **The schema over HTTP borrows no rights.** The server logs in as somebody who can change nothing about the schema, and `/pg` reads as `service_role`, whose rights a secret key has anyway. SQL and changes take another login, which a deployment names if it wants them. Each change is written by PostgreSQL: a query over the request's body gives the statements, with `format` quoting names and values. What is SQL by nature, such as a policy's condition, goes in as it comes; whoever may send it may also send SQL.
 - **A dashboard without rights of its own.** It is static files in the binary, 60 KB without a build step, that call the same services as any client, with a key whoever opens it types in. Nothing on the server trusts it. All it shows goes in as text, and its policy has the browser refuse scripts from elsewhere and any text turned into markup (Trusted Types), so a user's name or a file's cannot run in the tab that holds the key.
+- **No SAML, for now.** What it takes is a proof that the element that was signed is the one that is read. Whoever gets that wrong lets anybody in as anybody, and most libraries have. It is not written here, and no crate is trusted with it yet. Weighed in December 2026, all in Rust alone:
+  - `saml-rs` 0.11 is half a year old, by one author, and had twenty advisories of its own. One was of the kind above: a signed assertion was read otherwise than it was signed.
+  - `samael` 0.1 is the oldest and most used. It left libxml2 and xmlsec for signature code of its own in the same month.
+  - `xml-sec` 0.10 and `bergshamra` 0.12, with `gamlastan` over it, are less than a year old, each mostly one author's, and change their interface every few weeks.
+
+  None had an audit that could be found. One with an audit, or a year without such a hole, is worth another look. Until then a broker that speaks SAML to the company and OpenID Connect to this server does the same: Keycloak is one, as `keycloak` in `FERRUMBASE_OAUTH_PROVIDERS`.
 - **Types to the byte.** The generator follows the one in Supabase's CLI 2.122.0 to the white space, so a project's file does not change when it moves over. `compat/meta` compares them.
 
 - **No default grants.** Supabase projects may give `anon` and `authenticated` every privilege on new tables. Here a role reaches what a migration grants it. Migrations that already grant explicitly behave the same on both.

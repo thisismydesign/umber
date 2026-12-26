@@ -15,6 +15,7 @@ use serde_json::json;
 use tower::{Layer, ServiceExt, service_fn};
 use tower_http::cors::{AllowHeaders, AllowMethods, Any, CorsLayer};
 
+use crate::jwt::is_identity;
 use crate::keys::{ApiKeys, KeyRole};
 use crate::plain_urls::Peer;
 use crate::{rest, storage};
@@ -129,6 +130,11 @@ pub async fn authorize(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let token = header_str(request.headers(), &header::AUTHORIZATION)
+        .and_then(|value| value.split_whitespace().next_back());
+    if token.is_some_and(is_identity) {
+        return refuse("Invalid JWT", "An ID token says who somebody is; send the access token.");
+    }
     let public = is_public(request.method(), request.uri().path());
     if !public && !uploads_with_a_token(&request) {
         // A browser cannot add a header to a WebSocket's request.
@@ -166,6 +172,13 @@ fn is_public(method: &Method, path: &str) -> bool {
         // Apple has the browser post its answer.
         "/auth/v1/callback" => read || method == Method::POST,
         "/auth/v1/.well-known/jwks.json" | "/auth/v1/health" | "/storage/v1/status" => read,
+        // Applications of others, which bring what they were given here, or ask how it is done.
+        "/auth/v1/.well-known/openid-configuration"
+        | "/auth/v1/.well-known/oauth-authorization-server"
+        | crate::auth::ELSEWHERE
+        | "/auth/v1/oauth/authorize"
+        | "/auth/v1/oauth/userinfo" => read,
+        "/auth/v1/oauth/token" | "/auth/v1/oauth/clients/register" => method == Method::POST,
         _ if path.starts_with("/storage/v1/object/public/") => read,
         _ if path.starts_with("/storage/v1/object/sign/") => read,
         _ if path.starts_with("/storage/v1/render/image/public/") => read,

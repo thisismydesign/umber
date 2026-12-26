@@ -116,9 +116,11 @@ pub async fn code(db: &mut PgConnection, user: Uuid, kind: &str) -> Result<Strin
     })
 }
 
-/// Ends the codes that links have brought `user` and nobody has traded yet, and what would add a provider to their
-/// account.
+/// Ends the codes that links have brought `user`, or that they gave applications, and nobody has traded yet, and what
+/// would add a provider to their account.
 pub async fn forget(db: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error> {
+    let codes = "delete from auth.oauth_authorizations where user_id = $1";
+    sqlx::query(codes).bind(user).execute(&mut *db).await?;
     sqlx::query(
         "delete from auth.flow_state
          where (user_id = $1 and auth_code_issued_at is not null) or linking_target_id = $1",
@@ -127,6 +129,14 @@ pub async fn forget(db: &mut PgConnection, user: Uuid) -> Result<(), sqlx::Error
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Whether whoever has `verifier` made `challenge`.
+pub fn fits(hashing: &str, challenge: &str, verifier: &str) -> bool {
+    match hashing {
+        "plain" => verifier == challenge,
+        _ => URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)) == challenge,
+    }
 }
 
 impl Auth {
@@ -191,11 +201,7 @@ impl Auth {
             let message = "invalid flow state, flow state has expired";
             return Err(AuthError::unprocessable("flow_state_expired", message));
         }
-        let shown = match hashing.as_str() {
-            "plain" => verifier.to_owned(),
-            _ => URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)),
-        };
-        if shown != challenge {
+        if !fits(&hashing, &challenge, verifier) {
             let message = "code challenge does not match previously saved code verifier";
             return Err(AuthError::new(StatusCode::BAD_REQUEST, "bad_code_verifier", message));
         }

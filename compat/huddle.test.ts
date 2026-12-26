@@ -1,7 +1,8 @@
 // Two people use Huddle in a browser, against a disposable database.
 
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -43,6 +44,9 @@ const huddle = (env: Record<string, string> = {}, options: Options = {}) =>
       FERRUMBASE_MFA_RECOVERY_CODES_ENROLL: "true",
       FERRUMBASE_MFA_RECOVERY_CODES_VERIFY: "true",
       FERRUMBASE_ENCRYPTION_KEYS: ENCRYPTION_KEYS,
+      FERRUMBASE_OAUTH_SERVER_ENABLED: "true",
+      FERRUMBASE_OAUTH_SERVER_AUTHORIZATION_PATH: "/consent",
+      FERRUMBASE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION: "true",
       ...env,
     },
   });
@@ -717,6 +721,61 @@ test("lets somebody in whom another provider knows", async () => {
   } finally {
     await other.stop();
     provider.stop();
+  }
+});
+
+test("lets another application read somebody's lists, once they agree", async () => {
+  const port = await freePort();
+  const site = `http://127.0.0.1:${port}`;
+  const home = await freePort();
+  const other = await huddle({ FERRUMBASE_SITE_URL: `http://127.0.0.1:${home}` }, { port: home });
+  const env = { ...process.env, PORT: String(port) };
+  const script = join(root, "examples/huddle/postcard.ts");
+  const postcard = spawn(process.execPath, [script, other.url], {
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    await once(postcard.stdout, "data");
+    const ivy = await visit("Ivy", site);
+    await ivy.getByRole("link", { name: "Sign in with Huddle" }).click();
+    // First she has to come in herself.
+    await signUp(ivy, "Ivy");
+    await ivy.getByRole("heading", { name: "Let Postcard in?" }).waitFor();
+    await ivy.getByText("all on them and your account").waitFor();
+    await shot(ivy, "consent");
+    await ivy.getByRole("button", { name: "No" }).click();
+    await ivy.getByText("User denied the request").waitFor();
+    assert.deepEqual(
+      problems.splice(0).filter((line) => !line.includes("status of 400")),
+      [],
+    );
+
+    await ivy.goto(other.url);
+    await ivy.getByLabel("New list").fill("Garden");
+    await ivy.getByRole("button", { name: "Add list" }).click();
+    await ivy.getByRole("heading", { name: "Garden" }).waitFor();
+    await ivy.getByLabel("New task").fill("Water <b>the</b> roses");
+    await ivy.getByRole("button", { name: "Add", exact: true }).click();
+    await task(ivy, "roses").waitFor();
+    await ivy.goto(site);
+    await ivy.getByRole("link", { name: "Sign in with Huddle" }).click();
+    await ivy.getByRole("button", { name: "Let it in" }).click();
+    await ivy.getByText("Dear Ivy,").waitFor();
+    await ivy.getByText("Water <b>the</b> roses, for Garden").waitFor();
+    await shot(ivy, "postcard");
+
+    await ivy.goto(other.url);
+    await ivy.getByRole("button", { name: "Account" }).click();
+    await ivy.getByText("Postcard, since").waitFor();
+    await shot(ivy, "applications");
+    await ivy.getByRole("button", { name: "Shut out" }).click();
+    await ivy.getByText("Postcard is shut out.").waitFor();
+    assert.equal(await ivy.getByText("Postcard, since").count(), 0);
+    await ivy.context().close();
+  } finally {
+    postcard.kill();
+    await other.stop();
   }
 });
 

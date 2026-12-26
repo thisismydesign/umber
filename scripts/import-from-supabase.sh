@@ -39,16 +39,23 @@ columns() {
   echo "begin;"
   # Rows arrive as they were: no trigger runs, and keys are checked by having been valid.
   echo "set local session_replication_role = replica;"
+  # Before January 2026 it went without saying.
+  method="alter table auth.oauth_clients alter token_endpoint_auth_method"
+  echo "$method drop not null;"
   echo "delete from storage.objects; delete from storage.buckets;"
   for table in auth.users auth.identities auth.mfa_factors auth.mfa_recovery_code_sets auth.mfa_recovery_codes \
-    auth.webauthn_credentials auth.sessions auth.mfa_amr_claims auth.refresh_tokens storage.buckets storage.objects; do
+    auth.webauthn_credentials auth.oauth_clients auth.oauth_consents auth.sessions auth.mfa_amr_claims auth.refresh_tokens storage.buckets storage.objects; do
     # An older GoTrue has fewer.
     there=$(source -Atc "select to_regclass('$table')")
-    if [ -z "$there" ] && [[ $table == auth.mfa_recovery_code* || $table == auth.webauthn_credentials ]]; then continue; fi
+    if [ -z "$there" ] && [[ $table == auth.mfa_recovery_code* || $table == auth.webauthn_credentials || $table == auth.oauth_* ]]; then continue; fi
     names=$(columns "$table")
     source -c "\\copy (select $names from $table) to '$work/$table'"
     echo "\\copy $table ($names) from '$work/$table'"
   done
+  echo "update auth.oauth_clients set token_endpoint_auth_method =
+    case client_type when 'public' then 'none' else 'client_secret_basic' end
+    where token_endpoint_auth_method is null;"
+  echo "$method set not null;"
   echo "select setval('auth.refresh_tokens_id_seq', (select coalesce(max(id), 0) + 1 from auth.refresh_tokens));"
 } > "$work/import.sql"
 

@@ -49,7 +49,7 @@ use tokio::net::TcpListener;
 
 pub use auth::{
     AuthHooks, AuthRules, Captcha, Chain, EncryptionKeys, LeakedPasswords, Mail, OAuthProviders,
-    RecoveryCodes, RelyingParty, SessionRules, Sms,
+    OAuthServer, RecoveryCodes, RelyingParty, SessionRules, Sms,
 };
 pub use bootstrap::{Applied, MigrateError, bootstrap, migrate, migrate_with};
 pub use client::{Context, ServiceError, Session, User};
@@ -133,6 +133,14 @@ impl Ferrumbase {
         let realtime = Realtime::new(&config, pool.clone(), jwt.clone());
         let connections = realtime.connections();
 
+        // Beside the API, since that is where RFC 8414 has others look.
+        let described = match native_auth.as_ref().filter(|auth| auth.lets_applications_in()) {
+            Some(auth) => {
+                let description = Json(auth.description());
+                Router::new().route(auth::ELSEWHERE, get(async move || description))
+            }
+            None => Router::new(),
+        };
         let services = Router::new()
             .nest_service("/auth/v1", auth)
             .nest_service("/rest/v1", rest)
@@ -140,6 +148,7 @@ impl Ferrumbase {
             .nest_service("/storage/v1", storage)
             .nest_service("/realtime/v1", realtime.router())
             .nest_service("/pg", meta.layer(from_fn(gateway::guard_secret)))
+            .merge(described)
             .layer(from_fn(gateway::guard_description))
             .layer(from_fn_with_state(keys.clone(), gateway::authorize));
         let studio = config.studio.then(|| Studio::new(&config, pool.clone(), connections.clone()));

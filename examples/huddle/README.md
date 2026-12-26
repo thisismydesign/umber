@@ -26,6 +26,7 @@ examples/huddle/run.sh    # needs Rust, pnpm and Docker, and Deno for one button
 | Jobs, queues, the vault   | Tasks done over 90 days ago go at night, and photos with their tasks: `migrations/20261229000000_photos_go_too.sql`                          |
 | Edge Functions            | "Digest", a list's open tasks as text for a chat: `supabase/functions/digest`, TypeScript as Supabase runs it                                |
 | Types                     | `supabase/database.types.ts`, which `ferrumbase gen types typescript` wrote, checks the digest's queries                                     |
+| Other applications        | `postcard.ts` signs people in with Huddle, once they agree at `/consent`, and reads their next tasks; policies on `client_id` stop the rest  |
 | Handlers in Rust          | The calendar feed: `src/lib.rs`                                                                                                              |
 
-`pnpm run compat:huddle` has two people use it in a browser, a third come in by mail, guests who stay, somebody with an authenticator, one with a passkey, and two whom another provider knows.
+`pnpm run compat:huddle` has two people use it in a browser, a third come in by mail, guests who stay, somebody with an authenticator, one with a passkey, two whom another provider knows, and one who lets another application in.

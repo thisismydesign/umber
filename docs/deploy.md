@@ -124,6 +124,11 @@ WantedBy=multi-user.target
 | `FERRUMBASE_JWT_KEYS` | | Keys that sign sessions so that others can verify them: JSON, or the path of a file with it; see [Keys](#keys) |
 | `FERRUMBASE_HOOK_<NAME>` | | What Auth asks before it goes on; see [Hooks](#hooks) |
 | `FERRUMBASE_OAUTH_PROVIDERS` | | Who else people may sign in with, such as `google,github,custom:acme`; see [Providers](#providers) |
+| `FERRUMBASE_OAUTH_SERVER_ENABLED` | `false` | Other applications may sign people in with this server; see [Other applications](#other-applications) |
+| `FERRUMBASE_OAUTH_SERVER_AUTHORIZATION_PATH` | required with it | The web app's page on which people agree, such as `/consent` |
+| `FERRUMBASE_OAUTH_SERVER_AUTHORIZATION_TTL` | `600` | Seconds to agree in, and for the application to trade its code |
+| `FERRUMBASE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION` | `false` | Applications may enter themselves, whoever they are |
+| `FERRUMBASE_RATE_LIMIT_OAUTH_DYNAMIC_CLIENT_REGISTER` | `10` | Those per address in five minutes; `0` is no limit |
 | `FERRUMBASE_ENABLE_MANUAL_LINKING` | `false` | People may add providers to the account they are signed in to, and take them away |
 | `FERRUMBASE_SMTP_URL` | | Sends mail: `smtps://user:password@host`, or `smtp://` for STARTTLS, which is then required; `?tls=none` goes without. Percent-encode the user and password. TLS needs the system's CA certificates, which `postgres:17` does not have |
 | `FERRUMBASE_MAIL_FROM` | required with it | `Name <address>` |
@@ -133,7 +138,7 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MAIL_RATE_LIMIT` | `30` | Mails an hour, to anyone; `0` is no limit |
 | `FERRUMBASE_MAIL_TEMPLATES` | | A directory; see [Mail](#mail) |
 | `FERRUMBASE_SMS_…` | | Accounts by phone; see [Text messages](#text-messages) |
-| `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per address in five minutes; `0` is no limit. An IPv6 /64 counts as one address, and all of a /48 get ten times as many. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
+| `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per address in five minutes; `0` is no limit. Ten times as many people may be sent here by other applications. An IPv6 /64 counts as one address, and all of a /48 get ten times as many. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
 | `FERRUMBASE_RATE_LIMIT_OTP`, `FERRUMBASE_RATE_LIMIT_VERIFY` | | Count sign-ups, requests for mail and texts and changes of password or address, and verifications, apart from the others, with a limit of their own |
 | `FERRUMBASE_MFA_RATE_LIMIT_CHALLENGE_AND_VERIFY` | | The same for codes from a second factor, in one minute |
 | `FERRUMBASE_RATE_LIMIT_TOKEN_REFRESH` | no limit | Refreshes per address in five minutes. Each writes two rows to the audit log |
@@ -194,6 +199,17 @@ With `FERRUMBASE_SMTP_URL` set, signing up waits for the address to be confirmed
 - Signing up by provider needs `FERRUMBASE_ENABLE_SIGNUP`; people who have an account need nothing.
 - The application gets the provider's tokens once, with the session. They are not kept.
 - Providers are reached over TLS, which needs the system's CA certificates. `postgres:17` has none, and the server does not start without. What an issuer says about itself is asked anew once it is an hour old, and used for up to a day while it does not answer.
+
+## Other applications
+
+With `FERRUMBASE_OAUTH_SERVER_ENABLED`, another application can offer "Sign in with" yours. An administrator enters it with `auth.admin.oauth.createClient`, or it does so itself where that is allowed. It finds the rest at `<FERRUMBASE_PUBLIC_URL>/auth/v1/.well-known/openid-configuration`.
+
+It sends people to the web app's page at `FERRUMBASE_OAUTH_SERVER_AUTHORIZATION_PATH`, with an `authorization_id`. The page signs them in, shows what `auth.oauth.getAuthorizationDetails` says, and calls `approveAuthorization` or `denyAuthorization`. Where they had agreed before it gets a `redirect_url` at once, to follow. `listGrants` and `revokeGrant` are for a page on which they take it back. `examples/huddle` has all of it.
+
+- **An application then reads and writes what the person may.** Scopes decide what the ID token and `/oauth/userinfo` hold, and nothing else: any application reads the whole account at `/auth/v1/user`, address, phone and metadata, and the page SHOULD say so. Its tokens carry a `client_id`: policies MUST say what that may not do, best `as restrictive`, and functions that look past policies must ask for it too. Turn this on only once they do.
+- The page MUST forbid frames, as with `Content-Security-Policy: frame-ancestors 'none'`, or another site has people click "Yes" unseen. It SHOULD show the host of `redirect_uri`: a name and a logo are the application's own claims.
+- `openid` needs `FERRUMBASE_JWT_KEYS`, so that others can verify.
+- Whoever has a second factor uses it before they can agree. The application has not: its sessions are `aal1`.
 
 ## Text messages
 
@@ -362,7 +378,7 @@ A function in a migration that is `security definer` runs as whoever ran `migrat
 
 ## Moving from Supabase
 
-`scripts/import-from-supabase.sh` copies users, sessions, buckets, files and the application's rows from a self-hosted or local Supabase, which it only reads. The audit log stays behind:
+`scripts/import-from-supabase.sh` copies users, sessions, the applications they let in, buckets, files and the application's rows from a self-hosted or local Supabase, which it only reads. The audit log stays behind:
 
 1. Prepare the new database: `ferrumbase migrate` with the application's migrations.
 2. Stop writes to the old one, and run the script; its head lists the variables.

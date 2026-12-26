@@ -5,6 +5,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { type SupabaseClient, createClient } from "@supabase/supabase-js";
 import { Upload } from "tus-js-client";
+import { letIn, settings } from "./lib/application.ts";
 import { Authenticator } from "./lib/authenticator.ts";
 import { Passkey } from "./lib/passkey.ts";
 import { type Backend, JWT_SECRET, type Stack, start } from "./lib/stack.ts";
@@ -197,6 +198,19 @@ test("GoTrue reads every kind of second factor made here", async () => {
   assert.deepEqual(kinds, ["phone", "recovery_code", "totp"]);
   assert.equal((await there.auth.mfa.recoveryCodes.verify({ code: codes[0] })).error, null);
   await stack.restart(BACKEND);
+});
+
+test("an application goes on with GoTrue, and comes back", async () => {
+  await stack.restart(BACKEND, settings("FERRUMBASE"));
+  const { email } = await settle();
+  const db = client();
+  await db.auth.signInWithPassword({ email, password });
+  const application = await letIn(stack, db);
+  await stack.restart("gotrue_postgrest", {}, settings("GOTRUE"));
+  await application.go(stack.url);
+  assert.equal((await db.auth.oauth.listGrants()).data![0].client.id, application.id);
+  await stack.restart(BACKEND, settings("FERRUMBASE"));
+  await application.go(stack.url);
 });
 
 test("signing keys come, change and go without anybody being refused", async () => {

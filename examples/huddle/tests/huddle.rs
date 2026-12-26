@@ -6,6 +6,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ferrumbase::{AuthHooks, Config, EncryptionKeys, Ferrumbase};
 use ferrumbase_testing::{App, PUBLISHABLE_KEY, SECRET_KEY, answer, config, sign};
+use huddle::Offers;
 use serde_json::{Value, json};
 
 async fn huddle() -> App {
@@ -13,13 +14,19 @@ async fn huddle() -> App {
     let open = |config: &mut Config| {
         (config.enable_signup, config.enable_anonymous) = (true, true);
     };
-    App::on(&migrations, open, |app| huddle::extend(app, false)).await
+    App::on(&migrations, open, |app| huddle::extend(app, Offers::default())).await
 }
 
 async fn new_list(app: &App, token: &str) -> Value {
     let call = app.call("POST", "/rest/v1/lists").token(token);
     let call = call.header("prefer", "return=representation");
-    call.json(json!({ "name": "Trip; to Rome" })).send().await.json()[0].clone()
+    let mut list = call.json(json!({ "name": "Trip; to Rome" })).send().await.json()[0].clone();
+    let keys = format!("list_id=eq.{}", list["id"].as_str().unwrap());
+    let keys = app.call("GET", &format!("/rest/v1/list_keys?{keys}")).token(token).send().await;
+    for name in ["invite_code", "calendar_token"] {
+        list[name] = keys.json()[0][name].clone();
+    }
+    list
 }
 
 #[tokio::test]
@@ -245,7 +252,7 @@ async fn shows_nothing_to_a_session_without_the_factor_its_user_has() {
     }
     let renew = app.call("POST", "/rest/v1/rpc/renew_links").token(&ada);
     renew.json(json!({ "list": list["id"] })).send().await;
-    let code = app.database.scalar("select invite_code from public.lists where name like 'Trip%'");
+    let code = app.database.scalar("select invite_code from public.list_keys join public.lists on id = list_id where name like 'Trip%'");
     assert_eq!(code.await, list["invite_code"]);
 }
 
@@ -256,7 +263,7 @@ async fn keeps_out_whoever_is_removed_while_asking_to_join() {
     let list = new_list(&app, &ada).await;
     let person = json!({ "list": list["id"], "person": bo_id });
     for _ in 0..10 {
-        let code = app.database.scalar("select invite_code from public.lists").await;
+        let code = app.database.scalar("select invite_code from public.list_keys").await;
         let knock = async || {
             for _ in 0..20 {
                 reach(&app, &bo, "POST", "rpc/join_list", json!({ "code": code })).await;
@@ -335,12 +342,15 @@ async fn tells_a_calendar_what_is_due() {
 #[tokio::test]
 async fn serves_its_page_beside_the_api() {
     let backend = Ferrumbase::new(config("postgres://nobody@127.0.0.1:1/none")).unwrap();
-    let site = huddle::extend(backend, true).router();
+    let site = huddle::extend(backend, Offers { digest: true, ..Offers::default() }).router();
     let ask = async |path: &str| {
         let request = Request::get(path).body(Body::empty()).unwrap();
         String::from_utf8(answer(site.clone(), request).await.bytes).unwrap()
     };
     assert!(ask("/").await.contains("<title>Huddle</title>"));
+    let consent = Request::get("/consent").body(Body::empty()).unwrap();
+    let consent = answer(site.clone(), consent).await;
+    assert_eq!(consent.header("content-security-policy"), "frame-ancestors 'none'");
     assert!(ask("/app.js").await.contains("createClient"));
     assert!(ask("/style.css").await.contains(".avatar"));
     assert!(ask("/config.json").await.contains(PUBLISHABLE_KEY));
@@ -359,7 +369,7 @@ async fn puts_a_name_in_the_token() {
         });
         config.auth_hooks = hooks.ok().unwrap();
     };
-    let app = App::on(&migrations, settings, |app| huddle::extend(app, false)).await;
+    let app = App::on(&migrations, settings, |app| huddle::extend(app, Offers::default())).await;
     let ada =
         json!({ "email": "ada@x.test", "password": "a long password", "data": { "name": "Ada" } });
     let call = app.call("POST", "/auth/v1/signup").key(PUBLISHABLE_KEY).json(ada);
@@ -384,7 +394,7 @@ async fn removes_the_photos_of_tasks_that_are_gone() {
         config.encryption_keys = keys.clone();
         config.public_url = url;
     };
-    let app = App::on(&migrations, open, |app| huddle::extend(app, false)).await;
+    let app = App::on(&migrations, open, |app| huddle::extend(app, Offers::default())).await;
     let mut same = config(app.database.service_url.as_str());
     same.storage_dir = app.storage.path().into();
     // It runs the job as well.
@@ -424,4 +434,49 @@ async fn removes_the_photos_of_tasks_that_are_gone() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("the photo is still there");
+}
+
+/// Nothing but read, though a person whom it acts for may do all of it.
+#[tokio::test]
+async fn lets_applications_read_alone() {
+    let app = huddle().await;
+    let (id, ada) = app.user().await;
+    let postcard = "00000000-0000-0000-0000-000000000001";
+    let its = sign(json!({ "sub": id, "role": "authenticated", "client_id": postcard }));
+    let list = new_list(&app, &ada).await;
+    let task = json!({ "list_id": list["id"], "title": "Pack" });
+    assert_eq!(reach(&app, &ada, "POST", "tasks", task.clone()).await, 1);
+    let made = app.database.scalar("select id from public.tasks").await;
+    let remark = json!({ "task_id": made, "body": "Now?" });
+    assert_eq!(reach(&app, &ada, "POST", "comments", remark.clone()).await, 1);
+    let (own, code) = (format!("profiles?id=eq.{id}"), json!({ "code": list["invite_code"] }));
+    for (method, path, body) in [
+        ("POST", "tasks", task),
+        ("PATCH", "tasks?done=eq.false", json!({ "done": true })),
+        ("DELETE", "tasks?done=eq.false", json!({})),
+        ("POST", "comments", remark),
+        ("POST", "lists", json!({ "name": "Another" })),
+        ("PATCH", "lists?name=neq.x", json!({ "name": "Mine" })),
+        ("PATCH", &*own, json!({ "name": "Somebody" })),
+        ("POST", "rpc/join_list", code.clone()),
+        ("DELETE", "lists?name=neq.x", json!({})),
+    ] {
+        assert_eq!(reach(&app, &its, method, path, body).await, 0, "{method} {path}");
+    }
+    assert_eq!(reach(&app, &ada, "POST", "rpc/join_list", code.clone()).await, 1);
+    let renew = app.call("POST", "/rest/v1/rpc/renew_links").token(&its);
+    renew.json(json!({ "list": list["id"] })).send().await;
+    assert_eq!(reach(&app, &ada, "POST", "rpc/join_list", code).await, 1);
+    for (table, seen) in
+        [("lists", 1), ("tasks", 1), ("comments", 1), ("members", 1), ("list_keys", 0)]
+    {
+        let rows = app.call("GET", &format!("/rest/v1/{table}")).token(&its).send().await;
+        assert_eq!(rows.json().as_array().unwrap().len(), seen, "{table}");
+    }
+    let path = format!("/storage/v1/object/photos/{}/a.png", list["id"].as_str().unwrap());
+    let upload = async |token: &str| {
+        let call = app.call("POST", &path).token(token).header("content-type", "image/png");
+        call.body("png").send().await.status
+    };
+    assert_eq!((upload(&its).await, upload(&ada).await), (StatusCode::BAD_REQUEST, StatusCode::OK));
 }

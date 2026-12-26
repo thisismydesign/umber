@@ -19,12 +19,26 @@ pub struct AuthError {
 /// What a browser brings back in an address.
 pub type Told = [(&'static str, String)];
 
+/// What OAuth calls it when an application has done something wrong.
+const OAUTH: [&str; 5] = [
+    "invalid_request",
+    "invalid_client",
+    "invalid_grant",
+    "unsupported_grant_type",
+    "access_denied",
+];
+
 /// What the ID token grant calls it when something is wrong with the request.
 const GRANT: &str = "invalid request";
 
 impl AuthError {
     pub fn grant(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, GRANT, message)
+    }
+
+    /// For an application, one of [`OAUTH`].
+    pub fn oauth(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, code, message)
     }
 
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
@@ -71,7 +85,7 @@ impl AuthError {
     }
 
     /// What OAuth calls it, for answers that travel in a URL.
-    fn oauth(&self) -> &'static str {
+    fn as_oauth(&self) -> &'static str {
         match (self.status, self.code) {
             (_, "signup_disabled" | "provider_email_needs_verification") => "access_denied",
             (StatusCode::BAD_REQUEST, _) => "invalid_request",
@@ -82,7 +96,7 @@ impl AuthError {
 
     pub fn told(self) -> Vec<(&'static str, String)> {
         vec![
-            ("error", self.oauth().into()),
+            ("error", self.as_oauth().into()),
             ("error_code", self.code.into()),
             ("error_description", self.message),
         ]
@@ -115,7 +129,7 @@ impl From<JwtError> for AuthError {
 
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
-        if self.code.starts_with("invalid ") {
+        if self.code.starts_with("invalid ") || OAUTH.contains(&self.code) {
             let body = json!({ "error": self.code, "error_description": self.message });
             return (self.status, Json(body)).into_response();
         }

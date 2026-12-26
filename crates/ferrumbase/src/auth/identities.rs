@@ -395,7 +395,7 @@ impl Auth {
         signed_in: &SignedIn,
     ) -> Result<(), AuthError> {
         let user = held(db, signed_in.user.id).await?.ok_or_else(AuthError::no_session)?;
-        let aal2 = sessions::alive(db, signed_in.session, user.id).await? && signed_in.aal2;
+        let aal2 = sessions::alive(db, signed_in.session, user.id).await?.aal2 && signed_in.aal2;
         self.may_link(&SignedIn { user, session: signed_in.session, aal2 })
     }
 }

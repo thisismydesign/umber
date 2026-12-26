@@ -579,7 +579,7 @@ async fn serves_handlers_that_manage_accounts() {
 #[tokio::test]
 async fn names_what_it_does_not_do() {
     let app = App::start().await;
-    for path in ["/otp", "/recover", "/sso"] {
+    for path in ["/otp", "/recover", "/sso", "/sso/saml/acs", "/admin/sso/providers"] {
         let answer = app.auth(path, json!({})).await;
         assert_eq!(refusal(&answer), refused(501, "not_supported"), "{path}");
     }

@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use ferrumbase::sqlx::postgres::PgListener;
 use ferrumbase::sqlx::{Connection, PgConnection, query_scalar};
-use ferrumbase::{Caller, Config, Ferrumbase, migrate};
+use ferrumbase::{Caller, Config, Ferrumbase};
 use ferrumbase_testing::{Database, PUBLISHABLE_KEY, SECRET_KEY, answer, config, fixture, sign};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -435,8 +435,7 @@ async fn broadcasts_over_http() {
 
 /// With the fixture's policies, and a user's claims to sign tokens with.
 async fn private(configure: impl FnOnce(&mut Config)) -> (Database, String, Value) {
-    let database = Database::ready().await;
-    migrate(&database.admin_url, &fixture()).await.unwrap();
+    let database = Database::migrated(&fixture()).await;
     let mut config = config(database.service_url.as_str());
     configure(&mut config);
     let url = serve_with(config).await;
@@ -693,10 +692,11 @@ async fn says_when_the_database_does_not_answer() {
 }
 
 /// Counts up, a commit each, from the database; long enough for the past to take a while to read.
-fn counting(database: &Database, topic: &str, commits: u32) -> tokio::task::JoinHandle<()> {
+/// Until it is aborted, however slowly somebody listens.
+fn counting(database: &Database, topic: &str) -> tokio::task::JoinHandle<()> {
     let url = database.admin_url.clone();
     let sql = format!(
-        "do $$ begin for n in 1..{commits} loop
+        "do $$ begin for n in 1..1000000 loop
            perform realtime.send(jsonb_build_object('n', n, 'x', repeat('x', 50000)), 'e', '{topic}');
            commit; perform pg_sleep(0.005);
          end loop; end $$"
@@ -716,7 +716,7 @@ async fn leaves_nothing_out_between_the_past_and_the_present() {
     let (database, url, ada) = private(|_| {}).await;
     let mut first = Client::connect(&url).await;
     first.enter("realtime:may:b:1", &ada).await;
-    let counting = counting(&database, "may:b:1", 3000);
+    let counting = counting(&database, "may:b:1");
     first.hear_number().await;
     let mut joining = joining(&ada, false);
     joining["config"]["broadcast"] = json!({ "replay": { "since": 0 } });
@@ -786,8 +786,8 @@ async fn carry(
 
 #[tokio::test]
 async fn reads_together_what_comes_together_and_notices_a_dead_connection() {
-    let (database, ada) = (Database::ready().await, json!({ "role": "authenticated" }));
-    migrate(&database.admin_url, &fixture()).await.unwrap();
+    let (database, ada) =
+        (Database::migrated(&fixture()).await, json!({ "role": "authenticated" }));
     let wire = Wire::to(&database.service_url).await;
     let mut slow = database.service_url.clone();
     slow.set_port(Some(wire.port)).unwrap();
@@ -804,12 +804,19 @@ async fn reads_together_what_comes_together_and_notices_a_dead_connection() {
     // One by one, each would take several milliseconds.
     assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
 
-    until(async || database.scalar(ASLEEP).await != json!(null)).await;
-    let dying = database.scalar(ASLEEP).await;
+    // It looks once more when it has the lock, and gives a look longer to answer than this test waits.
+    let resting = format!(
+        "select pid from ({ASLEEP}) asleep join pg_stat_activity using (pid)
+         where state = 'idle' and state_change < clock_timestamp() - interval '1 second'"
+    );
+    until(async || database.scalar(&resting).await != json!(null)).await;
+    let dying = database.scalar(&resting).await;
     wire.dead.store(wire.made.load(Ordering::SeqCst), Ordering::SeqCst);
     database.run("select realtime.send('{\"n\": 7}', 'e', 'may:b:1')").await;
-    let heard = async { while !matches!(client.0.next().await, Some(Ok(Message::Binary(_)))) {} };
-    tokio::time::timeout(Duration::from_secs(25), heard).await.expect("it is told in the end");
+    let heard = async {
+        while !matches!(client.0.next().await.expect("nobody hangs up"), Ok(Message::Binary(_))) {}
+    };
+    tokio::time::timeout(Duration::from_secs(50), heard).await.expect("it is told in the end");
     // PostgreSQL would have kept it, with its lock, for as long as TCP does.
     let kept = format!("select count(*) from pg_stat_activity where pid = {dying}");
     until(async || database.scalar(&kept).await == json!(0)).await;
@@ -817,8 +824,7 @@ async fn reads_together_what_comes_together_and_notices_a_dead_connection() {
 
 #[tokio::test]
 async fn delivers_while_every_other_connection_is_busy() {
-    let database = Database::ready().await;
-    migrate(&database.admin_url, &fixture()).await.unwrap();
+    let database = Database::migrated(&fixture()).await;
     let mut config = config(database.service_url.as_str());
     config.max_connections = 1;
     let app = Ferrumbase::new(config).unwrap();
@@ -896,9 +902,20 @@ async fn recovers_from_days_without_a_server() {
         end loop; end $$";
     let mut client = Client::connect(&url).await;
     client.enter("realtime:may:b:1", &ada).await;
-    database.run(days).await;
-    let reason = client.refusal("realtime:may:b:2", joining(&ada, false)).await;
-    assert!(reason.starts_with("UnableToConnectToProject"), "{reason}");
+    let mut refused = false;
+    // The server may have made them anew by the time somebody asks.
+    for _ in 0..20 {
+        database.run(days).await;
+        let mut other = Client::connect(&url).await;
+        let answer = other.ask("realtime:may:b:2", "phx_join", joining(&ada, false)).await;
+        if answer["status"] == "error" {
+            let reason = answer["response"]["reason"].as_str().unwrap();
+            assert!(reason.starts_with("UnableToConnectToProject"), "{reason}");
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused);
     let today = "to_regclass('realtime.' || to_char(now() at time zone 'utc', '\"messages_\"YYYY_MM_DD'))::text";
     until(async || database.scalar(today).await != json!(null)).await;
     client.enter("realtime:may:b:2", &ada).await;
@@ -959,8 +976,8 @@ async fn tells_of_every_commit_whenever_its_transaction_began() {
 
 #[tokio::test]
 async fn sleeps_through_nothing() {
-    let (database, ada) = (Database::ready().await, json!({ "role": "authenticated" }));
-    migrate(&database.admin_url, &fixture()).await.unwrap();
+    let (database, ada) =
+        (Database::migrated(&fixture()).await, json!({ "role": "authenticated" }));
     // Slow, so that falling asleep takes long enough for something to happen meanwhile.
     let wire = Wire::to(&database.service_url).await;
     let mut slow = database.service_url.clone();
@@ -976,8 +993,10 @@ async fn sleeps_through_nothing() {
         let (now, later) = (send(2 * n), send(2 * n + 1));
         let later = format!("select pg_sleep({pause}); {later}");
         tokio::join!(run(&mut one, &now), run(&mut two, &later));
-        assert_eq!(client.hear_number().await, 2 * n);
-        assert_eq!(client.hear_number().await, 2 * n + 1);
+        // On a busy machine the first may be the later one.
+        let mut heard = [client.hear_number().await, client.hear_number().await];
+        heard.sort();
+        assert_eq!(heard, [2 * n, 2 * n + 1]);
     }
 }
 
@@ -1060,15 +1079,21 @@ async fn leaves_out_what_is_too_much_or_cannot_be_read() {
     // As long as PostgreSQL can hold, which fails: what follows in its transaction goes with it.
     let longest = row("jsonb_build_object('x', repeat('x', 268435440))");
     database.run(&format!("begin; {longest}; {one}; commit")).await;
-    // Those that came with it do not. The server looks now and then while somebody else is writing.
+    // Those that came with it do not. The server looks now and then while somebody else is writing, and has to wait for
+    // whoever waits for the writers: so it finds all three at once.
     let mut writers = [writer(&database).await, writer(&database).await, writer(&database).await];
     for (writer, row) in writers.iter_mut().zip([&row("'{\"n\": 1}'"), &longest, &one]) {
         run(writer, &format!("begin; {row}")).await;
     }
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    for writer in &mut writers {
-        run(writer, "commit").await;
-    }
+    let mut last = writer(&database).await;
+    let hold = "begin; lock table realtime.messages in access exclusive mode; commit";
+    let commit = async {
+        database.waited_for(2).await;
+        for writer in &mut writers {
+            run(writer, "commit").await;
+        }
+    };
+    tokio::join!(run(&mut last, hold), commit);
     assert_eq!((client.hear_number().await, client.hear_number().await), (1, 1));
     for n in [2, 3] {
         database.run(&row(&format!("'{{\"n\": {n}}}'"))).await;

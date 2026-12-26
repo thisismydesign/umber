@@ -59,9 +59,12 @@ jobs:
         image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
-          POSTGRES_INITDB_ARGS: -c wal_level=logical -c fsync=off
+          # Nothing is to outlive the run, and most of a test's time went into writing to the disk.
+          POSTGRES_INITDB_ARGS: >-
+            -c wal_level=logical -c max_replication_slots=50 -c max_wal_senders=50 -c max_connections=200
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
         ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+        options: --shm-size 256m --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2

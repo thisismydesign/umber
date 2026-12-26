@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 
 const RESUMABLE: &str = "/storage/v1/upload/resumable";
 const MIB: u64 = 1024 * 1024;
@@ -607,17 +608,33 @@ impl Line {
                 let server = TcpStream::connect(&address).await.unwrap();
                 let (armed, late, down) = (armed.clone(), late.clone(), down.clone());
                 tokio::spawn(async move {
-                    let (mut from, mut to_client) = client.into_split();
+                    let (mut from, to_client) = client.into_split();
                     let (mut answers, mut to_server) = server.into_split();
                     let mute = Arc::new(AtomicBool::new(false));
-                    let muted = mute.clone();
+                    let (hang_up, done) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+                    let (muted, hung_up, is_done) = (mute.clone(), hang_up.clone(), done.clone());
                     let back = tokio::spawn(async move {
+                        let mut to_client = Some(to_client);
                         let mut buffer = vec![0; 65536];
-                        while let Ok(size @ 1..) = answers.read(&mut buffer).await {
-                            if !muted.load(SeqCst) {
-                                to_client.write_all(&buffer[..size]).await.ok();
+                        // What was asked before may be answered in between.
+                        let is_end = |bytes: &[u8]| bytes.windows(6).any(|word| word == b"COMMIT");
+                        loop {
+                            let size = tokio::select! {
+                                read = answers.read(&mut buffer) => read.unwrap_or_default(),
+                                () = hung_up.notified() => {
+                                    to_client = None;
+                                    continue;
+                                }
+                            };
+                            let muted = muted.load(SeqCst);
+                            if size == 0 || muted && is_end(&buffer[..size]) {
+                                break;
+                            }
+                            if let Some(client) = to_client.as_mut().filter(|_| !muted) {
+                                client.write_all(&buffer[..size]).await.ok();
                             }
                         }
+                        is_done.notify_one();
                     });
                     let mut buffer = vec![0; 65536];
                     while let Ok(size @ 1..) = from.read(&mut buffer).await {
@@ -628,17 +645,17 @@ impl Line {
                         let cut = commits && armed.swap(false, SeqCst);
                         mute.store(cut, SeqCst);
                         if cut && late.load(SeqCst) {
-                            back.abort();
+                            hang_up.notify_one();
                             drop(from);
                             tokio::time::sleep(Duration::from_millis(300)).await;
                             to_server.write_all(&buffer[..size]).await.unwrap();
-                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            done.notified().await;
                             return;
                         }
                         to_server.write_all(&buffer[..size]).await.unwrap();
                         if cut {
-                            // Long enough for PostgreSQL to do as it was told.
-                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            // Until PostgreSQL has done as it was told: hung up on before, it may never read it.
+                            done.notified().await;
                             break;
                         }
                     }
@@ -672,6 +689,9 @@ async fn keeps_contents_when_the_answer_to_a_commit_is_lost() {
         answer(server.0.clone(), request).await.status.as_u16()
     };
     let about = |name| [("bucketName", "open"), ("objectName", name)];
+    // It looks at the schema by itself, and that is not the COMMIT meant below.
+    let known = server.ask("GET", "/rest/v1/", &[("apikey", SECRET_KEY)], "").await;
+    assert_eq!(known.status, StatusCode::OK);
     let place = server.upload(&service, 5, &about("a")).await;
     line.armed.store(true, SeqCst);
     let done = server.piece(&service, &place, 0, "hello").await;

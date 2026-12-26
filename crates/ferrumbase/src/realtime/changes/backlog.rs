@@ -187,6 +187,10 @@ mod tests {
         let expected: [&[_]; 4] =
             [&[(4, 10), (1, 90)], &[(2, 100)], &[(2, 50), (1, 50)], &[(1, 90)]];
         assert_eq!(pages(&backlog), expected);
+        // Those that fill a page to its last place leave none for whatever follows.
+        let backlog = filled(&[(1, 1, 100), (2, 2, 1), (3, 3, 1)]).await;
+        let expected: [&[_]; 2] = [&[(1, 100)], &[(2, 1), (3, 1)]];
+        assert_eq!(pages(&backlog), expected);
     }
 
     #[tokio::test]

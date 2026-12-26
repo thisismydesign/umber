@@ -911,9 +911,8 @@ async fn sends_one_mail_to_somebody_new_who_asks_twice_at_once() {
     let app = app(&sink, |_| {}).await;
     let body = json!({ "email": "slow@x.test", "password": PASSWORD });
     let (one, other) =
-        tokio::join!(ask(&app, "/signup", body.clone()), ask(&app, "/otp", body.clone()));
-    let mut statuses = [one.status.as_u16(), other.status.as_u16()];
-    statuses.sort();
+        sink.while_sending(ask(&app, "/signup", body.clone()), ask(&app, "/otp", body)).await;
+    let statuses = [one.status.as_u16(), other.status.as_u16()];
     assert_eq!((statuses, sink.all().len()), ([200, 429], 1));
     assert!(open(&app, &sink.link()).await.contains("#access_token="));
 }

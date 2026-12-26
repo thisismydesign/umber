@@ -413,9 +413,9 @@ async fn takes_nothing_from_short_rows_for_long_ones() {
     let table = "create table t (id int primary key, x text)";
     let (database, url, ada) = watched(|_| {}, table).await;
     let mut client = Client::connect(&url).await;
-    let filters = [r"x=match.\d+ (urgent|now)$"; 8];
-    watch_texts(&mut client, &filters, &ada).await;
-    // Together these take more than a client's share.
+    let filters: [_; 8] = std::array::from_fn(|n| format!(r"x=match.\d+ (urgent|now{n})$"));
+    watch_texts(&mut client, &filters.each_ref().map(String::as_str), &ada).await;
+    // Each of these takes more than a client's share, since they may come in more than one page.
     database
         .run(
             "insert into t select n, repeat('1 ', 100000) from generate_series(1, 4) n;

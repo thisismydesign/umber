@@ -87,6 +87,15 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Enough for a backtrace, and a third less to write and link.
+[profile.dev]
+debug = "line-tables-only"
+
+# Built once, and then the tests spend a third of the time computing.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
 # Hashing a password is slow on purpose, and unoptimized it is slow enough to fail tests on a small machine.
 [profile.dev.package.bcrypt]
 opt-level = 3

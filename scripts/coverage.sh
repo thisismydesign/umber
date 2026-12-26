@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Tests wait more than they compute.
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-8}"
 ignore='/\.cargo/|/vendor/|/tests/|/rustlib/|/ferrumbase-testing/|examples/minimal/|examples/.*/main\.rs'
 if [ "${1:-}" = --html ]; then
   exec cargo llvm-cov --workspace --no-default-ignore-filename-regex --ignore-filename-regex "$ignore" --html

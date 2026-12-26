@@ -447,9 +447,8 @@ mod tests {
         let there = database.service_url.socket_addrs(|| Some(5432)).unwrap();
         let begun = async {
             let running = "select count(*) from cron.job_run_details";
-            while database.scalar(running).await == serde_json::json!(0) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            let none = serde_json::json!(0);
+            ferrumbase_testing::until(async || database.scalar(running).await != none).await;
         };
         let cut = async {
             let (mut here, _) = between.accept().await.unwrap();

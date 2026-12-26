@@ -188,9 +188,11 @@ async fn lets_somebody_in_with_solana() {
     let app = App::with(on, |app| app).await;
     let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
     let key = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
-    let mut address = String::new();
-    let mut digits = vec![0_u32];
-    for byte in key.public_key().as_ref() {
+    let bytes = key.public_key().as_ref();
+    // What a number does not show is written out.
+    let mut address = "1".repeat(bytes.iter().take_while(|byte| **byte == 0).count());
+    let mut digits = vec![];
+    for byte in bytes {
         let mut carry = u32::from(*byte);
         for digit in &mut digits {
             carry += *digit * 256;

@@ -190,7 +190,7 @@ Neither needs anything that is missing here.
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.
 - PostgreSQL's JIT is off for every connection of the server, whatever the database or role sets, since `statement_timeout` does not end it. Sums over millions of rows take 10 to 50% longer.
 - Decimals come with zeros up to four places, `4.5000` for `4.50`, and whole floats as `-2.0`. They are the same JSON numbers.
-- CSV writes timestamps, lists and objects as JSON does, not as PostgreSQL does. Without rows it is empty, not a line break.
+- CSV writes timestamps, lists and objects as JSON does, not as PostgreSQL does. A list written so cannot be read back by PostgreSQL. A decimal loses the zeros at its end: `12.50` is `12.5`. Without rows it is empty, not a line break.
 - A function that returns one value runs, then answers `406` when asked for CSV; PostgREST answers the value.
 - An upsert takes the right to read the primary key, also when `on_conflict` names other columns.
 - A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).

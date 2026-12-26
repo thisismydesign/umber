@@ -1,9 +1,11 @@
 //! `/auth/v1`: accounts, sessions and one-time tokens, on the schema GoTrue made and can take back.
 
+mod audit;
 mod error;
 mod factors;
 mod gateways;
 mod guesses;
+mod hashes;
 mod hooks;
 mod identities;
 mod limiter;
@@ -11,10 +13,13 @@ mod links;
 mod mail;
 mod oauth;
 mod oidc;
+mod pages;
 mod passwords;
 mod pkce;
 mod providers;
+mod recovery;
 mod requests;
+mod rules;
 mod sealed;
 mod sessions;
 mod sms;
@@ -47,13 +52,15 @@ use guesses::Guesses;
 use limiter::Limiter;
 pub use limiter::network;
 use mail::Mailer;
-use passwords::Passwords;
+use passwords::{PasswordRules, Passwords};
 use sessions::Device;
 use users::User;
 
 pub use hooks::AuthHooks;
 pub use mail::Mail;
+pub use passwords::LeakedPasswords;
 pub use providers::OAuthProviders;
+pub use rules::{AuthRules, RecoveryCodes, SessionRules};
 pub use sealed::EncryptionKeys;
 pub use sms::Sms;
 use sms::Texter;
@@ -68,6 +75,8 @@ pub struct Auth {
     jwt: Jwt,
     passwords: Passwords,
     limiter: Limiter,
+    /// For requests that count apart from the rest.
+    limits: Limits,
     /// Codes from an authenticator.
     guesses: Guesses,
     /// Guests an hour, by address.
@@ -94,17 +103,37 @@ pub struct Auth {
     providers: OAuthProviders,
     manual_linking: bool,
     hooks: AuthHooks,
+    rules: AuthRules,
+}
+
+struct Limits {
+    otp: Option<Limiter>,
+    verify: Option<Limiter>,
+    refresh: Option<Limiter>,
+    factor: Option<Limiter>,
 }
 
 type Shared = State<Arc<Auth>>;
 
 impl Auth {
     pub fn new(config: &Config, pool: PgPool, jwt: Jwt) -> Self {
+        let rules = config.auth_rules.clone();
+        let apart = |max: Option<u32>, window| max.map(|max| Limiter::new(max, window));
         Self {
             pool,
             jwt,
-            passwords: Passwords::new(config.min_password_length),
+            passwords: Passwords::new(PasswordRules {
+                min_length: config.min_password_length,
+                characters: rules.password_characters,
+                leaks: rules.leaked_passwords.clone(),
+            }),
             limiter: Limiter::new(config.auth_rate_limit, WINDOW),
+            limits: Limits {
+                otp: apart(rules.otp_rate_limit, WINDOW),
+                verify: apart(rules.verify_rate_limit, WINDOW),
+                refresh: apart(rules.refresh_rate_limit, WINDOW),
+                factor: apart(rules.mfa_rate_limit, Duration::from_secs(60)),
+            },
             guesses: Guesses::new(),
             guests: Limiter::new(config.anonymous_rate_limit, HOUR),
             mailer: config.mail.clone().map(Mailer::new),
@@ -128,6 +157,7 @@ impl Auth {
             providers: config.oauth_providers.clone(),
             manual_linking: config.enable_manual_linking,
             hooks: config.auth_hooks.clone(),
+            rules,
         }
     }
 
@@ -168,15 +198,19 @@ impl Auth {
                     .put(async || AuthError::unsupported("Changing a second factor")),
             )
             .route("/admin/generate_link", post(links::generate))
+            .route("/admin/audit", get(audit::list))
             .route("/factors", post(factors::enroll))
+            .route(
+                "/factors/recovery-codes",
+                get(recovery::status).post(recovery::generate).delete(recovery::remove),
+            )
+            .route("/factors/recovery-codes/regenerate", post(recovery::regenerate))
+            .route("/factors/recovery-codes/verify", post(recovery::verify))
             .route("/factors/{id}", delete(factors::unenroll))
             .route("/factors/{id}/verify", post(factors::verify));
         for path in ["/admin/custom-providers", "/admin/custom-providers/{*rest}"] {
             let refuse = async || AuthError::unsupported("Changing providers while running");
             router = router.route(path, any(refuse));
-        }
-        for path in ["/factors/recovery-codes", "/factors/recovery-codes/{*rest}"] {
-            router = router.route(path, any(async || AuthError::unsupported("Recovery codes")));
         }
         for path in ["/sso", "/sso/{*rest}"] {
             router = router.route(path, any(async || AuthError::unsupported("SSO")));
@@ -186,6 +220,19 @@ impl Auth {
 
     fn limit(&self, address: Option<ClientAddr>) -> Result<(), AuthError> {
         within(&self.limiter, address)
+    }
+
+    /// For what sends something, or may.
+    fn limit_otp(&self, address: Option<ClientAddr>) -> Result<(), AuthError> {
+        within(self.limits.otp.as_ref().unwrap_or(&self.limiter), address)
+    }
+
+    fn limit_verify(&self, address: Option<ClientAddr>) -> Result<(), AuthError> {
+        within(self.limits.verify.as_ref().unwrap_or(&self.limiter), address)
+    }
+
+    fn limit_factor(&self, address: Option<ClientAddr>) -> Result<(), AuthError> {
+        within(self.limits.factor.as_ref().unwrap_or(&self.limiter), address)
     }
 }
 

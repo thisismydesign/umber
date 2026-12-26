@@ -5,6 +5,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { type SupabaseClient, createClient } from "@supabase/supabase-js";
 import { Upload } from "tus-js-client";
+import { Authenticator } from "./lib/authenticator.ts";
 import { type Backend, JWT_SECRET, type Stack, start } from "./lib/stack.ts";
 
 const BACKEND: Backend = "native";
@@ -109,6 +110,33 @@ test("a code made here opens in GoTrue, and only once", async () => {
   const kept = await code();
   await stack.restart("gotrue_postgrest");
   assert.equal((await client().auth.verifyOtp(kept)).error, null);
+});
+
+test("GoTrue reads every kind of second factor made here", async () => {
+  await stack.restart(BACKEND, {
+    FERRUMBASE_MFA_PHONE_ENROLL: "true",
+    FERRUMBASE_MFA_RECOVERY_CODES_ENROLL: "true",
+  });
+  const { email } = await settle();
+  const auth = { ...options.auth, experimental: { recoveryCodes: true } };
+  const db = createClient(stack.url, stack.publishableKey, { auth });
+  await db.auth.signInWithPassword({ email, password });
+  const { data } = await db.auth.mfa.enroll({ factorType: "totp", friendlyName: "app" });
+  const code = await new Authenticator(data!.totp.secret).code();
+  const raised = await db.auth.mfa.challengeAndVerify({ factorId: data!.id, code });
+  assert.equal(raised.error, null);
+  const phone = await db.auth.mfa.enroll({ factorType: "phone", friendlyName: "phone", phone: "+15550100001" }); // prettier-ignore
+  assert.equal(phone.error, null);
+  const { codes } = (await db.auth.mfa.recoveryCodes.generate()).data!;
+  const gotrue = { GOTRUE_MFA_RECOVERY_CODES_VERIFY_ENABLED: "true" };
+  await stack.restart("gotrue_postgrest", {}, gotrue);
+  const there = createClient(stack.url, stack.publishableKey, { auth });
+  const again = await there.auth.signInWithPassword({ email, password });
+  assert.equal(again.error, null);
+  const kinds = again.data.user!.factors!.map(({ factor_type }) => factor_type).toSorted();
+  assert.deepEqual(kinds, ["phone", "recovery_code", "totp"]);
+  assert.equal((await there.auth.mfa.recoveryCodes.verify({ code: codes[0] })).error, null);
+  await stack.restart(BACKEND);
 });
 
 test("signing keys come, change and go without anybody being refused", async () => {

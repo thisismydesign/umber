@@ -20,6 +20,7 @@ use tokio::sync::Semaphore;
 use url::Url;
 use uuid::Uuid;
 
+use super::audit::Actor;
 use super::error::AuthError;
 use super::hooks::Point;
 use super::limiter::Limiter;
@@ -424,6 +425,22 @@ impl Auth {
         user.still_wants(&mut tx).await?;
         sent.record(&mut tx, user, kind, challenge, self.otp_expiry).await?;
         let user = user.reload(&mut tx).await?;
+        let (actor, action, traits) = match kind.token {
+            "signup" => {
+                let traits = json!({ "provider": "email" });
+                (Actor::User(&user), "user_confirmation_requested", traits)
+            }
+            "invite" => {
+                let traits = json!({ "user_id": user.id, "user_email": user.email });
+                (Actor::Admin, "user_invited", traits)
+            }
+            "reauthentication" => {
+                (Actor::User(&user), "user_reauthenticate_requested", Value::Null)
+            }
+            "email_change" => (Actor::User(&user), "user_modified", Value::Null),
+            _ => (Actor::User(&user), "user_recovery_requested", Value::Null),
+        };
+        self.note(&mut tx, actor, action, traits).await?;
         tx.commit().await?;
         Ok(user)
     }

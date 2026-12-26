@@ -11,15 +11,17 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::audit::Actor;
 use super::error::AuthError;
 use super::hooks::{Point, decision};
 use super::links::ReturnTo;
 use super::mail::{CONFIRMATION, EMAIL_CHANGE};
+use super::passwords::Passwords;
 use super::pkce::{self, Challenge};
 use super::requests::by_phone;
 use super::sms::{Errand, Purpose, number};
 use super::users::{INSTANCE, NewUser, User, address};
-use super::{Auth, Input, Shared, SignedIn, within};
+use super::{Auth, Input, SessionRules, Shared, SignedIn, within};
 use crate::gateway::ClientAddr;
 
 /// How a session was opened, as its tokens say; a session by PKCE names the kind of link instead.
@@ -64,6 +66,7 @@ pub struct Issued {
     method: String,
     pub refresh_token: String,
     pub expires_at: i64,
+    pub expires_in: i64,
     pub user: User,
 }
 
@@ -128,7 +131,14 @@ impl Auth {
             .iter()
             .map(|(method, at)| json!({ "method": method, "timestamp": at.timestamp() }));
         let now = Utc::now().timestamp();
-        let expires_at = now + i64::from(self.jwt_expiry);
+        let mut expires_at = now + i64::from(self.jwt_expiry);
+        let low_aal = self.rules.sessions.low_aal;
+        if low_aal > 0 && !second && user.has_factor() {
+            let opened = "select created_at from auth.sessions where id = $1";
+            let opened: DateTime<Utc> =
+                sqlx::query_scalar(opened).bind(session).fetch_one(&mut *db).await?;
+            expires_at = expires_at.min(opened.timestamp() + i64::from(low_aal));
+        }
         let claims = json!({
             "iss": self.issuer,
             "sub": user.id,
@@ -147,7 +157,8 @@ impl Auth {
         });
         let claims = self.hooks.claims_within(db, device, &claims, method).await?;
         let (access_token, method) = (String::new(), method.to_owned());
-        Ok(Issued { access_token, claims, method, refresh_token, expires_at, user })
+        let expires_in = expires_at - now;
+        Ok(Issued { access_token, claims, method, refresh_token, expires_at, expires_in, user })
     }
 
     /// Commits what `open` did, and signs the token if it ended in a session.
@@ -196,7 +207,7 @@ impl Auth {
         json!({
             "access_token": issued.access_token,
             "token_type": "bearer",
-            "expires_in": self.jwt_expiry,
+            "expires_in": issued.expires_in,
             "expires_at": issued.expires_at,
             "refresh_token": issued.refresh_token,
             "user": issued.user,
@@ -243,6 +254,7 @@ impl Auth {
         }
         let user = user.filter(|_| matches).ok_or_else(AuthError::credentials)?;
         let checked = user.encrypted_password.clone();
+        let provider = if phone.is_some() { "phone" } else { "email" };
         let (confirmed, code, message) = match phone {
             Some(_) => (user.phone_confirmed_at, "phone_not_confirmed", "Phone not confirmed"),
             None => (user.email_confirmed_at, "email_not_confirmed", "Email not confirmed"),
@@ -250,6 +262,11 @@ impl Auth {
         if confirmed.is_none() && !user.is_banned() {
             return Err(AuthError::new(StatusCode::BAD_REQUEST, code, message));
         }
+        let weakness = self.passwords.regret(password).await;
+        let anew = match hash.filter(|hash| Passwords::outdated(password, hash)) {
+            Some(_) => Some(self.passwords.hash(password).await),
+            None => None,
+        };
         let open = || async {
             let mut tx = self.pool.begin().await?;
             // Hooks take their time, in which the owner may have changed the password, or be banned.
@@ -261,10 +278,23 @@ impl Auth {
             if user.encrypted_password != checked {
                 return Err(AuthError::credentials());
             }
+            if let Some(hash) = &anew {
+                sqlx::query("update auth.users set encrypted_password = $2 where id = $1")
+                    .bind(user.id)
+                    .bind(hash)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            let traits = json!({ "provider": provider });
+            self.note(&mut tx, Actor::User(&user), "login", traits).await?;
             let issued = self.open_session(&mut tx, &user, PASSWORD, &device).await?;
             Ok((tx, issued))
         };
-        Ok(self.answer(&self.settle(&device, open).await?))
+        let mut session = self.session(&self.settle(&device, open).await?);
+        if let Some(weakness) = weakness {
+            session["weak_password"] = weakness.told();
+        }
+        Ok(Json(session).into_response())
     }
 
     /// Hears what the hook makes of a password that was given.
@@ -290,6 +320,9 @@ impl Auth {
         if token.len() != TOKEN_LENGTH {
             return Err(AuthError::invalid("Refresh token is not valid"));
         }
+        if let Some(limiter) = &self.limits.refresh {
+            within(limiter, device.address)?;
+        }
         let trade = || self.trade(token, &device);
         Ok(self.answer(&self.settle(&device, trade).await?))
     }
@@ -314,6 +347,7 @@ impl Auth {
         if over {
             return Err(AuthError::refresh("session_expired", "Session Expired"));
         }
+        self.outlast(&mut tx, session, token).await?;
         let (revoked, recent): (bool, bool) = sqlx::query_as(
             "select coalesce(revoked, false), updated_at > now() - make_interval(secs => $2)
              from auth.refresh_tokens where token = $1",
@@ -369,6 +403,10 @@ impl Auth {
         if user.is_banned() {
             return Err(banned());
         }
+        self.note(&mut tx, Actor::User(&user), "token_refreshed", Value::Null).await?;
+        if !revoked {
+            self.note(&mut tx, Actor::User(&user), "token_revoked", Value::Null).await?;
+        }
         sqlx::query(
             "update auth.sessions set refreshed_at = now() at time zone 'utc', updated_at = now(),
                user_agent = coalesce($2, user_agent), ip = coalesce($3::inet, ip)
@@ -381,6 +419,59 @@ impl Auth {
         .await?;
         let issued = self.issue(&mut tx, user, session, next, "token_refresh", device).await?;
         Ok((tx, issued))
+    }
+
+    /// Refuses a session that is older, or has rested longer, than one may, or whose user has a newer one.
+    async fn outlast(
+        &self,
+        db: &mut PgConnection,
+        session: Uuid,
+        token: &str,
+    ) -> Result<(), AuthError> {
+        let SessionRules { timebox, inactivity, low_aal, single } = self.rules.sessions;
+        if !single && [timebox, inactivity, low_aal] == [0; 3] {
+            return Ok(());
+        }
+        let (over, idle, low, replaced): (bool, bool, bool, bool) = sqlx::query_as(
+            "with used as (
+               select s.*, s.id = $1 as own, coalesce(s.refreshed_at at time zone 'utc',
+                 case when s.id = $1 then (
+                   select greatest(updated_at, s.created_at) from auth.refresh_tokens where token = $2
+                 ) else s.created_at end) as last
+               from auth.sessions s
+               where user_id = (select user_id from auth.sessions where id = $1)
+             ), judged as (
+               select own, last, coalesce(aal >= 'aal2', false) as high, coalesce(not_after <= now(), false) as ended,
+                 $3 > 0 and created_at <= now() - make_interval(secs => $3) as over,
+                 $4 > 0 and coalesce(last <= now() - make_interval(secs => $4), false) as idle,
+                 $5 > 0 and created_at <= now() - make_interval(secs => $5)
+                   and coalesce(aal < 'aal2', true) and exists (
+                     select from auth.mfa_factors f where f.user_id = used.user_id and status = 'verified'
+                   ) as low
+               from used
+             )
+             select over, idle, low, $6 and exists (
+               select from judged other
+               where not (own or ended or other.over or other.idle or other.low) and other.last > mine.last
+                 and (other.high or not mine.high)
+             ) from judged mine where own",
+        )
+        .bind(session)
+        .bind(token)
+        .bind(f64::from(timebox))
+        .bind(f64::from(inactivity))
+        .bind(f64::from(low_aal))
+        .bind(single)
+        .fetch_one(db)
+        .await?;
+        let why = match (over, idle, low, replaced) {
+            (true, ..) => "",
+            (_, true, ..) => " (Inactivity)",
+            (_, _, true, _) => " (Low AAL: User Needs MFA Verification)",
+            (.., true) => " (Revoked by Newer Login)",
+            _ => return Ok(()),
+        };
+        Err(AuthError::refresh("session_expired", &format!("Session Expired{why}")))
     }
 }
 
@@ -511,10 +602,10 @@ pub async fn sign_up(
     }
     auth.open_to_signup()?;
     let challenge = Challenge::read(&body)?;
-    auth.limit(device.address)?;
+    auth.limit_otp(device.address)?;
     let email = address(&body["email"])?;
     let password = body["password"].as_str().unwrap_or_default();
-    auth.passwords.check(password)?;
+    auth.passwords.check(password).await?;
     let hash = auth.passwords.hash(password).await;
     let confirms = auth.confirms();
     let _claim = match &auth.mailer {
@@ -530,11 +621,13 @@ pub async fn sign_up(
         ..NewUser::default()
     };
     let (user, new) = match auth.find(&email).await? {
-        Some(_) if !confirms => {
+        Some(user) if !confirms => {
+            auth.repeated(&user, "email").await?;
             let message = "User already registered";
             return Err(AuthError::unprocessable("user_already_exists", message));
         }
         Some(user) if user.email_confirmed_at.is_some() => {
+            auth.repeated(&user, "email").await?;
             return Ok(someone_new("email", &email, &body["data"]));
         }
         // Left as it is: nothing shows that the same person asks again.
@@ -567,6 +660,12 @@ impl Auth {
         self.welcome(new, ANONYMOUS, device).await
     }
 
+    /// Records that somebody signs up who has an account.
+    pub async fn repeated(&self, user: &User, provider: &str) -> Result<(), sqlx::Error> {
+        let (mut db, traits) = (self.pool.acquire().await?, json!({ "provider": provider }));
+        self.note(&mut db, Actor::User(user), "user_repeated_signup", traits).await
+    }
+
     /// An account, and a session in it.
     pub async fn welcome(
         &self,
@@ -578,6 +677,16 @@ impl Auth {
         let open = || async {
             let mut tx = self.pool.begin().await?;
             let user = new.create(&mut tx).await?;
+            if !user.is_anonymous {
+                let provider = &user.app_metadata["provider"];
+                let login = json!({ "provider": provider });
+                let mut traits = login.clone();
+                if provider == "phone" {
+                    traits["channel"] = json!("sms");
+                }
+                self.note(&mut tx, Actor::User(&user), "user_signedup", traits).await?;
+                self.note(&mut tx, Actor::User(&user), "login", login).await?;
+            }
             let issued = self.open_session(&mut tx, &user, method, device).await?;
             Ok((tx, issued))
         };
@@ -610,18 +719,18 @@ pub async fn logout(
     Query(query): Query<Scope>,
 ) -> Result<Response, AuthError> {
     let (user, session) = (signed_in.user.id, signed_in.session);
-    let mut db = auth.pool.acquire().await?;
+    let mut tx = auth.pool.begin().await?;
     // Somebody with only the password would otherwise end whatever the owner opens, before they have given a code.
     let low =
-        signed_in.user.has_factor() && !signed_in.aal2 && by_password(&mut db, session).await?;
+        signed_in.user.has_factor() && !signed_in.aal2 && by_password(&mut tx, session).await?;
     match query.scope.as_deref().unwrap_or("global") {
         "others" if low => {}
-        "global" if !low => end(&mut db, user, None).await?,
-        "others" => end(&mut db, user, Some(session)).await?,
+        "global" if !low => end(&mut tx, user, None).await?,
+        "others" => end(&mut tx, user, Some(session)).await?,
         "global" | "local" => {
             sqlx::query("delete from auth.sessions where id = $1")
                 .bind(session)
-                .execute(&mut *db)
+                .execute(&mut *tx)
                 .await?;
         }
         other => {
@@ -629,6 +738,8 @@ pub async fn logout(
             return Err(AuthError::invalid(message));
         }
     }
+    auth.note(&mut tx, Actor::User(&signed_in.user), "logout", Value::Null).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -667,7 +778,7 @@ pub async fn update_self(
             return Err(AuthError::new(StatusCode::UNAUTHORIZED, "insufficient_aal", message));
         }
         // The answers tell a right password from a wrong one, and who has an address.
-        auth.limit(device.address)?;
+        auth.limit_otp(device.address)?;
     }
     // A guest who gives an address is signing up; anyone else's is always confirmed.
     let mails = email.is_some() && !(user.is_anonymous && !auth.confirms());
@@ -687,7 +798,7 @@ pub async fn update_self(
     };
     let hash = match password {
         Some(password) => {
-            auth.passwords.check(password)?;
+            auth.passwords.check(password).await?;
             if auth.passwords.matches(password, auth.hash_of(&user).as_deref()).await {
                 let message = "New password should be different from the old password.";
                 return Err(AuthError::unprocessable("same_password", message));
@@ -731,6 +842,7 @@ pub async fn update_self(
     if let Some(hash) = hash {
         auth.recently(&mut tx, &user, session, nonce).await?;
         user.set_password(&mut tx, &hash, Some(session)).await?;
+        auth.note(&mut tx, Actor::User(&user), "user_updated_password", Value::Null).await?;
     }
     user.merge_metadata(&mut tx, None, body["data"].as_object()).await?;
     if let Some(sent) = sent {
@@ -751,6 +863,7 @@ pub async fn update_self(
         _ => {}
     }
     let user = user.reload(&mut tx).await?;
+    auth.note(&mut tx, Actor::User(&user), "user_modified", Value::Null).await?;
     tx.commit().await?;
     Ok(Json(user).into_response())
 }

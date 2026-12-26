@@ -279,8 +279,15 @@ async fn administers_users() {
     let get = async |path: &str| app.admin("GET", path, json!({})).await;
     assert_eq!(get(&path).await.json()["email"], "new@x.test");
     assert_eq!(refusal(&get("/users/x").await), refused(404, "validation_failed"));
-    let soft = app.admin("DELETE", &path, json!({ "should_soft_delete": true })).await;
-    assert_eq!(refusal(&soft), refused(501, "not_supported"));
+    // Softly, a trace is left, which goes the second time.
+    for _ in 0..2 {
+        let soft = app.admin("DELETE", &path, json!({ "should_soft_delete": true })).await;
+        assert_eq!(soft.status, StatusCode::OK);
+    }
+    let trace = get(&path).await.json();
+    assert!(trace["deleted_at"].is_string() && trace["email"] != "new@x.test");
+    assert_eq!((&trace["user_metadata"], &trace["app_metadata"]), (&json!({}), &json!({})));
+    assert_eq!(refusal(&update(json!({})).await), refused(404, "user_not_found"));
     assert_eq!(app.admin("DELETE", &path, json!({})).await.status, StatusCode::OK);
     for method in ["GET", "PUT", "DELETE"] {
         let gone = app.admin(method, &path, json!({})).await;
@@ -572,7 +579,7 @@ async fn serves_handlers_that_manage_accounts() {
 #[tokio::test]
 async fn names_what_it_does_not_do() {
     let app = App::start().await;
-    for path in ["/otp", "/recover", "/factors/recovery-codes/verify", "/sso"] {
+    for path in ["/otp", "/recover", "/sso"] {
         let answer = app.auth(path, json!({})).await;
         assert_eq!(refusal(&answer), refused(501, "not_supported"), "{path}");
     }

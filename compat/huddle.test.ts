@@ -40,6 +40,8 @@ const huddle = (env: Record<string, string> = {}, options: Options = {}) =>
       FERRUMBASE_ENABLE_ANONYMOUS: "true",
       FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN: "pg-functions://postgres/public/name_in_token",
       FERRUMBASE_JWT_KEYS: signing,
+      FERRUMBASE_MFA_RECOVERY_CODES_ENROLL: "true",
+      FERRUMBASE_MFA_RECOVERY_CODES_VERIFY: "true",
       ...env,
     },
   });
@@ -490,6 +492,11 @@ test("asks whoever has an authenticator for its code", async () => {
   await shot(flo, "authenticator");
   await flo.getByRole("button", { name: "Turn it on" }).click();
   await flo.getByText("signing in takes a code").waitFor();
+  await flo.getByRole("heading", { name: "Recovery codes" }).waitFor();
+  const codes = await flo.locator(".codes code").allTextContents();
+  assert.equal(new Set(codes).size, 10);
+  await shot(flo, "recovery");
+  await flo.getByRole("button", { name: "I have them" }).click();
   // Its session has ended, and it says so rather than show nothing.
   assert.deepEqual(problems.splice(0), []);
   await phone.reload();
@@ -507,7 +514,7 @@ test("asks whoever has an authenticator for its code", async () => {
     await flo.getByRole("button", { name: "Sign in" }).click();
   };
   await signIn();
-  await flo.getByText("Your authenticator shows a code.").waitFor();
+  await flo.getByText("Your authenticator shows a code").waitFor();
   await shot(flo, "code");
   assert.equal(await flo.locator("nav").count(), 0);
   assert.deepEqual(problems.splice(0), []);
@@ -524,7 +531,14 @@ test("asks whoever has an authenticator for its code", async () => {
   await flo.getByRole("button", { name: "Go on" }).click();
   await flo.getByRole("heading", { name: "Birthday" }).waitFor();
 
+  // Without it, a code she wrote down, spaces and all.
+  await signIn();
+  await flo.getByLabel("Code").fill(codes[0].replace(/(.{4})/g, "$1 "));
+  await flo.getByRole("button", { name: "Go on" }).click();
+  await flo.getByRole("heading", { name: "Birthday" }).waitFor();
+
   await flo.getByRole("button", { name: "Account" }).click();
+  await flo.getByText("You have 9 recovery codes left.").waitFor();
   const off = flo.getByRole("button", { name: "Turn it off" });
   await off.waitFor();
   await shot(flo, "account");

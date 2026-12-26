@@ -47,7 +47,10 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 
-pub use auth::{AuthHooks, EncryptionKeys, Mail, OAuthProviders, Sms};
+pub use auth::{
+    AuthHooks, AuthRules, EncryptionKeys, LeakedPasswords, Mail, OAuthProviders, RecoveryCodes,
+    SessionRules, Sms,
+};
 pub use bootstrap::{Applied, MigrateError, bootstrap, migrate};
 pub use client::{Context, ServiceError, Session, User};
 pub use config::{Backend, Config, ConfigError, S3Key};

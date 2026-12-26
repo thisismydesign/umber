@@ -8,7 +8,7 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | --- | --- |
 | Sign in with email and password; refresh with rotation and reuse detection; sign out here, elsewhere, everywhere | yes |
 | Read and change the signed-in user: password, metadata | yes |
-| Administration: create, read, list, filter, change, ban, delete users; bcrypt hashes from elsewhere | yes |
+| Administration: create, read, list, filter, change, ban, delete users; softly, which leaves a trace of nobody; hashes from elsewhere: bcrypt, Argon2, Firebase's scrypt | yes |
 | `generateLink` for magic links, recovery, sign-up and invitations; `verifyOtp` by hash or code; opening the link | yes |
 | Public sign-up | off unless `FERRUMBASE_ENABLE_SIGNUP`; without mail, addresses count as confirmed |
 | Mail: confirming a sign-up, `signInWithOtp`, `resetPasswordForEmail`, `resend`, `inviteUserByEmail`; templates; limits | with `FERRUMBASE_SMTP_URL`, else `501` |
@@ -18,7 +18,10 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Guests: `signInAnonymously`, and keeping the account with `updateUser` | off unless `FERRUMBASE_ENABLE_ANONYMOUS`; never deleted by themselves |
 | Second factor: authenticator apps (TOTP) to enroll, challenge, verify and unenroll; `aal` and `amr` in the token; administration | yes |
 | A code by text as a second factor | off unless `FERRUMBASE_MFA_PHONE_ENROLL` and `FERRUMBASE_MFA_PHONE_VERIFY` |
-| Security keys and recovery codes as a second factor | `501` |
+| Recovery codes | off unless `FERRUMBASE_MFA_RECOVERY_CODES_ENROLL` and `FERRUMBASE_MFA_RECOVERY_CODES_VERIFY` |
+| Security keys as a second factor | `501` |
+| What a password must have, and not be: characters, leaked passwords; sessions that end by age, by rest, without the second factor or for a newer one | see [Deploy](deploy.md#variables) |
+| The audit log, `auth.audit_log_entries` and `/admin/audit` | off with `FERRUMBASE_AUDIT_LOG=false` |
 | `signInWithOAuth` with Apple, Azure, Discord, Facebook, GitHub, GitLab, Google, Keycloak and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session | with `FERRUMBASE_OAUTH_PROVIDERS` |
 | `signInWithIdToken` for those that make ID tokens: Apple, Azure, Facebook, Google, Keycloak and `custom:<name>` | yes |
 | `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `FERRUMBASE_ENABLE_MANUAL_LINKING` |
@@ -27,7 +30,7 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Hook `after_user_created` | refused at start |
 | Other providers, changing them while the server runs, an invitation accepted with one | refused |
 | Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `FERRUMBASE_SMS_PROVIDER`, else refused |
-| SSO, passkeys, soft deletion | `501` |
+| SSO, passkeys | `501` |
 
 ## REST
 
@@ -226,6 +229,7 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - A code from an authenticator works once, and ends those before it; GoTrue takes it again as long as it is shown. Ten wrong ones from one session in five minutes are too many; for one person, from anywhere, a hundred a day are free and the rest are looked at one every thirty seconds. That leaves whoever has the password under 1% a day to guess one. Sessions opened by password and those opened by mail are counted apart, so that nobody uses up the owner's way in without their mailbox. Without `FERRUMBASE_SMTP_URL` that way is a link an administrator makes with `generateLink`. GoTrue counts by address alone: 15 a minute, over 6% a day for each address.
 - Once a session has used a second factor, its tokens from before do not rise with it: refresh tokens are unknown, and access tokens still count as `aal1` where a factor is asked for. With GoTrue a copy of either can change the password and remove the factor.
 - A second factor that was enrolled and not finished takes another to finish once there is one that works. With GoTrue whoever has the password can begin one early, and finish it past the owner's.
+- `FERRUMBASE_SESSION_ALLOW_LOW_AAL` ends access tokens as well as sessions; with GoTrue one from before lasts its hour.
 - When the factor a session last used is removed, the session falls to `aal1`, also if it had used another before. GoTrue goes on signing `aal2`.
 - Somebody with a second factor who came in by password and has not used it ends only their own session when signing out, whatever the scope. GoTrue lets the password alone end every other one.
 - The authenticator's QR code is drawn coarser, as one shape; its address is the same.
@@ -234,6 +238,14 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - A code by text is worth nothing after ten wrong ones from the address that asked for it, or ten from all others; GoTrue counts by address alone.
 - A code by text is good for its number only. GoTrue takes its hash wherever it takes one from a mail, and then holds the account's address for confirmed.
 - With Twilio Verify, a number that two accounts want to change to goes to neither until one of them has waited ten minutes; GoTrue gives it to one of them.
+- A password that was imported as Argon2 or scrypt, or as bcrypt weaker than cost 10, is hashed anew with bcrypt when its owner signs in, unless it is longer than the 72 bytes bcrypt reads; GoTrue keeps the old hash. Scrypt may use up to 1 GiB, as Argon2 may on both, and hashes over 64 MiB are checked one at a time.
+- A wrong recovery code counts whatever a hook says to it. Too many of them stop only sessions opened by password: whoever came in by mail goes on, held to ten wrong ones in five minutes, so that nobody keeps the owner from their codes. GoTrue stops both.
+- Recovery codes are hashed with less work than GoTrue gives them, which it reads all the same: they hold 65 random bits or more. Making them counts against the limit for second factors.
+- With `FERRUMBASE_SESSION_SINGLE_PER_USER`, a session that has not used the second factor does not end one that has, or the password alone would do. GoTrue lets the newest win.
+- Until somebody whose password was imported as Argon2 has signed in here, the time a wrong one takes may tell that they have an account. Signing up tells as much, on both.
+- The limits that GoTrue counts for each request apart are one for all unless they have a variable of their own; refreshing has none by itself. A session has no tags.
+- An administrator reads, lists and deletes a user who was deleted softly, but changes nothing about them.
+- In the audit log, a name is kept to its first 200 characters. A confirmation that is asked for again names its provider, and some events that GoTrue leaves out are there, such as a change of address that is mailed again. They are not repeated in the server's own log.
 - An address a provider does not vouch for never opens or joins an account that has it. GoTrue takes its word when addresses confirm themselves, and otherwise leaves an account without an address behind.
 - A provider opens an account with the same address only if one of the account's identities shows that a mail, a provider or an administrator vouched for the address. A provider whose person has another address by now no longer does. One that was confirmed because no mail is sent, at sign-up or by a guest, is good for signing in, but whoever made it need not be the owner: they sign in and link. With GoTrue whoever signed up first with somebody's address stays in the account they then share.
 - So that this can be told, opening any mail and an administrator's `email_confirm` set `email_verified` in the identities with that address; GoTrue sets it for a confirmed sign-up and a change of address.
@@ -246,7 +258,6 @@ Neither needs anything that is missing here. Vantage once used Supabase's vault 
 - Azure is told apart by the tenant in the token, and a tenant may be configured by its domain. Tokens of its version 1 are refused.
 - ID tokens are signed with RS256, ES256 or PS256, and name their provider; `issuer` with `client_id` instead is `501`.
 - A code from a provider is tried once: when that fails, signing in starts over.
-- Auth keeps no audit log.
 - Realtime runs in one process: two servers on a database do not share channels.
 - Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind.
 - A message longer than `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB unless set, closes the connection. The reference takes 3 MB, and refuses the message alone. A broadcast from the database with a longer payload is not delivered, live or replayed; the log names it. `broadcast_changes` sends a changed row twice, as it was and as it is.

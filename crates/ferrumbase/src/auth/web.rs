@@ -40,6 +40,14 @@ impl Web {
 
     /// The answer, if it is one; otherwise what is wrong, for the log.
     async fn ask(&self, request: Request<Full<Bytes>>) -> Result<Value, String> {
+        self.read(request, |body| serde_json::from_slice(&body).map_err(|e| e.to_string())).await
+    }
+
+    async fn read<T>(
+        &self,
+        request: Request<Full<Bytes>>,
+        read: impl FnOnce(Bytes) -> Result<T, String>,
+    ) -> Result<T, String> {
         let url = request.uri().clone();
         let answered = async {
             let response = self.send(request).await?;
@@ -51,13 +59,19 @@ impl Web {
                 let said: String = String::from_utf8_lossy(&body).chars().take(300).collect();
                 return Err(format!("{status}: {said}"));
             }
-            serde_json::from_slice(&body).map_err(|e| e.to_string())
+            read(body)
         };
         let answered = tokio::time::timeout(PATIENCE, answered).await;
         let answered = answered.unwrap_or_else(|_| Err("no answer in time".into()));
         answered.map_err(|problem| {
             format!("{}{}: {problem}", url.host().unwrap_or_default(), url.path())
         })
+    }
+
+    pub async fn text(&self, url: &str, header: (&str, &str)) -> Result<String, String> {
+        let request = Request::get(url).header(header.0, header.1);
+        let read = |body: Bytes| String::from_utf8(body.into()).map_err(|e| e.to_string());
+        self.read(finish(request, Bytes::new())?, read).await
     }
 
     pub async fn get(&self, url: &str, token: Option<&str>) -> Result<Value, String> {

@@ -1,5 +1,6 @@
 // Moves an application from Supabase to this server with scripts/import-from-supabase.sh, and looks for what it had:
-// `node --test compat/import.test.ts`. Needs Docker, the Supabase CLI, psql and pg_dump.
+// `node --test compat/import.test.ts`. Needs Docker, the Supabase CLI, psql, pg_dump and
+// `scripts/fetch-services.sh`.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -116,4 +117,46 @@ test("users, sessions, rows, files and links come along", async () => {
   const code = await new Authenticator(secret).code();
   const raised = await moved.auth.mfa.challengeAndVerify({ factorId: factor.id, code });
   assert.equal(raised.error, null);
+});
+
+test("recovery codes move over from GoTrue with their factor", async () => {
+  const theirs = await start("gotrue_postgrest", {
+    gotrue: {
+      GOTRUE_MFA_RECOVERY_CODES_ENROLL_ENABLED: "true",
+      GOTRUE_MFA_RECOVERY_CODES_VERIFY_ENABLED: "true",
+    },
+  });
+  stacks.push(theirs);
+  const ours = await start("native", {
+    env: {
+      FERRUMBASE_MFA_RECOVERY_CODES_ENROLL: "true",
+      FERRUMBASE_MFA_RECOVERY_CODES_VERIFY: "true",
+    },
+  });
+  stacks.push(ours);
+  const auth = { ...options.auth, experimental: { recoveryCodes: true } };
+  const signedIn = async (stack: Stack) => {
+    const db = createClient(stack.url, stack.publishableKey, { auth });
+    assert.equal((await db.auth.signInWithPassword({ email, password })).error, null);
+    return db;
+  };
+  const admin = createClient(theirs.url, theirs.secretKey, options);
+  await admin.auth.admin.createUser({ email, password, email_confirm: true });
+  const there = await signedIn(theirs);
+  const { data } = await there.auth.mfa.enroll({ factorType: "totp" });
+  const code = await new Authenticator(data!.totp.secret).code();
+  await there.auth.mfa.challengeAndVerify({ factorId: data!.id, code });
+  const { codes } = (await there.auth.mfa.recoveryCodes.generate()).data!;
+  execFileSync(join(ROOT, "scripts/import-from-supabase.sh"), {
+    env: {
+      ...process.env,
+      SOURCE_DATABASE_URL: theirs.databaseUrl,
+      TARGET_DATABASE_URL: ours.databaseUrl,
+    },
+  });
+  const here = await signedIn(ours);
+  assert.equal((await here.auth.mfa.recoveryCodes.verify({ code: codes[0] })).error, null);
+  const { data: left } = await here.auth.mfa.recoveryCodes.getStatus();
+  assert.equal(left!.remaining, codes.length - 1);
+  assert.equal((await here.auth.mfa.recoveryCodes.regenerate()).error, null);
 });

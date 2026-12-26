@@ -92,6 +92,13 @@ WantedBy=multi-user.target
 | `FERRUMBASE_OTP_EXPIRY` | `3600` | Seconds a one-time token lasts |
 | `FERRUMBASE_OTP_LENGTH` | `6` | Digits of a one-time code, up to 10 |
 | `FERRUMBASE_MIN_PASSWORD_LENGTH` | `8` | |
+| `FERRUMBASE_PASSWORD_REQUIREMENTS` | | `letters_digits`, `lower_upper_letters_digits` or `lower_upper_letters_digits_symbols`: one of each, as `password_requirements` in `config.toml`. Whoever has a password that is not good enough still signs in with it, and the answer says so in `weak_password` |
+| `FERRUMBASE_LEAKED_PASSWORDS` | `false` | `true` refuses passwords that [Have I Been Pwned](https://haveibeenpwned.com/Passwords) knows, at each sign-in too. It is told the first five digits of a hash, and has five seconds to answer; without one the password passes, or with `fail_closed` is refused with `500`. Needs the system's CA certificates |
+| `FERRUMBASE_LEAKED_PASSWORDS_URL` | `https://api.pwnedpasswords.com` | A copy of your own |
+| `FERRUMBASE_SESSION_TIMEBOX` | `0` | Seconds after which a session is no longer refreshed, however busy; `0` is never. This and the next three end no access token, which lasts `FERRUMBASE_JWT_EXPIRY`, unless they say so |
+| `FERRUMBASE_SESSION_INACTIVITY_TIMEOUT` | `0` | The same after its last refresh. Longer than `FERRUMBASE_JWT_EXPIRY`, or everybody is signed out |
+| `FERRUMBASE_SESSION_ALLOW_LOW_AAL` | `0` | The same for a session that has not used the second factor its user has. Its access tokens end then, too; supabase-js renews a token with less than 90 seconds left before every request, so SHOULD be well above that |
+| `FERRUMBASE_SESSION_SINGLE_PER_USER` | `false` | Only the session somebody used last is refreshed; one without the second factor does not count against one with it |
 | `FERRUMBASE_ENABLE_SIGNUP` | `false` | Public sign-up. Without mail no address is confirmed |
 | `FERRUMBASE_ENABLE_ANONYMOUS` | `false` | Guests: accounts without an address, `is_anonymous` in their token. Needs `FERRUMBASE_ENABLE_SIGNUP`. They have the role `authenticated`, so policies that mean members only must say so |
 | `FERRUMBASE_ANONYMOUS_RATE_LIMIT` | `30` | Guests an hour per address, counted as for `FERRUMBASE_AUTH_RATE_LIMIT`; `0` is no limit |
@@ -99,6 +106,9 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MFA_TOTP_ENROLL` | `true` | People may add an authenticator app as a second factor. What a session without it may do is for policies to say: `auth.jwt() ->> 'aal'` is `aal2` with it |
 | `FERRUMBASE_MFA_TOTP_VERIFY` | `true` | They may use the ones they have |
 | `FERRUMBASE_MFA_PHONE_ENROLL`, `FERRUMBASE_MFA_PHONE_VERIFY` | `false` | The same for a code sent to a phone, which is worth less: whoever gets hold of the number has it. Needs [text messages](#text-messages) |
+| `FERRUMBASE_MFA_RECOVERY_CODES_ENROLL`, `FERRUMBASE_MFA_RECOVERY_CODES_VERIFY` | `false` | Codes to write down, for whoever has a second factor and may lose it. supabase-js has them behind `auth: { experimental: { recoveryCodes: true } }` |
+| `FERRUMBASE_MFA_RECOVERY_CODES_COUNT`, `FERRUMBASE_MFA_RECOVERY_CODES_LENGTH` | `10`, `16` | Codes in a set, 4 to 16, and characters in each, 13 to 32 |
+| `FERRUMBASE_MFA_RECOVERY_CODES_MAX_VERIFY_ATTEMPTS`, `FERRUMBASE_MFA_RECOVERY_CODES_LOCKOUT_DURATION` | `5`, `900` | Wrong ones in a row, after which a session opened by password may try none for so many seconds |
 | `FERRUMBASE_MFA_MAX_FACTORS` | `10` | Second factors per person |
 | `FERRUMBASE_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators in the database; see [Keys](#keys) |
 | `FERRUMBASE_JWT_KEYS` | | Keys that sign sessions so that others can verify them: JSON, or the path of a file with it; see [Keys](#keys) |
@@ -114,6 +124,10 @@ WantedBy=multi-user.target
 | `FERRUMBASE_MAIL_TEMPLATES` | | A directory; see [Mail](#mail) |
 | `FERRUMBASE_SMS_…` | | Accounts by phone; see [Text messages](#text-messages) |
 | `FERRUMBASE_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per address in five minutes; `0` is no limit. An IPv6 /64 counts as one address, and all of a /48 get ten times as many. Behind a proxy it needs `FERRUMBASE_TRUST_FORWARDED_FOR`, or everyone shares one address |
+| `FERRUMBASE_RATE_LIMIT_OTP`, `FERRUMBASE_RATE_LIMIT_VERIFY` | | Count sign-ups, requests for mail and texts and changes of password or address, and verifications, apart from the others, with a limit of their own |
+| `FERRUMBASE_MFA_RATE_LIMIT_CHALLENGE_AND_VERIFY` | | The same for codes from a second factor, in one minute |
+| `FERRUMBASE_RATE_LIMIT_TOKEN_REFRESH` | no limit | Refreshes per address in five minutes. Each writes two rows to the audit log |
+| `FERRUMBASE_AUDIT_LOG` | `true` | Keeps who signed in, changed or deleted what in `auth.audit_log_entries`, as Supabase does. Nothing ever deletes from it, and it holds addresses and numbers, also of users since deleted: `delete from auth.audit_log_entries where created_at < now() - interval '90 days'` now and then |
 | `FERRUMBASE_SCHEMAS` | `public` | Exposed schemas; the first is the default |
 | `FERRUMBASE_META_DATABASE_URL` | | A login on the same database, as which `/pg` runs SQL and changes the schema; see [Schema over HTTP](#schema-over-http) |
 | `FERRUMBASE_STUDIO` | `false` | Serves [the dashboard](#dashboard) at `/studio/` |
@@ -311,7 +325,7 @@ A function in a migration that is `security definer` runs as whoever ran `migrat
 
 ## Moving from Supabase
 
-`scripts/import-from-supabase.sh` copies users, sessions, buckets, files and the application's rows from a self-hosted or local Supabase, which it only reads:
+`scripts/import-from-supabase.sh` copies users, sessions, buckets, files and the application's rows from a self-hosted or local Supabase, which it only reads. The audit log stays behind:
 
 1. Prepare the new database: `ferrumbase migrate` with the application's migrations.
 2. Stop writes to the old one, and run the script; its head lists the variables.
@@ -319,7 +333,7 @@ A function in a migration that is `security definer` runs as whoever ran `migrat
 
 Jobs that were scheduled by hand rather than in a migration are to be scheduled again; they are not copied.
 
-What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour; to spare them that, put the project's public keys, from its `/auth/v1/.well-known/jwks.json`, beside your own in `FERRUMBASE_JWT_KEYS`. Refresh tokens carry over. Passwords do too, unless they were imported as Argon2 or scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Whoever has only a phone or a security key as a second factor needs an administrator to remove it.
+What people notice: with a project that signs sessions with an asymmetric key, as new ones do, an access token from before is refused until the client refreshes it, at the latest after an hour; to spare them that, put the project's public keys, from its `/auth/v1/.well-known/jwks.json`, beside your own in `FERRUMBASE_JWT_KEYS`. Refresh tokens carry over. Passwords do too, also those that were imported as Argon2 or Firebase's scrypt. Authenticators do; if the old project encrypted their secrets, give the server its keys in `FERRUMBASE_ENCRYPTION_KEYS`. Phones as a second factor carry over once text messages are set up. Whoever has only a security key as a second factor needs an administrator to remove it.
 
 Whoever signed in with a provider there goes on doing so. For somebody who had a password or a mailed link, "Sign in with …" for the first time is refused here until their address is shown to be theirs; see [Providers](#providers). `TRUST_CONFIRMED_ADDRESSES=1` takes the old project's word for those it confirmed after sending a mail; for a database taken over in place, `psql -f scripts/trust-confirmed-addresses.sql` does the same. The rows do not tell these cases from an opened mail, and each lets whoever holds the account share it with the owner of the address:
 

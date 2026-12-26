@@ -33,14 +33,14 @@ async fn settle() {
     }
 }
 
-struct Person<'a> {
-    app: &'a App,
-    id: String,
-    session: Value,
+pub struct Person<'a> {
+    pub app: &'a App,
+    pub id: String,
+    pub session: Value,
 }
 
 impl<'a> Person<'a> {
-    async fn new(app: &'a App) -> Self {
+    pub async fn new(app: &'a App) -> Self {
         let user = app.context.create_user("ada@x.test", PASSWORD).await.unwrap();
         Self { app, id: user.id.to_string(), session: sign_in(app).await }
     }
@@ -49,13 +49,13 @@ impl<'a> Person<'a> {
         self.session["access_token"].as_str().unwrap()
     }
 
-    async fn ask(&self, method: &str, path: &str, body: Value) -> Answer {
+    pub async fn ask(&self, method: &str, path: &str, body: Value) -> Answer {
         let call = self.app.call(method, &format!("/auth/v1{path}")).token(self.token());
         call.json(body).send().await
     }
 
     /// An id and its secret.
-    async fn enroll(&self, name: &str) -> (String, String) {
+    pub async fn enroll(&self, name: &str) -> (String, String) {
         let body = json!({ "factor_type": "totp", "friendly_name": name });
         let made = self.ask("POST", "/factors", body).await.json();
         let text = |value: &Value| value.as_str().unwrap().to_owned();
@@ -67,7 +67,7 @@ impl<'a> Person<'a> {
         self.ask("POST", &path, json!({})).await.json()["id"].clone()
     }
 
-    async fn verify(&self, factor: &str, code: &str) -> Answer {
+    pub async fn verify(&self, factor: &str, code: &str) -> Answer {
         let challenge = self.challenge(factor).await;
         self.answer(factor, &challenge, code).await
     }
@@ -78,24 +78,24 @@ impl<'a> Person<'a> {
     }
 }
 
-async fn sign_in(app: &App) -> Value {
+pub async fn sign_in(app: &App) -> Value {
     let body = json!({ "email": "ada@x.test", "password": PASSWORD });
     let call = app.call("POST", "/auth/v1/token?grant_type=password").key(PUBLISHABLE_KEY);
     call.json(body).send().await.json()
 }
 
-async fn refresh(app: &App, session: &Value) -> Answer {
+pub async fn refresh(app: &App, session: &Value) -> Answer {
     let body = json!({ "refresh_token": session["refresh_token"] });
     let call = app.call("POST", "/auth/v1/token?grant_type=refresh_token").key(PUBLISHABLE_KEY);
     call.json(body).send().await
 }
 
-fn refusal(answer: &Answer) -> (u16, String) {
+pub fn refusal(answer: &Answer) -> (u16, String) {
     let code = answer.json()["error_code"].as_str().unwrap_or_default().to_owned();
     (answer.status.as_u16(), code)
 }
 
-fn refused(status: u16, code: &str) -> (u16, String) {
+pub fn refused(status: u16, code: &str) -> (u16, String) {
     (status, code.into())
 }
 

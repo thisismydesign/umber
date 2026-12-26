@@ -73,7 +73,7 @@ pub async fn otp(
     let mailer = auth.mailer()?;
     let email = email(&body, "One of email or phone must be set")?;
     let challenge = Challenge::read(&body)?;
-    auth.limit(device.address)?;
+    auth.limit_otp(device.address)?;
     let _claim = mailer.claim(&email)?;
     let user = auth.find(&email).await?;
     if user.is_none() && body["create_user"].as_bool() == Some(false) {
@@ -113,7 +113,7 @@ pub async fn recover(
     let mailer = auth.mailer()?;
     let email = email(&body, "Password recovery requires an email")?;
     let challenge = Challenge::read(&body)?;
-    auth.limit(device.address)?;
+    auth.limit_otp(device.address)?;
     let _claim = mailer.claim(&email)?;
     match auth.find(&email).await? {
         Some(user) => {
@@ -147,7 +147,7 @@ pub async fn resend(
     let mailer = auth.mailer()?;
     let email = email(&body, "Type provided requires an email address")?;
     let challenge = Challenge::read(&body)?;
-    auth.limit(device.address)?;
+    auth.limit_otp(device.address)?;
     let _claim = mailer.claim(&email)?;
     let user = auth.find(&email).await?;
     let (kind, user) = match body["type"].as_str() {

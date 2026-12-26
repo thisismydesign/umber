@@ -364,6 +364,14 @@ button.bare {
   width: 12rem;
   margin: 0 auto 0.75rem;
 }
+.codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.35rem 1rem;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+}
 .secret {
   display: block;
   margin-bottom: 0.75rem;

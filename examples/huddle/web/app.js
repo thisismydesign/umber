@@ -50,7 +50,10 @@ async function reported(input, init) {
   return response;
 }
 
-const db = supabase.createClient(location.origin, key, { global: { fetch: reported } });
+const db = supabase.createClient(location.origin, key, {
+  global: { fetch: reported },
+  auth: { experimental: { recoveryCodes: true } },
+});
 
 function toast(message) {
   $("toast").textContent = message;
@@ -622,22 +625,37 @@ function keep() {
   $("task").showModal();
 }
 
-const codeField = () =>
+const codeField = (more = { inputMode: "numeric", maxLength: 6 }) =>
   h("input", {
     name: "code",
     label: "Code",
-    inputMode: "numeric",
     autocomplete: "one-time-code",
-    maxLength: 6,
     required: true,
+    ...more,
   });
-const authenticator = (user) =>
-  user.factors?.find((factor) => factor.factor_type === "totp" && factor.status === "verified");
+const verified = (user, type) =>
+  user.factors?.find((factor) => factor.factor_type === type && factor.status === "verified");
+
+/** The one time that recovery codes are on screen. */
+function showCodes({ codes }) {
+  const done = () => $("task").close();
+  $("task").replaceChildren(
+    h(
+      "div",
+      {},
+      h("h2", {}, "Recovery codes"),
+      h("p", {}, "Write these down. Each signs you in once, should you lose your authenticator."),
+      h("ul", { className: "codes" }, ...codes.map((code) => h("li", {}, h("code", {}, code)))),
+      h("div", { className: "row" }, h("button", { type: "button", onclick: done }, "I have them")),
+    ),
+  );
+}
 
 /** Where somebody turns their authenticator on, and off again. */
 async function account() {
   const { user } = await ok(db.auth.getUser());
-  const factor = authenticator(user);
+  const factor = verified(user, "totp");
+  const recovery = verified(user, "recovery_code");
   const close = h(
     "button",
     { type: "button", className: "quiet", onclick: () => $("task").close() },
@@ -646,13 +664,30 @@ async function account() {
   const form = h("form", { method: "dialog" }, h("h2", {}, "Account"), h("p", {}, user.email));
   if (factor) {
     const off = async () => {
-      await ok(db.auth.mfa.unenroll({ factorId: factor.id }));
+      const { currentAuthenticationMethods } = await ok(
+        db.auth.mfa.getAuthenticatorAssuranceLevel(),
+      );
+      const recovered = currentAuthenticationMethods.some(
+        ({ method }) => method === "mfa/recovery_code",
+      );
+      const all = [
+        recovery && (() => db.auth.mfa.recoveryCodes.unenroll()),
+        () => db.auth.mfa.unenroll({ factorId: factor.id }),
+      ].filter(Boolean);
+      // Last what this session came in by, without which it may do neither.
+      for (const remove of recovered ? all.reverse() : all) await ok(remove());
       await ok(db.auth.refreshSession());
       $("task").close();
       toast("Signing in takes your password alone.");
     };
+    const renew = async () => {
+      const { recoveryCodes } = db.auth.mfa;
+      showCodes(await ok(recovery ? recoveryCodes.regenerate() : recoveryCodes.generate()));
+    };
+    const left = recovery ? (await ok(db.auth.mfa.recoveryCodes.getStatus())).remaining : 0;
     form.append(
       h("p", {}, "Signing in takes a code from your authenticator."),
+      h("p", {}, `You have ${left} recovery ${left === 1 ? "code" : "codes"} left.`),
       h(
         "div",
         { className: "row" },
@@ -660,6 +695,11 @@ async function account() {
           "button",
           { type: "button", className: "quiet danger", onclick: () => off().catch(() => {}) },
           "Turn it off",
+        ),
+        h(
+          "button",
+          { type: "button", className: "quiet", onclick: () => renew().catch(() => {}) },
+          "New recovery codes",
         ),
         close,
       ),
@@ -682,8 +722,8 @@ async function account() {
         event.preventDefault();
         const code = form.code.value.trim();
         await ok(db.auth.mfa.challengeAndVerify({ factorId: id, code }));
-        $("task").close();
         toast("From now on, signing in takes a code.");
+        showCodes(await ok(db.auth.mfa.recoveryCodes.generate()));
       };
     };
     form.append(
@@ -706,8 +746,8 @@ function askForCode(user) {
     "form",
     { className: "card" },
     h("h1", {}, "Huddle"),
-    h("p", {}, "Your authenticator shows a code."),
-    h("label", {}, "Code", codeField()),
+    h("p", {}, "Your authenticator shows a code. Without it, one of your recovery codes will do."),
+    h("label", {}, "Code", codeField({})),
     h(
       "div",
       { className: "row" },
@@ -721,8 +761,13 @@ function askForCode(user) {
   );
   form.onsubmit = async (event) => {
     event.preventDefault();
-    const { id: factorId } = authenticator(user);
-    await ok(db.auth.mfa.challengeAndVerify({ factorId, code: form.code.value.trim() }));
+    const code = form.code.value.trim();
+    const { id: factorId } = verified(user, "totp");
+    await ok(
+      /^\d{6}$/.test(code)
+        ? db.auth.mfa.challengeAndVerify({ factorId, code })
+        : db.auth.mfa.recoveryCodes.verify({ code }),
+    );
   };
   $("app").replaceChildren(form);
   form.code.focus();

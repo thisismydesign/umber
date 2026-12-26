@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::audit::Actor;
 use super::error::AuthError;
 use super::hooks::Point;
 use super::mail::CONFIRMATION;
@@ -72,26 +73,28 @@ async fn held(db: &mut PgConnection, user: Uuid) -> Result<Option<User>, AuthErr
 }
 
 impl User {
+    /// Gives its id if it is new.
     async fn add_identity(
         &self,
         db: &mut PgConnection,
         provider: &Provider,
         profile: &Profile,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        let (id, new): (Uuid, bool) = sqlx::query_as(
             "insert into auth.identities (provider_id, user_id, provider, identity_data,
                last_sign_in_at, created_at, updated_at)
              values ($1, $2, $3, $4, now(), now(), now())
              on conflict (provider_id, provider) do update set identity_data = excluded.identity_data,
-               last_sign_in_at = now(), updated_at = now()",
+               last_sign_in_at = now(), updated_at = now()
+             returning id, created_at = now()",
         )
         .bind(&profile.subject)
         .bind(self.id)
         .bind(&provider.name)
         .bind(sqlx::types::Json(&profile.claims))
-        .execute(db)
+        .fetch_one(db)
         .await?;
-        Ok(())
+        Ok(new.then_some(id))
     }
 
     /// Notes what they can sign in with, the first of it first.
@@ -152,9 +155,9 @@ impl Auth {
             let mut tx = self.pool.begin().await?;
             let admitted = match target {
                 Some(target) => {
-                    Admitted::User(self.link(&mut tx, target, provider, profile).await?)
+                    Admitted::User(self.link(&mut tx, target, provider, profile, device).await?)
                 }
-                None => self.admit(&mut tx, provider, profile).await?,
+                None => self.admit(&mut tx, provider, profile, device).await?,
             };
             if let Admitted::User(user) = admitted {
                 return Ok((tx, user));
@@ -191,6 +194,7 @@ impl Auth {
         db: &mut PgConnection,
         provider: &Provider,
         profile: &Profile,
+        device: &Device,
     ) -> Result<Admitted, AuthError> {
         let verified = profile.emails.iter().filter(|email| email.verified);
         let verified: Vec<&str> = verified.map(|email| email.address.as_str()).collect();
@@ -231,7 +235,10 @@ impl Auth {
         if pending && self.confirms() && !verified.contains(&user.email.as_str()) {
             return Ok(Admitted::Unconfirmed(Some(user)));
         }
-        user.add_identity(db, provider, profile).await?;
+        let new = user.add_identity(db, provider, profile).await?;
+        self.linked(db, &user, new, provider, profile, device).await?;
+        let action = if pending { "user_signedup" } else { "login" };
+        self.note(db, Actor::User(&user), action, json!({ "provider": provider.name })).await?;
         if pending {
             user.hand_over(db, provider, profile).await?;
             user.confirm_email(db).await?;
@@ -271,7 +278,10 @@ impl Auth {
         if self.hooks.has(Point::NewUser) && !profile.welcome.load(Relaxed) {
             return Ok(Admitted::Unheard);
         }
-        Ok(Admitted::User(new.create(db).await?))
+        let user = new.create(db).await?;
+        let traits = json!({ "provider": provider.name });
+        self.note(db, Actor::User(&user), "user_signedup", traits).await?;
+        Ok(Admitted::User(user))
     }
 
     /// An address is only somebody's once a mail, a provider or an administrator said so. How it came to be confirmed is
@@ -302,12 +312,29 @@ impl Auth {
         proven.then_some(()).ok_or_else(|| AuthError::unprocessable("email_exists", message))
     }
 
+    async fn linked(
+        &self,
+        db: &mut PgConnection,
+        user: &User,
+        new: Option<Uuid>,
+        provider: &Provider,
+        profile: &Profile,
+        device: &Device,
+    ) -> Result<(), sqlx::Error> {
+        let Some(id) = new else { return Ok(()) };
+        let traits = json!({
+            "identity_id": id, "provider": provider.name, "provider_id": profile.subject,
+        });
+        self.note_from(db, Actor::User(user), "identity_linked", traits, device.address).await
+    }
+
     async fn link(
         &self,
         db: &mut PgConnection,
         target: Uuid,
         provider: &Provider,
         profile: &Profile,
+        device: &Device,
     ) -> Result<User, AuthError> {
         // First, as when somebody signs in, who then waits for the user.
         let owner = owner(db, provider, profile).await?;
@@ -319,7 +346,8 @@ impl Auth {
             let message = format!("Identity is already linked{whose}");
             return Err(AuthError::unprocessable("identity_already_exists", message));
         }
-        user.add_identity(db, provider, profile).await?;
+        let new = user.add_identity(db, provider, profile).await?;
+        self.linked(db, &user, new, provider, profile, device).await?;
         if user.email.is_empty() {
             let email = match profile.email() {
                 Some(email) if email.verified || !self.confirms() => Some(&email.address),
@@ -386,6 +414,7 @@ pub async fn unlink(
     State(auth): Shared,
     signed_in: SignedIn,
     Path(id): Path<String>,
+    device: Device,
 ) -> Result<Response, AuthError> {
     auth.may_link(&signed_in)?;
     let id: Uuid = id.parse().map_err(|_| {
@@ -408,6 +437,11 @@ pub async fn unlink(
     }
     sqlx::query("delete from auth.identities where id = $1").bind(id).execute(&mut *tx).await?;
     let phone = gone[0]["provider"] == "phone";
+    let traits = json!({
+        "identity_id": id, "provider": gone[0]["provider"], "provider_id": gone[0]["id"],
+    });
+    let action = "identity_unlinked";
+    auth.note_from(&mut tx, Actor::User(&user), action, traits, device.address).await?;
     if phone {
         sqlx::query("update auth.users set phone = null, phone_confirmed_at = null where id = $1")
             .bind(user.id)

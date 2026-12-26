@@ -12,6 +12,8 @@ pub struct AuthError {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    /// Why a password is too weak.
+    pub reasons: Vec<&'static str>,
 }
 
 /// What a browser brings back in an address.
@@ -26,7 +28,7 @@ impl AuthError {
     }
 
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Self { status, code, message: message.into() }
+        Self { status, code, message: message.into(), reasons: vec![] }
     }
 
     pub fn invalid(message: impl Into<String>) -> Self {
@@ -121,7 +123,7 @@ impl IntoResponse for AuthError {
             "code": self.status.as_u16(), "error_code": self.code, "msg": self.message,
         });
         if self.code == "weak_password" {
-            body["weak_password"] = json!({ "reasons": ["length"] });
+            body["weak_password"] = json!({ "reasons": self.reasons });
         }
         (self.status, [("x-sb-error-code", self.code)], Json(body)).into_response()
     }

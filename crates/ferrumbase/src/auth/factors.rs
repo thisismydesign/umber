@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::audit::Actor;
 use super::error::AuthError;
 use super::guesses::Guesser;
 use super::hooks::{Point, decision};
@@ -23,7 +24,7 @@ use super::{Admin, Auth, Input, Shared, SignedIn, pkce, too_often, totp};
 const EXPIRY: f64 = 300.0;
 
 #[derive(sqlx::FromRow)]
-struct Factor {
+pub struct Factor {
     id: Uuid,
     factor_type: String,
     status: String,
@@ -36,7 +37,7 @@ fn unsupported() -> AuthError {
     AuthError::unsupported("A security key as a second factor")
 }
 
-fn denied(code: &'static str, message: impl Into<String>) -> AuthError {
+pub fn denied(code: &'static str, message: impl Into<String>) -> AuthError {
     AuthError::unprocessable(code, message)
 }
 
@@ -47,7 +48,7 @@ fn guarded() -> AuthError {
 
 impl Factor {
     /// The user's own, kept as it is until `db` is done.
-    async fn of(db: &mut PgConnection, user: Uuid, id: &str) -> Result<Self, AuthError> {
+    pub async fn of(db: &mut PgConnection, user: Uuid, id: &str) -> Result<Self, AuthError> {
         let id: Uuid = id.parse().map_err(|_| {
             let message = "factor_id must be an UUID";
             AuthError::new(StatusCode::NOT_FOUND, "validation_failed", message)
@@ -72,7 +73,7 @@ impl Factor {
     }
 
     /// Takes it away, and what it raised sessions to, also those that had used another before.
-    async fn remove(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    pub async fn remove(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
         sqlx::query(
             "with lowered as (
                update auth.sessions set aal = 'aal1', factor_id = null, updated_at = now()
@@ -93,6 +94,7 @@ impl Factor {
 pub async fn enroll(
     State(auth): Shared,
     SignedIn { user, aal2, .. }: SignedIn,
+    device: Device,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
     if user.is_anonymous {
@@ -162,27 +164,7 @@ pub async fn enroll(
             "A verified phone factor already exists, unenroll the existing factor to continue";
         return Err(denied("mfa_verified_factor_exists", message));
     }
-    let (count, verified, same): (i64, bool, bool) = sqlx::query_as(
-        "select count(*), coalesce(bool_or(status = 'verified'), false),
-           coalesce(bool_or(coalesce(friendly_name, '') = $2), false)
-         from auth.mfa_factors where user_id = $1",
-    )
-    .bind(user.id)
-    .bind(name)
-    .fetch_one(&mut *tx)
-    .await?;
-    if same {
-        let message =
-            format!("A factor with the friendly name {name:?} for this user already exists");
-        return Err(denied("mfa_factor_name_conflict", message));
-    }
-    if count >= i64::from(auth.max_factors) {
-        let message = "Maximum number of verified factors reached, unenroll to continue";
-        return Err(denied("too_many_enrolled_mfa_factors", message));
-    }
-    if verified && !aal2 {
-        return Err(guarded());
-    }
+    auth.room_for_factor(&mut tx, &user, name, aal2).await?;
     let id = Uuid::new_v4();
     sqlx::query(
         "insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, secret, phone, created_at, updated_at)
@@ -192,10 +174,17 @@ pub async fn enroll(
     .bind(id)
     .bind(user.id)
     .bind(name)
-    .bind(phone.is_none().then(|| auth.encryption_keys.seal(id, &secret)))
+    // GoTrue cannot read a null there.
+    .bind(if phone.is_none() { auth.encryption_keys.seal(id, &secret) } else { String::new() })
     .bind(&phone)
     .execute(&mut *tx)
     .await?;
+    let mut traits = json!({ "factor_id": id });
+    if phone.is_some() {
+        traits["factor_type"] = json!("phone");
+    }
+    let action = "factor_in_progress";
+    auth.note_from(&mut tx, Actor::User(&user), action, traits, device.address).await?;
     tx.commit().await?;
     if phone.is_some() {
         let made = json!({
@@ -211,6 +200,38 @@ pub async fn enroll(
 }
 
 impl Auth {
+    /// Refuses a user one more factor by this name.
+    pub async fn room_for_factor(
+        &self,
+        db: &mut PgConnection,
+        user: &User,
+        name: &str,
+        aal2: bool,
+    ) -> Result<(), AuthError> {
+        let (count, verified, same): (i64, bool, bool) = sqlx::query_as(
+            "select count(*), coalesce(bool_or(status = 'verified'), false),
+           coalesce(bool_or(coalesce(friendly_name, '') = $2), false)
+         from auth.mfa_factors where user_id = $1",
+        )
+        .bind(user.id)
+        .bind(name)
+        .fetch_one(&mut *db)
+        .await?;
+        if same {
+            let message =
+                format!("A factor with the friendly name {name:?} for this user already exists");
+            return Err(denied("mfa_factor_name_conflict", message));
+        }
+        if count >= i64::from(self.max_factors) {
+            let message = "Maximum number of verified factors reached, unenroll to continue";
+            return Err(denied("too_many_enrolled_mfa_factors", message));
+        }
+        if verified && !aal2 {
+            return Err(guarded());
+        }
+        Ok(())
+    }
+
     /// Whether a factor can be used here at all.
     fn usable(&self, factor: &Factor) -> Result<(), AuthError> {
         match factor.factor_type.as_str() {
@@ -223,7 +244,8 @@ impl Auth {
                 Err(denied("mfa_phone_verify_not_enabled", message))
             }
             "totp" | "phone" => Ok(()),
-            _ => Err(unsupported()),
+            "webauthn" => Err(unsupported()),
+            _ => Err(AuthError::invalid("factor_type needs to be totp, phone, or webauthn")),
         }
     }
 }
@@ -244,7 +266,7 @@ pub async fn challenge(
     if let Some(phone) = factor.phone.clone() {
         tx.rollback().await?;
         let texter = auth.texter("Unsupported phone provider")?;
-        auth.limit(device.address)?;
+        auth.limit_factor(device.address)?;
         let _claim = texter.claim(&phone)?;
         texter.pace(factor.last_challenged_at)?;
         let channel = auth.channel(&body)?;
@@ -280,6 +302,9 @@ pub async fn challenge(
         .bind(factor.id)
         .execute(&mut *tx)
         .await?;
+    let traits = json!({ "factor_id": factor.id, "factor_status": factor.status });
+    let action = "challenge_created";
+    auth.note_from(&mut tx, Actor::User(&user), action, traits, device.address).await?;
     tx.commit().await?;
     let expires = Utc::now().timestamp() + EXPIRY as i64;
     Ok(Json(json!({ "id": id, "type": factor.factor_type, "expires_at": expires })).into_response())
@@ -303,7 +328,7 @@ pub async fn verify(
     let by_password = sessions::by_password(&mut *auth.pool.acquire().await?, session).await?;
     if by_password {
         // Not those who are in by mail, or somebody with the password in the same house could keep them from a code.
-        auth.limit(device.address)?;
+        auth.limit_factor(device.address)?;
     }
     let who = Guesser { user: user.id, by_password };
     let wait = auth.guesses.admit(who, session, Instant::now()).ok_or_else(too_often)?;
@@ -362,7 +387,7 @@ impl Auth {
     }
 
     /// Hears what the hook makes of a code that was given.
-    async fn heard(
+    pub async fn heard(
         &self,
         user: &User,
         factor: &str,
@@ -505,6 +530,11 @@ impl Auth {
         .bind(&factor.factor_type)
         .execute(&mut *tx)
         .await?;
+        let traits = json!({
+            "factor_id": factor.id, "challenge_id": challenge, "factor_type": factor.factor_type,
+        });
+        let action = "verification_attempted";
+        self.note_from(&mut tx, Actor::User(user), action, traits, device.address).await?;
         let user = user.reload(&mut tx).await?;
         let issued = self.raise(&mut tx, user, *session, &factor, device).await?;
         Ok((tx, issued))
@@ -513,8 +543,9 @@ impl Auth {
 
 pub async fn unenroll(
     State(auth): Shared,
-    SignedIn { user, aal2, .. }: SignedIn,
+    SignedIn { user, session, aal2 }: SignedIn,
     Path(factor): Path<String>,
+    device: Device,
 ) -> Result<Response, AuthError> {
     let mut tx = auth.pool.begin().await?;
     user.hold(&mut tx).await?;
@@ -523,6 +554,11 @@ pub async fn unenroll(
         return Err(denied("insufficient_aal", "AAL2 required to unenroll verified factor"));
     }
     factor.remove(&mut tx).await?;
+    let traits = json!({
+        "factor_id": factor.id, "factor_status": factor.status, "session_id": session,
+    });
+    let action = "factor_unenrolled";
+    auth.note_from(&mut tx, Actor::User(&user), action, traits, device.address).await?;
     tx.commit().await?;
     Ok(Json(json!({ "id": factor.id })).into_response())
 }
@@ -540,12 +576,16 @@ pub async fn delete(
     State(auth): Shared,
     _: Admin,
     Path((user, factor)): Path<(String, String)>,
+    device: Device,
 ) -> Result<Response, AuthError> {
     let user = known(&auth, &user).await?;
     let mut tx = auth.pool.begin().await?;
     user.hold(&mut tx).await?;
     let factor = Factor::of(&mut tx, user.id, &factor).await?;
     factor.remove(&mut tx).await?;
+    let traits = json!({ "user_id": user.id, "factor_id": factor.id });
+    let action = "factor_deleted";
+    auth.note_from(&mut tx, Actor::User(&user), action, traits, device.address).await?;
     tx.commit().await?;
     let all = user.factors.as_ref().and_then(Value::as_array).into_iter().flatten();
     let gone = all.into_iter().find(|shown| shown["id"] == json!(factor.id));
@@ -559,7 +599,7 @@ async fn known(auth: &Auth, user: &str) -> Result<User, AuthError> {
 
 impl Auth {
     /// Notes that `session` has used a factor.
-    async fn raise(
+    pub async fn raise(
         &self,
         db: &mut PgConnection,
         user: User,
@@ -593,6 +633,7 @@ impl Auth {
         .await?;
         // Nor do they add a provider they left for before.
         pkce::forget(db, user.id).await?;
+        self.note(db, Actor::User(&user), "token_revoked", Value::Null).await?;
         // Without a trace, or a token from before would still be traded for what the session has become.
         sqlx::query("delete from auth.refresh_tokens where session_id = $1")
             .bind(session)

@@ -1,8 +1,10 @@
-// Every service that sends text messages, at one address: each takes what the real one takes, and says what it says.
+// Every service that sends text messages, at one address: each takes what the real one takes, and says what it says. So
+// does the one that knows which passwords were lost.
 //
 // GoTrue knows their addresses by heart, so it is given a proxy that leads all of them here, and a certificate to trust.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 import { createServer as createSecureServer } from "node:https";
@@ -15,7 +17,10 @@ export type Gateway = (typeof GATEWAYS)[number];
 
 /** The same for all of them. */
 export const SMS = { account: "AC1", secret: "an api key", from: "Compat" };
-const HOSTS = ["api.twilio.com", "verify.twilio.com", "rest.messagebird.com", "rest.nexmo.com", "api.textlocal.in"]; // prettier-ignore
+const HOSTS = ["api.twilio.com", "verify.twilio.com", "rest.messagebird.com", "rest.nexmo.com", "api.textlocal.in", "api.pwnedpasswords.com"]; // prettier-ignore
+
+/** The one password that somebody lost. */
+export const LOST = "Lost by others 1!";
 
 export type Text = { to: string; text: string; channel: string; code: string };
 export type SmsServer = Awaited<ReturnType<typeof startSms>>;
@@ -26,6 +31,8 @@ export async function startSms() {
   /** Codes Twilio Verify made up itself. */
   const pending = new Map<string, string>();
   let refusing = false;
+  /** What was asked of the one that knows passwords. */
+  const ranges: string[] = [];
 
   function deliver(to: string, text: string, channel = "sms") {
     texts.push({
@@ -93,6 +100,15 @@ export async function startSms() {
     let body = "";
     for await (const chunk of request) body += chunk;
     const { authorization = "" } = request.headers;
+    const [, wanted] = /^\/range\/(.*)$/.exec(request.url!) ?? [];
+    if (wanted !== undefined) {
+      ranges.push(wanted);
+      if (refusing) return void response.writeHead(503).end("busy");
+      const lost = createHash("sha1").update(LOST).digest("hex").toUpperCase();
+      // Those that count for nothing are there to hide how many there are.
+      const lines = ["0".repeat(35) + ":3", `${lost.slice(5)}:${lost.startsWith(wanted) ? 12 : 0}`];
+      return void response.writeHead(200, { "Content-Type": "text/plain" }).end(lines.join("\r\n"));
+    }
     const [status, said] = answer(request.url!, new URLSearchParams(body), authorization);
     response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(said));
   }
@@ -129,6 +145,7 @@ export async function startSms() {
     url,
     certificate,
     texts,
+    ranges,
     /** Whether every gateway says no. */
     refuse: (whether: boolean) => void (refusing = whether),
     /** The `nth` text to somebody. */

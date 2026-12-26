@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::http::Uri;
 use url::Url;
 
-use crate::auth::{AuthHooks, EncryptionKeys, Mail, OAuthProviders, Sms};
+use crate::auth::{AuthHooks, AuthRules, EncryptionKeys, Mail, OAuthProviders, Sms};
 use crate::functions::EdgeFunctions;
 use crate::signing::SigningKeys;
 
@@ -100,6 +100,8 @@ pub struct Config {
     pub sms: Option<Sms>,
     /// Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per client address in five minutes; 0 is no limit.
     pub auth_rate_limit: u32,
+    /// What few deployments change.
+    pub auth_rules: AuthRules,
     /// Take the client's address from `X-Forwarded-For`; only behind a proxy that sets it.
     pub trust_forwarded_for: bool,
     pub storage_dir: PathBuf,
@@ -188,6 +190,7 @@ impl Config {
             mail: None,
             sms: None,
             auth_rate_limit: 30,
+            auth_rules: AuthRules::default(),
             trust_forwarded_for: false,
             storage_dir: "storage".into(),
             file_size_limit: 50 * 1024 * 1024,
@@ -368,6 +371,7 @@ impl Config {
         }
         config.oauth_providers = OAuthProviders::from_vars(&lookup)?;
         config.auth_hooks = AuthHooks::from_vars(&lookup)?;
+        config.auth_rules = AuthRules::from_vars(&lookup)?;
         config.mail = mail(&var)?;
         config.sms = Sms::from_vars(&lookup)?;
         config.check()?;

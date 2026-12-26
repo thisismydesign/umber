@@ -41,7 +41,7 @@ pnpm run compat postgrest                      # with PostgREST behind it
 pnpm run compat:differential                   # the same requests to PostgREST and this server, answers compared whole
 pnpm run compat:graphql                        # the same for GraphQL, next to pg_graphql (needs Docker)
 pnpm run compat:meta                           # `/pg` next to postgres-meta, and types next to the CLI's (needs Docker)
-pnpm run compat:auth                           # Auth with mail, phones, guests, second factors, providers, signing keys, hooks and other settings, on GoTrue and this server
+pnpm run compat:auth                           # Auth with mail, phones, guests, second factors, providers, signing keys, hooks, rules and other settings, on GoTrue and this server
 pnpm run compat:restart                        # what survives a restart and a change of backend
 pnpm run compat:huddle                         # two people use examples/huddle in a browser; screenshots in .bin/huddle
 pnpm run compat:studio                         # somebody uses the dashboard in a browser; screenshots in .bin/studio

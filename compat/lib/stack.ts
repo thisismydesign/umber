@@ -35,7 +35,7 @@ export type Stack = {
   processes: Record<string, number>;
   stop: () => Promise<void>;
   /** Stops every process and starts another combination on the same database and files. */
-  restart: (backend: Backend, env?: Record<string, string>) => Promise<void>;
+  restart: (backend: Backend, env?: Record<string, string>, gotrue?: object) => Promise<void>;
 };
 
 export type Options = {
@@ -180,7 +180,7 @@ async function startFerrumbase(
     ADMIN_DATABASE_URL: databaseUrl,
     DATABASE_URL: as("authenticator", SERVICE_PASSWORD),
   };
-  const serve = async (services: { auth: string; rest: string }, extra = {}) => {
+  const serve = async (services: { auth: string; rest: string }, extra = {}, gotrue = {}) => {
     const upstream: Record<string, string> = {};
     if (services.auth === "gotrue") {
       const at = await freePort();
@@ -190,6 +190,7 @@ async function startFerrumbase(
         {
           ...gotrueEnv(at, url, as("supabase_auth_admin", SERVICE_PASSWORD)),
           ...options.gotrue,
+          ...gotrue,
         },
         `http://127.0.0.1:${at}/health`,
       );
@@ -260,11 +261,11 @@ async function startFerrumbase(
       storageDir: storage,
       processes,
       stop,
-      restart: async (backend, extra) => {
+      restart: async (backend, extra, gotrue) => {
         const services = BACKENDS[backend];
         if (!services) throw new Error("Only this server's own combinations share a database");
         await quit();
-        await serve(services, extra);
+        await serve(services, extra, gotrue);
       },
     };
   } catch (error) {

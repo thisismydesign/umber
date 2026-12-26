@@ -254,7 +254,7 @@ impl Auth {
         let mut told = vec![
             ("access_token", issued.access_token),
             ("expires_at", issued.expires_at.to_string()),
-            ("expires_in", self.jwt_expiry.to_string()),
+            ("expires_in", issued.expires_in.to_string()),
             ("provider_token", tokens.access),
             ("refresh_token", issued.refresh_token),
             ("token_type", "bearer".into()),

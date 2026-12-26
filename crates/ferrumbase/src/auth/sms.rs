@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::audit::Actor;
 use super::error::AuthError;
 use super::gateways::Gateway;
 use super::hooks::Point;
@@ -445,6 +446,17 @@ impl Auth {
             new.create(&mut tx).await?;
         }
         user.still_wants(&mut tx).await?;
+        let (action, traits) = match purpose {
+            Purpose::Confirmation if user.phone_confirmed_at.is_none() => {
+                ("user_confirmation_requested", json!({ "provider": "phone" }))
+            }
+            Purpose::Confirmation => {
+                ("user_recovery_requested", json!({ "channel": errand.channel }))
+            }
+            Purpose::Reauthentication => ("user_reauthenticate_requested", Value::Null),
+            _ => ("user_modified", Value::Null),
+        };
+        self.note(&mut tx, Actor::User(user), action, traits).await?;
         self.record_text(&mut tx, user, phone, purpose, &code).await?;
         let user = user.reload(&mut tx).await?;
         tx.commit().await?;
@@ -562,9 +574,12 @@ impl Auth {
             return Err(AuthError { status: StatusCode::FORBIDDEN, ..banned() });
         }
         if kind == "sms" {
+            let traits = json!({ "provider": "phone" });
+            self.note(db, Actor::User(&user), "user_signedup", traits).await?;
             user.forget_tokens(db).await?;
             user.confirm_phone(db).await?;
         } else {
+            self.note(db, Actor::User(&user), "user_modified", Value::Null).await?;
             user.change_phone(db, phone, true).await?;
         }
         Ok(Some(user))
@@ -586,10 +601,10 @@ impl Auth {
             return Err(AuthError::invalid("PKCE not supported for phone signups"));
         }
         let channel = self.channel(body)?;
-        self.limit(device.address)?;
+        self.limit_otp(device.address)?;
         let phone = number(body["phone"].as_str().unwrap_or_default())?;
         let password = body["password"].as_str().unwrap_or_default();
-        self.passwords.check(password)?;
+        self.passwords.check(password).await?;
         let hash = self.passwords.hash(password).await;
         let confirms = self.confirms_phones();
         let _claim = texter.claim(&phone)?;
@@ -602,11 +617,13 @@ impl Auth {
             ..NewUser::default()
         };
         let (user, new) = match self.find_by_phone(&phone).await? {
-            Some(_) if !confirms => {
+            Some(user) if !confirms => {
+                self.repeated(&user, "phone").await?;
                 let message = "User already registered";
                 return Err(AuthError::unprocessable("user_already_exists", message));
             }
             Some(user) if user.phone_confirmed_at.is_some() => {
+                self.repeated(&user, "phone").await?;
                 return Ok(someone_new("phone", &phone, &body["data"]));
             }
             // Left as it is: nothing shows that the same person asks again.
@@ -627,7 +644,7 @@ impl Auth {
         let texter = self.texter("Unsupported phone provider")?;
         let phone = number(body["phone"].as_str().unwrap_or_default())?;
         let channel = self.channel(body)?;
-        self.limit(device.address)?;
+        self.limit_otp(device.address)?;
         let _claim = texter.claim(&phone)?;
         let user = self.find_by_phone(&phone).await?;
         if user.is_none() && body["create_user"].as_bool() == Some(false) {
@@ -660,7 +677,7 @@ impl Auth {
     pub async fn resend_by_phone(&self, body: &Value, device: &Device) -> Result<(), AuthError> {
         let texter = self.texter("Phone logins are disabled")?;
         let phone = number(body["phone"].as_str().unwrap_or_default())?;
-        self.limit(device.address)?;
+        self.limit_otp(device.address)?;
         let Some(user) = self.find_by_phone(&phone).await? else { return Ok(()) };
         let (purpose, to) = match body["type"].as_str() {
             Some("sms") if user.phone_confirmed_at.is_none() => (Purpose::Confirmation, phone),

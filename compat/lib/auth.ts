@@ -38,6 +38,8 @@ export type AuthSettings = {
     /** As a second factor, too. */
     factor?: boolean;
   };
+  /** Asks for passwords that others have lost; `closed` refuses all of them while nobody answers. */
+  leaks?: "open" | "closed";
   /** Each as a function in `public` by the same name, or over HTTP. */
   hooks?: Partial<Record<Hook, "postgres" | "http">>;
   /** As `supabase gen signing-key` makes them. */
@@ -103,6 +105,7 @@ function ferrumbase(
     hooks,
     keys,
     sms,
+    leaks,
     ...own
   }: AuthSettings,
   at: Services,
@@ -139,6 +142,10 @@ function ferrumbase(
       env.FERRUMBASE_SMS_URL = at.sms!.url;
     }
   }
+  if (leaks) {
+    env.FERRUMBASE_LEAKED_PASSWORDS = leaks === "closed" ? "fail_closed" : "true";
+    env.FERRUMBASE_LEAKED_PASSWORDS_URL = at.sms!.url;
+  }
   for (const [name, kind] of Object.entries(hooks ?? {})) {
     env[`FERRUMBASE_HOOK_${name.toUpperCase()}`] = hookAt(name, kind, at);
     if (kind === "http") env[`FERRUMBASE_HOOK_${name.toUpperCase()}_SECRETS`] = HOOK_SECRET;
@@ -168,6 +175,7 @@ function gotrue(
     hooks,
     keys,
     sms,
+    leaks,
     ...own
   }: AuthSettings,
   at: Services,
@@ -213,8 +221,14 @@ function gotrue(
     env.GOTRUE_SMS_VONAGE_FROM = SMS.from;
     env.GOTRUE_SMS_TEXTLOCAL_API_KEY = SMS.secret;
     env.GOTRUE_SMS_TEXTLOCAL_SENDER = SMS.from;
-    env.HTTPS_PROXY = at.sms!.url;
-    env.SSL_CERT_FILE = at.sms!.certificate;
+  }
+  if (leaks) {
+    env.GOTRUE_PASSWORD_HIBP_ENABLED = "true";
+    env.GOTRUE_PASSWORD_HIBP_FAIL_CLOSED = String(leaks === "closed");
+  }
+  if (at.sms) {
+    env.HTTPS_PROXY = at.sms.url;
+    env.SSL_CERT_FILE = at.sms.certificate;
   }
   for (const [name, kind] of Object.entries(hooks ?? {})) {
     const hook = `GOTRUE_HOOK_${name.toUpperCase()}`;
@@ -299,7 +313,7 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
         bench.mail = await startMail();
         bench.provider = await startProvider();
         bench.hooks = await startHooks();
-        if (settings.sms) bench.sms = await startSms();
+        if (settings.sms || settings.leaks) bench.sms = await startSms();
         const at = await freePort();
         const templates = settings.mail?.templates ?? {};
         for (const [name, { subject, body }] of Object.entries(templates)) {

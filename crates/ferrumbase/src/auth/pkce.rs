@@ -14,6 +14,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::Auth;
+use super::audit::Actor;
 use super::error::AuthError;
 use super::sessions::{Device, Issued};
 use super::users::User;
@@ -172,9 +173,10 @@ impl Auth {
         .bind(code)
         .execute(&mut *tx)
         .await?;
-        type Row = (Uuid, Option<Uuid>, String, String, String, bool, [String; 2]);
+        type Row = (Uuid, Option<Uuid>, String, String, [String; 2], bool, [String; 2]);
         let flow: Option<Row> = sqlx::query_as(
-            "select id, user_id, code_challenge, code_challenge_method::text, authentication_method,
+            "select id, user_id, code_challenge, code_challenge_method::text,
+               array[authentication_method, provider_type],
                coalesce(auth_code_issued_at > now() - make_interval(secs => $2), false),
                array[coalesce(provider_access_token, ''), coalesce(provider_refresh_token, '')]
              from auth.flow_state where auth_code = $1 and code_challenge is not null for update",
@@ -183,7 +185,8 @@ impl Auth {
         .bind(EXPIRY)
         .fetch_optional(&mut *tx)
         .await?;
-        let (flow, user, challenge, hashing, method, fresh, given) = flow.ok_or_else(missing)?;
+        let (flow, user, challenge, hashing, [method, by], fresh, given) =
+            flow.ok_or_else(missing)?;
         if !fresh {
             let message = "invalid flow state, flow state has expired";
             return Err(AuthError::unprocessable("flow_state_expired", message));
@@ -201,6 +204,8 @@ impl Auth {
             .execute(&mut *tx)
             .await?;
         let user = User::by_id(&mut tx, user.unwrap_or_default()).await?.ok_or_else(missing)?;
+        let traits = json!({ "provider_type": by });
+        self.note(&mut tx, Actor::User(&user), "login", traits).await?;
         let issued = self.open_session(&mut tx, &user, &method, device).await?;
         *theirs.lock().unwrap_or_else(PoisonError::into_inner) = given;
         Ok((tx, issued))

@@ -51,6 +51,9 @@ end $$;
 
 grant usage on schema auth to anon, authenticated, service_role, postgres;
 
+-- GoTrue cannot read a null there, which some were given.
+update auth.mfa_factors set secret = '' where secret is null;
+
 create schema if not exists extensions;
 grant usage on schema extensions to anon, authenticated, service_role, postgres;
 do $$

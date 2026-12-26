@@ -23,6 +23,19 @@ async fn prepares_a_database_as_often_as_asked() {
     );
 }
 
+/// GoTrue reads no account that has one.
+#[tokio::test]
+async fn mends_a_factor_without_a_secret() {
+    let database = Database::ready().await;
+    let factor = "insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at) select gen_random_uuid(), id";
+    let factor = format!("{factor}, 'phone', 'verified', now(), now() from auth.users");
+    database
+        .run(&format!("insert into auth.users (id) values (gen_random_uuid()); {factor}"))
+        .await;
+    bootstrap(&database.admin_url, &database.service_url).await.unwrap();
+    assert_eq!(database.scalar("select secret from auth.mfa_factors").await, json!(""));
+}
+
 /// As versions of GoTrue left them that did not say so.
 #[tokio::test]
 async fn takes_the_word_of_an_old_project_only_when_asked() {

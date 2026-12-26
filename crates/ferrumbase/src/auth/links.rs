@@ -14,6 +14,7 @@ use sha2::{Digest, Sha224};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::audit::Actor;
 use super::error::AuthError;
 use super::oauth::in_fragment;
 use super::pkce::{self, PREFIX};
@@ -173,7 +174,7 @@ pub async fn generate(
             return Err(AuthError::invalid("Signup requires a valid password"));
         }
         ("signup", Some(password)) => {
-            auth.passwords.check(password)?;
+            auth.passwords.check(password).await?;
             Some(auth.passwords.hash(password).await)
         }
         _ => None,
@@ -220,6 +221,13 @@ pub async fn generate(
     let token = auth.new_token(to, kind, false, &return_to);
     token.store(&mut tx, user.id).await?;
     let user = user.reload(&mut tx).await?;
+    if ["magiclink", "recovery"].contains(&kind) {
+        let action = "user_recovery_requested";
+        auth.note(&mut tx, Actor::User(&user), action, Value::Null).await?;
+    } else if kind == "invite" {
+        let traits = json!({ "user_id": user.id, "user_email": user.email });
+        auth.note(&mut tx, Actor::Admin, "user_invited", traits).await?;
+    }
     tx.commit().await?;
 
     let mut answer = json!(user);
@@ -305,8 +313,15 @@ impl Auth {
                 user.agree_to_change(&mut tx, &stored).await?;
                 return Ok((tx, Opened::Half));
             }
+            self.note(&mut tx, Actor::User(&user), "user_modified", Value::Null).await?;
             user.change_address(&mut tx, &user.new_email, true).await?;
         } else {
+            let known = user.email_confirmed_at.is_some() && kind != "signup" && kind != "invite";
+            let (action, traits) = match known {
+                true => ("login", Value::Null),
+                false => ("user_signedup", json!({ "provider": "email" })),
+            };
+            self.note(&mut tx, Actor::User(&user), action, traits).await?;
             user.forget_tokens(&mut tx).await?;
             // Having the token shows the address is theirs.
             user.confirm_email(&mut tx).await?;
@@ -428,7 +443,7 @@ pub async fn verify(
     if !phone {
         opened_by(kind)?;
     }
-    auth.limit(device.address)?;
+    auth.limit_verify(device.address)?;
     if let (true, None, Some(code)) = (phone, text("token_hash"), text("token")) {
         let number = sms::number(text("phone").unwrap_or_default())?;
         let issued = auth.open_by_text(kind, &number, code, &device).await?;
@@ -475,7 +490,7 @@ pub async fn follow(
     Query(link): Query<Followed>,
     device: Device,
 ) -> Result<Response, AuthError> {
-    auth.limit(device.address)?;
+    auth.limit_verify(device.address)?;
     let given = |text: Option<String>| text.filter(|text| !text.is_empty());
     let (Some(kind), Some(token)) = (given(link.kind), given(link.token)) else {
         return Err(AuthError::invalid("Verify requires a verification type and a token"));
@@ -485,7 +500,7 @@ pub async fn follow(
         Ok(Opened::Session(issued)) => vec![
             ("access_token", issued.access_token),
             ("expires_at", issued.expires_at.to_string()),
-            ("expires_in", auth.jwt_expiry.to_string()),
+            ("expires_in", issued.expires_in.to_string()),
             ("refresh_token", issued.refresh_token),
             ("token_type", "bearer".into()),
             ("type", kind),

@@ -1,15 +1,18 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, TimeDelta, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::audit::{Actor, whom};
 use super::error::AuthError;
+use super::hashes::Hash;
 use super::hooks::Point;
+use super::pages::{Page, paged};
 use super::sessions::Device;
 use super::sms::number;
 use super::{Admin, Auth, Input, Shared, pkce, sessions};
@@ -70,6 +73,8 @@ pub struct User {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub banned_until: Option<DateTime<Utc>>,
     pub is_anonymous: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deleted_at: Option<DateTime<Utc>>,
 }
 
 /// Every column [`User`] reads, with the gaps GoTrue may leave filled in.
@@ -83,7 +88,7 @@ macro_rules! select {
                coalesce(phone_change, '') as phone_change, phone_change_sent_at, confirmation_sent_at, confirmed_at, recovery_sent_at,
                last_sign_in_at, coalesce(raw_app_meta_data, '{}') as raw_app_meta_data,
                coalesce(raw_user_meta_data, '{}') as raw_user_meta_data, created_at, updated_at,
-               banned_until, is_anonymous
+               banned_until, is_anonymous, deleted_at
              from auth.users ",
             $rest
         )
@@ -103,6 +108,13 @@ impl User {
 
     pub async fn by_id(db: &mut PgConnection, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
         let user = sqlx::query_as(select!("where id = $1 and deleted_at is null"));
+        let user = user.bind(id).fetch_optional(&mut *db).await?;
+        Self::whole(db, user).await
+    }
+
+    /// Also one of whom nothing but a trace is left.
+    pub async fn trace(db: &mut PgConnection, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
+        let user = sqlx::query_as(select!("where id = $1"));
         let user = user.bind(id).fetch_optional(&mut *db).await?;
         Self::whole(db, user).await
     }
@@ -416,6 +428,55 @@ impl User {
         sessions::end(db, self.id, except).await
     }
 
+    /// Leaves the account, which other rows may refer to, with nothing that says whose it was. Whoever knows an
+    /// address can tell that it had this one, and nobody else.
+    async fn leave_a_trace(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+        if self.deleted_at.is_some() {
+            return Ok(());
+        }
+        macro_rules! hidden {
+            ($text:literal) => {
+                concat!(
+                    "translate(encode(sha256(convert_to(",
+                    $text,
+                    ", 'utf8')), 'base64'), '+/=', '-_')"
+                )
+            };
+        }
+        sqlx::query(concat!(
+            "update auth.users set email = ",
+            hidden!("id || coalesce(email, '')"),
+            ", phone = left(",
+            hidden!("id || coalesce(phone, '')"),
+            ", 15), email_change = ",
+            hidden!("id || email_change"),
+            ", phone_change = left(",
+            hidden!("id || coalesce(phone_change, '')"),
+            ", 15), encrypted_password = null, raw_app_meta_data = '{}', raw_user_meta_data = '{}',
+             deleted_at = now(), updated_at = now() where id = $1"
+        ))
+        .bind(self.id)
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(concat!(
+            "update auth.identities set identity_data = '{}', updated_at = now(), provider_id = ",
+            hidden!("user_id || provider || ':' || provider_id"),
+            " where user_id = $1"
+        ))
+        .bind(self.id)
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(
+            "with factors as (delete from auth.mfa_factors where user_id = $1)
+             delete from auth.webauthn_credentials where user_id = $1",
+        )
+        .bind(self.id)
+        .execute(&mut *db)
+        .await?;
+        self.forget_tokens(db).await?;
+        sessions::end(db, self.id, None).await
+    }
+
     /// Merges the way GoTrue does: a key given as null goes, the rest replace theirs. In one statement on the row as
     /// it is then, so that nobody's older copy undoes another's change.
     pub async fn merge_metadata(
@@ -668,11 +729,14 @@ pub async fn create(
     };
     let hash = match (body["password"].as_str(), body["password_hash"].as_str()) {
         (Some(password), _) if !password.is_empty() => {
-            auth.passwords.check(password)?;
+            auth.passwords.check(password).await?;
             Some(auth.passwords.hash(password).await)
         }
-        (_, Some(hash)) if hash.starts_with("$2") => Some(hash.to_owned()),
-        (_, Some(_)) => return Err(AuthError::invalid("password_hash must be a bcrypt hash")),
+        (_, Some(hash)) if !hash.is_empty() => {
+            let refused = |problem| AuthError::invalid(format!("password_hash: {problem}"));
+            Hash::read(hash).map_err(refused)?;
+            Some(hash.to_owned())
+        }
         _ => None,
     };
     let mut tx = auth.pool.begin().await?;
@@ -703,6 +767,9 @@ pub async fn create(
     let user = new.create(&mut tx).await?;
     set_ban(&mut tx, user.id, banned_until).await?;
     let user = user.reload(&mut tx).await?;
+    let mut traits = whom(&user);
+    traits["provider"] = json!(if email.is_some() { "email" } else { "phone" });
+    auth.note(&mut tx, Actor::Admin, "user_signedup", traits).await?;
     tx.commit().await?;
     Ok(Json(user).into_response())
 }
@@ -732,7 +799,7 @@ pub async fn read(
     Path(user): Path<String>,
 ) -> Result<Response, AuthError> {
     let mut db = auth.pool.acquire().await?;
-    let user = User::by_id(&mut db, id(&user)?).await?.ok_or_else(AuthError::no_user)?;
+    let user = User::trace(&mut db, id(&user)?).await?.ok_or_else(AuthError::no_user)?;
     Ok(Json(user).into_response())
 }
 
@@ -750,7 +817,7 @@ pub async fn update(
     };
     let hash = match body["password"].as_str().filter(|password| !password.is_empty()) {
         Some(password) => {
-            auth.passwords.check(password)?;
+            auth.passwords.check(password).await?;
             Some(auth.passwords.hash(password).await)
         }
         None => None,
@@ -811,6 +878,7 @@ pub async fn update(
         user.verify_identities(&mut tx).await?;
     }
     let user = user.reload(&mut tx).await?;
+    auth.note(&mut tx, Actor::Admin, "user_modified", whom(&user)).await?;
     tx.commit().await?;
     Ok(Json(user).into_response())
 }
@@ -821,75 +889,42 @@ pub async fn delete(
     Path(user): Path<String>,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
-    if body["should_soft_delete"].as_bool() == Some(true) {
-        return Err(AuthError::unsupported("Soft deletion"));
+    let mut tx = auth.pool.begin().await?;
+    let user = User::trace(&mut tx, id(&user)?).await?.ok_or_else(AuthError::no_user)?;
+    auth.note(&mut tx, Actor::Admin, "user_deleted", whom(&user)).await?;
+    if body["should_soft_delete"] == true {
+        user.leave_a_trace(&mut tx).await?;
+    } else {
+        let gone = sqlx::query("delete from auth.users where id = $1").bind(user.id);
+        gone.execute(&mut *tx).await?;
     }
-    let deleted = sqlx::query("delete from auth.users where id = $1")
-        .bind(id(&user)?)
-        .execute(&auth.pool)
-        .await?;
-    if deleted.rows_affected() == 0 {
-        return Err(AuthError::no_user());
-    }
+    tx.commit().await?;
     Ok(Json(json!({})).into_response())
 }
-
-#[derive(Deserialize)]
-pub struct Page {
-    page: Option<String>,
-    per_page: Option<String>,
-    filter: Option<String>,
-}
-
-const PER_PAGE: i64 = 50;
 
 pub async fn list(
     State(auth): Shared,
     _: Admin,
     Query(query): Query<Page>,
 ) -> Result<Response, AuthError> {
-    let number = |text: &Option<String>, default: i64| match text.as_deref() {
-        None | Some("") => Ok(default),
-        Some(text) => {
-            let number = text.parse::<u32>().ok().map(i64::from).filter(|number| *number > 0);
-            number.ok_or_else(|| AuthError::invalid("Bad Pagination Parameters"))
-        }
-    };
-    let (page, per_page) = (number(&query.page, 1)?, number(&query.per_page, PER_PAGE)?);
-    let filter = query.filter.unwrap_or_default();
+    let filter = query.filter.as_deref().unwrap_or_default();
     let mut tx = auth.pool.begin().await?;
     let total: i64 = sqlx::query_scalar(
         "select count(*) from auth.users where strpos(lower(coalesce(email, '')), lower($1)) > 0 or $1 = ''",
     )
-    .bind(&filter)
+    .bind(filter)
     .fetch_one(&mut *tx)
     .await?;
     let users: Vec<User> = sqlx::query_as(select!(
         "where strpos(lower(coalesce(email, '')), lower($1)) > 0 or $1 = ''
          order by created_at desc, id limit $2 offset $3"
     ))
-    .bind(&filter)
-    .bind(per_page)
-    .bind((page - 1) * per_page)
+    .bind(filter)
+    .bind(query.size()?)
+    .bind(query.start()?)
     .fetch_all(&mut *tx)
     .await?;
-
-    // auth-js reads the page numbers out of these.
-    let last = ((total + per_page - 1) / per_page).max(1);
-    let link = |page: i64, rel: &str| {
-        let filter = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("filter", &filter)
-            .finish();
-        let filter = if filter == "filter=" { String::new() } else { format!("{filter}&") };
-        format!("</admin/users?{filter}page={page}&per_page={per_page}>; rel=\"{rel}\"")
-    };
-    let mut links = vec![link(last, "last")];
-    if page < last {
-        links.insert(0, link(page + 1, "next"));
-    }
-    let headers = [(header::LINK.as_str(), links.join(", ")), ("x-total-count", total.to_string())];
-    let body = json!({ "users": users, "aud": "authenticated" });
-    Ok((headers, Json(body)).into_response())
+    paged("users", &query, total, json!({ "users": users, "aud": "authenticated" }))
 }
 
 #[cfg(test)]

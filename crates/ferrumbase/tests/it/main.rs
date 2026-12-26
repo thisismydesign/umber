@@ -17,6 +17,7 @@ mod oauth;
 mod realtime;
 mod rest;
 mod resumable;
+mod rules;
 mod s3;
 mod sms;
 mod storage;

@@ -8,11 +8,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+aes.workspace = true
+argon2.workspace = true
 axum.workspace = true
 base64.workspace = true
 bcrypt.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+ctr.workspace = true
 fast_image_resize.workspace = true
 futures-util.workspace = true
 gif.workspace = true
@@ -39,6 +42,7 @@ rand.workspace = true
 ring.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
+scrypt.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true

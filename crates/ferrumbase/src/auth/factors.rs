@@ -40,6 +40,11 @@ fn denied(code: &'static str, message: impl Into<String>) -> AuthError {
     AuthError::unprocessable(code, message)
 }
 
+fn guarded() -> AuthError {
+    let message = "AAL2 required to enroll a new factor";
+    AuthError::new(StatusCode::FORBIDDEN, "insufficient_aal", message)
+}
+
 impl Factor {
     /// The user's own, kept as it is until `db` is done.
     async fn of(db: &mut PgConnection, user: Uuid, id: &str) -> Result<Self, AuthError> {
@@ -176,8 +181,7 @@ pub async fn enroll(
         return Err(denied("too_many_enrolled_mfa_factors", message));
     }
     if verified && !aal2 {
-        let message = "AAL2 required to enroll a new factor";
-        return Err(AuthError::new(StatusCode::FORBIDDEN, "insufficient_aal", message));
+        return Err(guarded());
     }
     let id = Uuid::new_v4();
     sqlx::query(
@@ -289,11 +293,13 @@ fn address(device: &Device) -> String {
 /// Raises the session, and ends those of the user's that have not used a factor.
 pub async fn verify(
     State(auth): Shared,
-    SignedIn { user, session, .. }: SignedIn,
+    signed_in: SignedIn,
     Path(factor): Path<String>,
     device: Device,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
+    let SignedIn { user, session, .. } = &signed_in;
+    let session = *session;
     let by_password = sessions::by_password(&mut *auth.pool.acquire().await?, session).await?;
     if by_password {
         // Not those who are in by mail, or somebody with the password in the same house could keep them from a code.
@@ -304,11 +310,11 @@ pub async fn verify(
     tokio::time::sleep(wait).await;
     let mut wrong = false;
     let checked = async {
-        let approval = auth.asked(&user, &factor, &body).await?;
-        let check = || auth.check(&user, session, &factor, &device, &body, approval);
+        let approval = auth.asked(user, &factor, &body).await?;
+        let check = || auth.check(&signed_in, &factor, &device, &body, approval);
         if let Some(valid) = auth.tried(check).await? {
             wrong = !valid;
-            auth.heard(&user, &factor, &device, valid).await?;
+            auth.heard(user, &factor, &device, valid).await?;
         }
         auth.settle(&device, check).await
     };
@@ -379,8 +385,7 @@ impl Auth {
 
     async fn check(
         &self,
-        user: &User,
-        session: Uuid,
+        SignedIn { user, session, aal2 }: &SignedIn,
         factor: &str,
         device: &Device,
         body: &Value,
@@ -394,6 +399,13 @@ impl Auth {
             return Err(AuthError::invalid("Code needs to be non-empty"));
         }
         self.usable(&factor)?;
+        // One begun while there was no other yet, perhaps by somebody who had only the password.
+        if !factor.is_verified() && !aal2 {
+            let other = "select exists (select from auth.mfa_factors where user_id = $1 and status = 'verified')";
+            if sqlx::query_scalar(other).bind(user.id).fetch_one(&mut *tx).await? {
+                return Err(guarded());
+            }
+        }
         let challenge: Uuid = body["challenge_id"]
             .as_str()
             .and_then(|id| id.parse().ok())
@@ -494,7 +506,7 @@ impl Auth {
         .execute(&mut *tx)
         .await?;
         let user = user.reload(&mut tx).await?;
-        let issued = self.raise(&mut tx, user, session, &factor, device).await?;
+        let issued = self.raise(&mut tx, user, *session, &factor, device).await?;
         Ok((tx, issued))
     }
 }

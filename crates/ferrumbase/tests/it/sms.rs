@@ -11,6 +11,8 @@ use ferrumbase_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY, until};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::factors;
+
 const PASSWORD: &str = "a long password";
 const ADA: &str = "15550100001";
 
@@ -817,4 +819,69 @@ async fn sends_one_person_one_message_at_a_time() {
     let (first, second) = tokio::join!(change("15550200000"), meanwhile);
     assert_eq!(first.status, StatusCode::OK);
     assert_eq!(refusal(&second), refused(429, "over_sms_send_rate_limit"));
+}
+
+/// Somebody in by password, whom a second factor may raise.
+struct Session<'a> {
+    app: &'a App,
+    gateway: &'a Gateway,
+    token: String,
+    refresh: String,
+}
+
+impl<'a> Session<'a> {
+    async fn new(app: &'a App, gateway: &'a Gateway) -> Self {
+        let body = json!({ "email": "ada@x.test", "password": PASSWORD });
+        let mut session = Self { app, gateway, token: String::new(), refresh: String::new() };
+        session.take(&post(app, "/token?grant_type=password", body).await.json());
+        session
+    }
+
+    fn take(&mut self, answer: &Value) {
+        self.token = answer["access_token"].as_str().unwrap().into();
+        self.refresh = answer["refresh_token"].as_str().unwrap().into();
+    }
+
+    async fn ask(&self, method: &str, path: &str, body: Value) -> Answer {
+        let call = self.app.call(method, &format!("/auth/v1/factors{path}"));
+        call.key(PUBLISHABLE_KEY).token(&self.token).json(body).send().await
+    }
+
+    /// An id, and the secret of an app.
+    async fn enroll(&self, kind: &str) -> (String, String) {
+        let body = json!({ "factor_type": kind, "friendly_name": kind, "phone": ADA });
+        let made = self.ask("POST", "", body).await.json();
+        let secret = made["totp"]["secret"].as_str().unwrap_or_default();
+        (made["id"].as_str().unwrap().into(), secret.into())
+    }
+
+    async fn finish(&mut self, (id, secret): &(String, String)) -> Answer {
+        let challenge = self.ask("POST", &format!("/{id}/challenge"), json!({})).await.json();
+        let app = !secret.is_empty();
+        let code = if app { factors::code(secret, 0) } else { self.gateway.code() };
+        let body = json!({ "challenge_id": challenge["id"], "code": code });
+        let answer = self.ask("POST", &format!("/{id}/verify"), body).await;
+        if answer.status == StatusCode::OK {
+            self.take(&answer.json());
+        }
+        answer
+    }
+}
+
+#[tokio::test]
+async fn finishes_no_factor_past_the_one_there_is() {
+    let gateway = Gateway::open().await;
+    for (pending, owners) in [("totp", "phone"), ("phone", "totp")] {
+        let app = gateway.app(&[], |_| {}).await;
+        app.context.create_user("ada@x.test", PASSWORD).await.unwrap();
+        let begun = Session::new(&app, &gateway).await.enroll(pending).await;
+        let mut ada = Session::new(&app, &gateway).await;
+        let own = ada.enroll(owners).await;
+        assert_eq!(ada.finish(&own).await.status, StatusCode::OK);
+        let mut thief = Session::new(&app, &gateway).await;
+        let answer = thief.finish(&begun).await;
+        assert_eq!(refusal(&answer), refused(403, "insufficient_aal"), "{pending}");
+        // Who has used theirs may have several.
+        assert_eq!(ada.finish(&begun).await.status, StatusCode::OK, "{pending}");
+    }
 }

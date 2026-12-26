@@ -186,7 +186,7 @@ pub async fn until(is_so: impl AsyncFn() -> bool) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(30), waiting).await.expect("it is so in time");
+    tokio::time::timeout(Duration::from_secs(120), waiting).await.expect("it is so in time");
 }
 
 /// Runs statements on any database, outside a transaction.

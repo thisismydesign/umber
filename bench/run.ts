@@ -1,7 +1,8 @@
 // Measures Supabase and each combination of backends on one machine: `node bench/run.ts [target…]`.
-// Writes bench/results.json. Needs Docker, the Supabase CLI, a release build, and sudo to read other users' memory.
+// Writes bench/results.json. Needs Docker, the Supabase CLI, a release build and, for Supabase's targets, sudo to read
+// other users' memory.
 
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,23 +27,29 @@ const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const mib = (bytes: number) => Math.round((bytes / 1024 / 1024) * 10) / 10;
 
-/** A process's share of memory, counting what it shares with others in proportion. */
-function pss(pid: number) {
-  try {
-    const rollup = sh("sudo", "-n", "cat", `/proc/${pid}/smaps_rollup`);
-    return Number(/^Pss:\s+(\d+)/m.exec(rollup)?.[1] ?? 0) * 1024;
-  } catch {
-    return 0; // It ended meanwhile.
-  }
-}
-const containerPids = (name: string) =>
-  sh("docker", "top", name, "-eo", "pid").split("\n").slice(1).map(Number);
+/** Shares of memory, counting what processes share with others in proportion. */
+const pss = (rollups: string) =>
+  [...rollups.matchAll(/^Pss:\s+(\d+)/gm)].reduce((sum, [, kib]) => sum + Number(kib) * 1024, 0);
+const memoryOf = (pids: number[], ...as: string[]) => {
+  const [command, ...args] = [...as, "cat", "--"];
+  const files = pids.map((pid) => `/proc/${pid}/smaps_rollup`);
+  // One may have ended meanwhile, which is no reason to leave out the others.
+  const { stdout } = spawnSync(command, [...args, ...files], { encoding: "utf8" });
+  return pss(stdout);
+};
+/** Of another user's processes. */
+const containerMemory = (name: string) =>
+  memoryOf(sh("docker", "top", name, "-eo", "pid").split("\n").slice(1).map(Number), "sudo", "-n");
+/** PostgreSQL's, as its own user in its container. */
+const postgresMemory = (name: string) =>
+  pss(sh("docker", "exec", "-u", "postgres", name, "sh", "-c",
+    "cat /proc/[0-9]*/smaps_rollup 2>/dev/null || true")); // prettier-ignore
 
 type Target = {
   stack: Stack;
   startSeconds: number;
-  /** Processes by part; `postgres` is reported apart. */
-  parts: () => Record<string, number[]>;
+  /** Bytes in memory by part; `postgres` is reported apart. */
+  memory: () => Record<string, number>;
   download: Record<string, number>;
   installed: Record<string, number>;
   stop: () => Promise<void>;
@@ -114,7 +121,8 @@ async function supabase(full: boolean): Promise<Target> {
   return {
     stack,
     startSeconds,
-    parts: () => Object.fromEntries(containers.map(([name]) => [part(name), containerPids(name)])),
+    memory: () =>
+      Object.fromEntries(containers.map(([name]) => [part(name), containerMemory(name)])),
     ...imageSizes(containers.map(([, image]) => image)),
     stop: async () => void (await cli("stop", "--no-backup")),
   };
@@ -123,7 +131,7 @@ async function supabase(full: boolean): Promise<Target> {
 async function ferrumbase(backend: Backend): Promise<Target> {
   const container = "ferrumbase-bench-postgres";
   sh("docker", "run", "-d", "--name", container, "-p", "127.0.0.1:26500:5432",
-    "-e", "POSTGRES_PASSWORD=postgres", POSTGRES); // prettier-ignore
+    "-e", "POSTGRES_PASSWORD=postgres", POSTGRES, "-c", "wal_level=logical"); // prettier-ignore
   process.env.TEST_DATABASE_URL = "postgres://postgres:postgres@127.0.0.1:26500/postgres";
   // The image starts the server twice, so only the TCP port says it is the lasting one.
   const ready = async () => {
@@ -156,9 +164,11 @@ async function ferrumbase(backend: Backend): Promise<Target> {
   return {
     stack,
     startSeconds,
-    parts: () => ({
-      ...Object.fromEntries(Object.entries(stack.processes).map(([name, pid]) => [name, [pid]])),
-      postgres: containerPids(container),
+    memory: () => ({
+      ...Object.fromEntries(
+        Object.entries(stack.processes).map(([name, pid]) => [name, memoryOf([pid])]),
+      ),
+      postgres: postgresMemory(container),
     }),
     download: { ...Object.fromEntries(packed), ...postgres.download },
     installed: { ...Object.fromEntries(sizes), ...postgres.installed },
@@ -168,14 +178,6 @@ async function ferrumbase(backend: Backend): Promise<Target> {
     },
   };
 }
-
-const memory = (target: Target) =>
-  Object.fromEntries(
-    Object.entries(target.parts()).map(([part, pids]) => [
-      part,
-      pids.reduce((sum, pid) => sum + pss(pid), 0),
-    ]),
-  );
 
 type Load = {
   path: string;
@@ -262,12 +264,12 @@ async function bench(name: string) {
   try {
     const loads = await workloads(target.stack);
     await sleep(15_000);
-    const idle = memory(target);
+    const idle = target.memory();
     const peak: Record<string, number> = {};
     let loading = true;
     const watching = (async () => {
       while (loading) {
-        for (const [part, bytes] of Object.entries(memory(target)))
+        for (const [part, bytes] of Object.entries(target.memory()))
           peak[part] = Math.max(peak[part] ?? 0, bytes);
         await sleep(500);
       }

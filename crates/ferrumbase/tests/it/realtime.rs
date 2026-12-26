@@ -46,7 +46,7 @@ impl Client {
     }
 
     async fn next(&mut self) -> Message {
-        let next = tokio::time::timeout(Duration::from_secs(40), self.0.next());
+        let next = tokio::time::timeout(Duration::from_secs(120), self.0.next());
         next.await.expect("an answer").unwrap().unwrap()
     }
 

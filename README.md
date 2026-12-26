@@ -32,7 +32,7 @@ app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 - **Jobs, queues, webhooks, secrets** — what `pg_cron`, `pgmq`, `pg_net` and Supabase's vault do, on a PostgreSQL that has no such extensions.
 - **Database** — turns a plain PostgreSQL into one Supabase migrations run on.
 
-Idle, it takes 10 MiB beside PostgreSQL's 61, where a trimmed local Supabase takes 371 beside 80; [Benchmarks](docs/benchmarks.md) has the rest, and what it costs. [Compatibility](docs/compatibility.md) lists what is covered, what is not, and what differs.
+Idle, it takes 18 MiB beside PostgreSQL's 55, where a trimmed local Supabase takes 371 beside 80; [Benchmarks](docs/benchmarks.md) has the rest, and what it costs. [Compatibility](docs/compatibility.md) lists what is covered, what is not, and what differs.
 
 ## Running it
 

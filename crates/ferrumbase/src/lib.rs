@@ -29,6 +29,7 @@ mod meta;
 mod notices;
 mod plain_urls;
 mod proxy;
+mod readers;
 mod realtime;
 mod rest;
 mod signing;
@@ -36,6 +37,7 @@ mod storage;
 mod studio;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -246,9 +248,12 @@ impl Ferrumbase {
             let background = self.background.clone();
             let sockets = connections.clone();
             let (asked, stopping) = tokio::sync::oneshot::channel();
+            let ends = Arc::new(AtomicBool::new(false));
+            let listener = PlainUrls { listener, stopping: ends.clone() };
             let grace = Duration::from_secs(self.shutdown_grace.into());
             let stop = async move {
                 stopped.await;
+                ends.store(true, Ordering::Relaxed);
                 let deadline = Instant::now() + grace;
                 // Functions first, since what they are doing may need the rest of this server. The rest needs some time after.
                 let soon = deadline - grace / 10;
@@ -268,7 +273,7 @@ impl Ferrumbase {
             };
             let service =
                 self.router().layer(from_fn(measure)).into_make_service_with_connect_info::<Peer>();
-            let serving = axum::serve(PlainUrls(listener), service).with_graceful_shutdown(stop);
+            let serving = axum::serve(listener, service).with_graceful_shutdown(stop);
             tokio::select! {
                 served = serving.into_future() => served?,
                 () = overdue => tracing::warn!("gave up on requests still under way"),

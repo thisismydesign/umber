@@ -25,10 +25,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: scripts/clean-machine.sh target/release/ferrumbase
+      - run: |
+          mkdir release && cp target/release/ferrumbase LICENSE THIRD-PARTY.md release/
+          scripts/licences.sh > release/LICENCES-OF-CRATES.txt
       - uses: actions/upload-artifact@v7
         with:
           name: ferrumbase-x86_64-linux
-          path: target/release/ferrumbase
+          path: release/
 
   # That the tests are right, by asking Supabase the same; the server with GoTrue or PostgREST behind it; GraphQL and
   # the schema compared with Supabase's; and a move from there to here with the documented script.

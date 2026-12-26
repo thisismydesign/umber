@@ -158,6 +158,7 @@ Neither needs anything that is missing here.
 
 - A request without an API key is refused with `401`, as hosted Supabase does; the local stack lets it through.
 - The REST API's description needs a secret key.
+- A client that takes less than 128 KiB of an answer in a minute is cut off, sooner while memory is short; see [Deploy](deploy.md#what-it-needs). The gateway before Supabase cuts off one that takes nothing for a minute.
 - `PATCH` and `DELETE` without a filter answer `400` with code `21000`, as Supabase's `safeupdate` has it, for every role.
 - Object names may not have empty, `.` or `..` parts, or parts over 255 bytes. Supabase takes a name that ends in `/`.
 - A resumable upload lasts `FERRUMBASE_RESUMABLE_EXPIRY`, a day unless set, and says so in `Upload-Expires`. What all of them may take on disk is limited, for one caller too; past that they are refused with `429`, and one that nobody has touched for a while may make way. [Deploy](deploy.md) has the figures.

@@ -12,7 +12,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 
 use axum::body::HttpBody;
@@ -25,14 +25,20 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::proxy::is_websocket;
+use crate::readers::{self, Own, Pace, counted};
 
-pub struct PlainUrls(pub TcpListener);
+pub struct PlainUrls {
+    pub listener: TcpListener,
+    /// Whether the server is to stop.
+    pub stopping: Arc<AtomicBool>,
+}
 
-/// Who is at the other end, and where to report how long their request's body is.
+/// Who is at the other end, and where to report how long their request's body is and what is held for them.
 #[derive(Clone)]
 pub struct Peer {
     pub address: SocketAddr,
     seen: Arc<Seen>,
+    own: Own,
 }
 
 /// What hyper has made of a connection so far.
@@ -63,7 +69,7 @@ pub async fn measure(
     let length = request.body().size_hint().exact();
     let length = length.filter(|_| !is_websocket(request.headers()));
     peer.seen.request(length.unwrap_or(UNKNOWN));
-    next.run(request).await
+    counted(next.run(request).await, peer.own)
 }
 
 impl Listener for PlainUrls {
@@ -71,20 +77,24 @@ impl Listener for PlainUrls {
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        let (stream, address) = Listener::accept(&mut self.0).await;
+        let (stream, address) = Listener::accept(&mut self.listener).await;
         // Answers are written whole, so waiting to fill a packet only delays them.
         let _ = stream.set_nodelay(true);
-        (PlainUrlStream::new(stream), address)
+        // Or the system would take megabytes ahead of a slow client, and not say for minutes that it reads.
+        #[cfg(target_os = "linux")]
+        let _ = socket2::SockRef::from(&stream).set_tcp_notsent_lowat(readers::UNSENT);
+        (PlainUrlStream::new(stream, Pace::new(self.stopping.clone())), address)
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
-        self.0.local_addr()
+        self.listener.local_addr()
     }
 }
 
 impl Connected<IncomingStream<'_, PlainUrls>> for Peer {
     fn connect_info(stream: IncomingStream<'_, PlainUrls>) -> Self {
-        Self { address: *stream.remote_addr(), seen: stream.io().seen.clone() }
+        let (seen, own) = (stream.io().seen.clone(), stream.io().pace.own.clone());
+        Self { address: *stream.remote_addr(), seen, own }
     }
 }
 
@@ -93,6 +103,7 @@ const MAX_LINE: usize = 64 * 1024;
 
 pub struct PlainUrlStream<S> {
     stream: S,
+    pace: Pace,
     seen: Arc<Seen>,
     /// Requests whose first line was found.
     started: u64,
@@ -109,9 +120,10 @@ pub struct PlainUrlStream<S> {
 }
 
 impl<S> PlainUrlStream<S> {
-    fn new(stream: S) -> Self {
+    fn new(stream: S, pace: Pace) -> Self {
         Self {
             stream,
+            pace,
             seen: Arc::default(),
             started: 1,
             line: Some(vec![]),
@@ -243,7 +255,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PlainUrlStream<S> {
         context: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(context, bytes)
+        let written = Pin::new(&mut self.stream).poll_write(context, bytes);
+        self.pace.watch(context, written)
     }
 
     fn poll_write_vectored(
@@ -251,7 +264,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PlainUrlStream<S> {
         context: &mut Context<'_>,
         slices: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write_vectored(context, slices)
+        let written = Pin::new(&mut self.stream).poll_write_vectored(context, slices);
+        self.pace.watch(context, written)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -275,7 +289,7 @@ mod tests {
     /// What hyper would read of `chunks`, reporting a body of `body` bytes for each head that has arrived.
     async fn read(chunks: &[&str], body: u64) -> String {
         let (mut client, server) = duplex(1 << 20);
-        let mut server = PlainUrlStream::new(server);
+        let mut server = PlainUrlStream::new(server, Pace::default());
         let mut all = String::new();
         let mut reported = 0;
         for chunk in chunks {
@@ -357,13 +371,21 @@ mod tests {
     async fn listens_where_it_was_told() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        assert_eq!(PlainUrls(listener).local_addr().unwrap(), address);
+        let mut listener = PlainUrls { listener, stopping: Arc::default() };
+        assert_eq!(listener.local_addr().unwrap(), address);
+        let _client = TcpStream::connect(address).await.unwrap();
+        let (server, _) = listener.accept().await;
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            socket2::SockRef::from(&server.stream).tcp_notsent_lowat().unwrap(),
+            readers::UNSENT
+        );
     }
 
     #[tokio::test]
     async fn writes_straight_through() {
         let (mut client, server) = duplex(64);
-        let mut server = PlainUrlStream::new(server);
+        let mut server = PlainUrlStream::new(server, Pace::default());
         server.write_all(b"one ").await.unwrap();
         let slices = [io::IoSlice::new(b"two")];
         let written = server.write_vectored(&slices).await.unwrap();

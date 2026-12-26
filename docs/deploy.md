@@ -10,6 +10,11 @@
 - What those figures rest on is `MALLOC_TRIM_THRESHOLD_=131072`, without which glibc keeps memory that was given back: bursts then came to 1.4 GiB, of which 500 MiB stayed. `ferrumbase serve` restarts itself once to have it. Two cases do without:
   - An application on the library, which SHOULD be started with it.
   - A binary with capabilities of its own (`setcap`), from which the loader takes the variable away. To listen on a port below 1024, let the service manager give the right instead, as systemd's `AmbientCapabilities=CAP_NET_BIND_SERVICE` does.
+- An answer from the database is in memory until its client has it, so clients that do not read are cut off:
+  - One that takes less than 128 KiB of an answer in a minute, some 2 kB a second, whatever the answer. A download goes on where it was with a `Range`.
+  - While more than 128 MiB of answers wait together, those with the most waiting get ten seconds for as much, 13 kB a second, and the others twenty. A pause as long is then enough.
+  - This limits how long memory is held, not how much: how many may ask at once is for what stands before the server to say. The log tells every ten seconds how many were cut off, if any.
+  - An application that serves `Ferrumbase::router()` itself has to see to this.
 
 ## From nothing
 
@@ -150,7 +155,7 @@ WantedBy=multi-user.target
 | `FERRUMBASE_STUDIO` | `false` | Serves [the dashboard](#dashboard) at `/studio/` |
 | `FERRUMBASE_MAX_ROWS` | `1000` | Per response; `0` is no limit |
 | `FERRUMBASE_MAX_CONNECTIONS` | `10` | Per database role |
-| `FERRUMBASE_SHUTDOWN_GRACE` | `30` | Seconds the requests under way, and functions' work in the background, have to finish once the server is asked to stop. It takes no new calls to functions then, and closes once they are done. What stops it SHOULD wait longer; `docker stop` waits 10 |
+| `FERRUMBASE_SHUTDOWN_GRACE` | `30` | Seconds the requests under way, and functions' work in the background, have to finish once the server is asked to stop. It takes no new calls to functions then, and closes once they are done. What stops it SHOULD wait longer; `docker stop` waits 10. Clients that take less than 64 KiB of an answer in five seconds are not waited for |
 | `FERRUMBASE_NET_PRIVATE_ADDRESSES` | `true` | Whether `net.http_*` and webhooks may reach this machine and private networks; see [Requests and jobs of the database](#requests-and-jobs-of-the-database) |
 | `FERRUMBASE_STORAGE_DIR` | `storage` | Object contents |
 | `FERRUMBASE_FILE_SIZE_LIMIT` | 50 MiB | Bytes |

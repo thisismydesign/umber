@@ -1,0 +1,82 @@
+name: Full
+
+# Started by hand, before a release or after a change of a pinned version: `gh workflow run full.yml`.
+on: workflow_dispatch
+
+env:
+  CARGO_TERM_COLOR: always
+  TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+  # Docker Hub and Supabase's own registry throttle more.
+  SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
+
+jobs:
+  # The binary to publish, tried in PostgreSQL's own image with nothing else in it. Built on the oldest runner, since
+  # it runs on any glibc at least as new as the one it was built with.
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p ferrumbase-server
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: scripts/clean-machine.sh target/release/ferrumbase
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ferrumbase-x86_64-linux
+          path: target/release/ferrumbase
+
+  # That the tests are right, by asking Supabase the same; the server with GoTrue or PostgREST behind it; GraphQL and
+  # the schema compared with Supabase's; and a move from there to here with the documented script.
+  supabase:
+    needs: release
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ferrumbase-x86_64-linux
+          path: target/release
+      - run: chmod +x target/release/ferrumbase
+      - run: scripts/fetch-services.sh
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version-file: .tool-versions
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.122.0
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run compat gotrue_postgrest
+      - run: pnpm run compat postgrest
+      - run: pnpm run compat:graphql
+      - run: pnpm run compat:meta
+      # GHCR throttles pulls now and then; images pulled before that stay, so a retry finishes the rest.
+      - run: |
+          for attempt in 1 2 3; do
+            supabase start --workdir compat -x studio,logflare,vector,supavisor,mailpit && exit 0
+            sleep $((attempt * 30))
+          done
+          exit 1
+      - run: pnpm run compat supabase
+      - run: supabase stop --workdir compat --no-backup
+      # pg_dump must be as new as the server it reads.
+      - run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+      - run: pnpm run compat:import

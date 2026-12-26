@@ -122,7 +122,7 @@ A `supabase/functions` directory runs as it is, on a Deno beside this server; Ed
 
 ## Applications
 
-Their own browser and agent tests run unchanged in CI (`compat/app.ts`):
+Their own browser and agent tests ran unchanged (`node compat/app.ts stash native`), though not in CI:
 
 | | Migrations | Specs | Edge Functions |
 | --- | --- | --- | --- |

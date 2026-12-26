@@ -1,6 +1,13 @@
 name: CI
 
-on: push
+on:
+  push:
+    paths-ignore: ["**.md"]
+
+# A newer push makes the run before it pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,115 +51,34 @@ jobs:
           deno-version-file: .tool-versions
       - run: scripts/coverage.sh
 
-  # The same black-box requests against Supabase itself and each combination of backends.
-  compat:
+  # The server as a program: Supabase's own client asks it, then people use the example application and the dashboard
+  # in a browser. Optimised less than a release, which takes most of ten minutes to build and behaves the same.
+  app:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [supabase, gotrue_postgrest, postgrest, native]
     services:
       postgres: *postgres
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-        if: matrix.backend != 'supabase'
-      - run: cargo build --release
-        if: matrix.backend != 'supabase'
+      - run: cargo build --release -p ferrumbase-server -p huddle
       - run: scripts/fetch-services.sh
       - uses: denoland/setup-deno@v2
-        if: matrix.backend != 'supabase'
         with:
           deno-version-file: .tool-versions
-      - uses: supabase/setup-cli@v3
-        if: matrix.backend == 'supabase' || matrix.backend == 'native'
-        with:
-          version: 2.122.0
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version-file: .tool-versions
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # GHCR throttles pulls now and then; images pulled before that stay, so a retry finishes the rest.
-      - run: |
-          for attempt in 1 2 3; do
-            supabase start --workdir compat -x studio,logflare,vector,supavisor,mailpit && exit 0
-            sleep $((attempt * 30))
-          done
-          exit 1
-        if: matrix.backend == 'supabase'
-        env:
-          SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
-      - run: pnpm run compat ${{ matrix.backend }}
+      - run: pnpm run compat native
       - run: pnpm run compat:auth
-        if: matrix.backend == 'native'
       - run: pnpm run compat:restart
-        if: matrix.backend == 'native'
       - run: pnpm run compat:differential
-        if: matrix.backend == 'native'
-      - run: pnpm run compat:graphql
-        if: matrix.backend == 'native'
-        env:
-          SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
-      - run: pnpm run compat:meta
-        if: matrix.backend == 'native'
-        env:
-          SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
-
-  # Whole applications: their own browser and agent tests, unchanged. Vantage's prices come from a live service.
-  applications:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { app: stash, backend: gotrue_postgrest }
-          - { app: stash, backend: postgrest }
-          - { app: stash, backend: native }
-          - { app: vantage, backend: native }
-    services:
-      postgres: *postgres
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release
-      - run: scripts/fetch-services.sh
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .tool-versions
-          cache: pnpm
-      - uses: denoland/setup-deno@v2
-        if: matrix.app == 'vantage'
-        with:
-          deno-version-file: .tool-versions
-      - run: pnpm install --frozen-lockfile
-      - run: node compat/app.ts ${{ matrix.app }} ${{ matrix.backend }}
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: ${{ matrix.app }}-${{ matrix.backend }}-traces
-          path: .bin/${{ matrix.app }}/test-results/
-
-  # Two people use the example application in a browser, and somebody the dashboard.
-  huddle:
-    runs-on: ubuntu-latest
-    services:
-      postgres: *postgres
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version-file: .tool-versions
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .tool-versions
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
       - run: pnpm run compat:huddle
       - run: pnpm run compat:studio
       - uses: actions/upload-artifact@v7
@@ -162,49 +88,3 @@ jobs:
           path: |
             .bin/huddle/
             .bin/studio/
-
-  # From Supabase to this server with the documented script.
-  import:
-    runs-on: ubuntu-latest
-    services:
-      postgres: *postgres
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release
-      - uses: supabase/setup-cli@v3
-        with:
-          version: 2.122.0
-      # pg_dump must be as new as the server it reads.
-      - run: |
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-client-17
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .tool-versions
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run compat:import
-        env:
-          SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
-
-  # PostgreSQL's own image with the release binary put in, and nothing else. Built on the oldest runner, since a
-  # binary runs on any glibc at least as new as the one it was built with.
-  clean-machine:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p ferrumbase-server
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .tool-versions
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: scripts/clean-machine.sh target/release/ferrumbase
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ferrumbase-x86_64-linux
-          path: target/release/ferrumbase

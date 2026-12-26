@@ -47,6 +47,7 @@ pnpm run compat:huddle                         # two people use examples/huddle 
 pnpm run compat:studio                         # somebody uses the dashboard in a browser; screenshots in .bin/studio
 pnpm run compat:import                         # moving an application over from Supabase
 scripts/clean-machine.sh                       # the suite on a machine with PostgreSQL and the binary alone
+gh workflow run full.yml                       # what no push runs: Supabase itself, GoTrue and PostgREST behind, the import, the release
 node bench/run.ts                              # see docs/benchmarks.md
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
 node compat/app.ts stash native                    # Stash's own Playwright specs against examples/stash; `vantage` too, with Deno

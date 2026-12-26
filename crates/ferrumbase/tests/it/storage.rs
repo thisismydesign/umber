@@ -662,7 +662,7 @@ async fn names_what_it_does_not_support() {
         let call = app.call("GET", &format!("/storage/v1{path}"));
         call.key(SECRET_KEY).send().await
     };
-    for path in ["/iceberg/v1", "/vector/a"] {
+    for path in ["/iceberg/v1", "/vector/a", "/cdn/a/b"] {
         assert_eq!(ask(path).await.status, StatusCode::NOT_IMPLEMENTED);
     }
     assert_eq!(ask("/none").await.status, StatusCode::NOT_FOUND);

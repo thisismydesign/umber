@@ -16,6 +16,7 @@
 ```bash
 # Or any PostgreSQL; wal_level is only for clients that watch tables.
 docker run -d --name pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 postgres:17 -c wal_level=logical
+until docker exec pg pg_isready -qh 127.0.0.1; do sleep 1; done
 export ADMIN_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
 export DATABASE_URL=postgres://authenticator:$(openssl rand -hex 16)@127.0.0.1:5432/postgres
 set -a; eval "$(ferrumbase keys)"; set +a
@@ -31,7 +32,7 @@ The API is at `http://127.0.0.1:8000`; give a client that and the publishable ke
 2. `ferrumbase migrate <directory>` prepares the database, then applies the directory's migrations, `<version>_<name>.sql`, in order. Run it again after adding one. It keeps the Supabase CLI's ledger, so `supabase db push --db-url` works on the same database.
 3. `ferrumbase serve`.
 
-`migrate` needs `ADMIN_DATABASE_URL`; `serve` SHOULD NOT have it.
+`migrate` needs `ADMIN_DATABASE_URL` beside `DATABASE_URL`, and `FERRUMBASE_ENCRYPTION_KEYS` where a migration keeps a secret in the vault. `serve` SHOULD NOT have the first.
 
 ## As a service
 
@@ -91,7 +92,7 @@ WantedBy=multi-user.target
 | `FERRUMBASE_JWT_EXPIRY` | `3600` | Seconds an access token lasts |
 | `FERRUMBASE_REFRESH_REUSE_INTERVAL` | `10` | Seconds a used refresh token still answers |
 | `FERRUMBASE_OTP_EXPIRY` | `3600` | Seconds a one-time token lasts |
-| `FERRUMBASE_OTP_LENGTH` | `6` | Digits of a one-time code, up to 10 |
+| `FERRUMBASE_OTP_LENGTH` | `6` | Digits of a one-time code, 6 to 10 |
 | `FERRUMBASE_MIN_PASSWORD_LENGTH` | `8` | |
 | `FERRUMBASE_PASSWORD_REQUIREMENTS` | | `letters_digits`, `lower_upper_letters_digits` or `lower_upper_letters_digits_symbols`: one of each, as `password_requirements` in `config.toml`. Whoever has a password that is not good enough still signs in with it, and the answer says so in `weak_password` |
 | `FERRUMBASE_LEAKED_PASSWORDS` | `false` | `true` refuses passwords that [Have I Been Pwned](https://haveibeenpwned.com/Passwords) knows, at each sign-in too. It is told the first five digits of a hash, and has five seconds to answer; without one the password passes, or with `fail_closed` is refused with `500`. Needs the system's CA certificates |
@@ -228,7 +229,7 @@ With one of these variables people may sign up and in by phone number.
 | `FERRUMBASE_SMS_AUTOCONFIRM` | `false` | Numbers count as confirmed at sign-up, without a message |
 | `FERRUMBASE_SMS_TEMPLATE`, `FERRUMBASE_MFA_PHONE_TEMPLATE` | `Your code is {{ .Code }}` | |
 | `FERRUMBASE_SMS_OTP_EXPIRY` | `60` | Seconds a code lasts; Twilio Verify's last ten minutes |
-| `FERRUMBASE_SMS_OTP_LENGTH` | `6` | Digits of a code, up to 10 |
+| `FERRUMBASE_SMS_OTP_LENGTH` | `6` | Digits of a code, 6 to 10 |
 | `FERRUMBASE_SMS_FREQUENCY` | `60` | Seconds before the same user gets another message |
 | `FERRUMBASE_SMS_RATE_LIMIT` | `30` | Messages an hour, to anyone; `0` is no limit |
 | `FERRUMBASE_SMS_NUMBER_LIMIT` | `5` | Messages an hour to one number, and twice as many to a thousand numbers in a row; as many again for whoever has shown that it is theirs, so that no stranger uses up the codes to their second factor; `0` is no limit |
@@ -363,7 +364,7 @@ It reads the database `ADMIN_DATABASE_URL` names, and the schemas in `FERRUMBASE
 
 ## Connections
 
-The server logs in as `authenticator`, `supabase_auth_admin` and, for jobs, `ferrumbase_cron`, all at the address in `DATABASE_URL`. It keeps one connection to be told of changes, and takes others as they are needed: up to `FERRUMBASE_MAX_CONNECTIONS` for each of the first two, and one for each job that runs.
+The server logs in as `authenticator`, `supabase_auth_admin` and, for jobs, `ferrumbase_cron`, all at the address in `DATABASE_URL`. It keeps one connection to be told of changes, and takes others as they are needed: up to `FERRUMBASE_MAX_CONNECTIONS` for each of the first two, one for each job that runs, one while anybody has a channel open and two more while anybody watches a table. `/pg` takes up to five as the login of `FERRUMBASE_META_DATABASE_URL`.
 
 A connection pooler in between MUST keep a connection with its client for the whole session: PgBouncer's `session` mode, or Supavisor on port 5432. In `transaction` mode notices do not arrive, so neither schema changes, requests nor jobs are noticed. PgBouncer also has to know all three logins.
 

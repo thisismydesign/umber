@@ -35,7 +35,7 @@ client ── /auth/v1 ──────┐
 
 ### Unknown means refused
 
-- An unsupported route answers `501` and names itself. It never answers something close.
+- What Supabase has and this server leaves out answers `501` and names itself; a path that neither has is a `404`. Nothing answers something close.
 
 ## Decisions
 

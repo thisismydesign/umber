@@ -231,7 +231,11 @@ const READ_OUT: Duration = Duration::from_secs(30);
 /// Names what is left out on purpose, so a client's developer does not go looking for a typo.
 async fn fallback(request: Request) -> Response {
     let path = request.uri().path();
-    let unsupported = [("/iceberg", "Analytics buckets"), ("/vector", "Vector buckets")];
+    let unsupported = [
+        ("/iceberg", "Analytics buckets"),
+        ("/vector", "Vector buckets"),
+        ("/cdn", "Purging a cache"),
+    ];
     for (prefix, what) in unsupported {
         if path.starts_with(prefix) {
             return StorageError::unsupported(what).into_response();

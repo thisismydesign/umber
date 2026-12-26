@@ -21,7 +21,7 @@ app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 ## What it does
 
 - **Gateway** — one address, publishable and secret keys, CORS.
-- **Auth** — `/auth/v1`: passwords, sessions, one-time links, PKCE, mail, guests, authenticator apps, passkeys, wallets, captcha, signing in with Google, GitHub and others, signing keys, hooks and user administration.
+- **Auth** — `/auth/v1`: passwords, sessions, one-time links, PKCE, mail, phones, guests, authenticator apps, passkeys, wallets, captcha, signing in with Google, GitHub and others, other applications signing in with it, signing keys, hooks and user administration.
 - **Data** — `/rest/v1`: PostgREST's dialect, with row security, embedding, functions and an OpenAPI description.
 - **GraphQL** — `/graphql/v1`: collections, relationships and mutations as pg_graphql makes them, on a plain PostgreSQL.
 - **Storage** — `/storage/v1` on local disk: private and public buckets, signed links, resumable uploads, image transformation, S3, row security.

@@ -31,7 +31,7 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `FERRUMBASE_JWT_KEYS` |
 | Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `send_sms`, `before_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
 | Hook `after_user_created` | refused at start |
-| Other providers, changing them while the server runs, an invitation accepted with one | refused |
+| Other providers, changing them while the server runs (`admin.customProviders`), an invitation accepted with one, an administrator changing a second factor | refused |
 | Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `FERRUMBASE_SMS_PROVIDER`, else refused |
 | Other applications that sign people in with this server, once they agree: OAuth 2.1 with PKCE, OpenID Connect, discovery, refresh, userinfo; `auth.oauth.*`, `auth.admin.oauth.*`, and applications that enter themselves; `client_id` in their tokens | off unless `FERRUMBASE_OAUTH_SERVER_ENABLED`; see [Deploy](deploy.md#other-applications) |
 | Single sign-on with SAML: `signInWithSSO`, `/sso`, `/admin/sso` | `501`; [why](technical.md#decisions), and what to do instead |
@@ -100,7 +100,7 @@ A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, inst
 | `listV2`: pages by cursor, folders, order | yes |
 | S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts | yes |
 | S3's versions, tags, ACLs, encryption, lifecycles, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts | `501` |
-| AVIF output, `gravity`, `transform` when signing several, resumable uploads of unknown length or put together from parts, versioning, analytics and vector buckets | `501` |
+| AVIF output, `gravity`, `transform` when signing several, resumable uploads of unknown length or put together from parts, `exactMatch` in `listV2`, versioning, analytics and vector buckets, `purgeCache` | `501` |
 
 ## Realtime
 
@@ -189,6 +189,7 @@ Neither needs anything that is missing here.
 - A hook that refuses with an `http_code` that is no error answers `500`; GoTrue answers with that code. One that decides neither to `continue` nor to `reject` fails, and so does an `error` without a message, which GoTrue lets pass.
 - The user a `before_user_created` hook hears of is as they will be, with identities, dates and role; GoTrue leaves those empty.
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.
+- A request holds at most 50 MiB for REST, 3 MiB for `/pg`, as there, and 2 MiB for Auth and GraphQL.
 - PostgreSQL's JIT is off for every connection of the server, whatever the database or role sets, since `statement_timeout` does not end it. Sums over millions of rows take 10 to 50% longer.
 - Decimals come with zeros up to four places, `4.5000` for `4.50`, and whole floats as `-2.0`. They are the same JSON numbers.
 - CSV writes timestamps, lists and objects as JSON does, not as PostgreSQL does. A list written so cannot be read back by PostgreSQL. A decimal loses the zeros at its end: `12.50` is `12.5`. Without rows it is empty, not a line break.
@@ -277,7 +278,7 @@ Neither needs anything that is missing here.
 - `openid` needs a key in `FERRUMBASE_JWT_KEYS`. An application's address holds no bare comma, and `client_uri` and `logo_uri` are web addresses.
 - Deleting an application ends its sessions, and a new password ends the codes it has not traded yet. With `FERRUMBASE_SESSION_SINGLE_PER_USER` an application and its user do not end each other's sessions.
 - Realtime runs in one process: two servers on a database do not share channels.
-- Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind.
+- Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind. One request over HTTP brings at most 1000 broadcasts.
 - A message longer than `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB unless set, closes the connection. The reference takes 3 MB, and refuses the message alone. A broadcast from the database with a longer payload is not delivered, live or replayed; the log names it. `broadcast_changes` sends a changed row twice, as it was and as it is.
 - A presence state holds at most 16 KiB, all of a channel's together as much as a message; a `track` past that is refused. One client with enough sockets can fill a channel, and keep newcomers from being seen in it. A topic and a presence key hold 255 bytes. A state's own `phx_ref` is dropped.
 - A broadcast whose payload is not an object is refused, not acknowledged and left undelivered.
@@ -298,7 +299,6 @@ Neither needs anything that is missing here.
   - As in the reference: policies are asked about the row as it is by then, so a row that is gone again is told to nobody, and an earlier state of one that has become visible is told. Every subscriber hears the key of a deleted row; a filter is applied to all that was known of it, so with `replica identity full` somebody can find out by filters what a deleted row held. `truncate` is not told.
 - Policies see `request.headers` empty.
 - `persist` on an HTTP broadcast is ignored, as the reference's default has it.
-- Argon2 and scrypt password hashes do not match anything; those users need a new password.
 - An Edge Function has a process, not an isolate: requests share its memory while it runs, and 256 MB of heap.
 - Its files are real. It reads the functions' directory and writes only where `Deno.makeTempFile` does; `/tmp/name` is refused.
 - It may not run programs or load libraries. Supabase words that refusal differently, and stops `Deno.env.set`, which works here.

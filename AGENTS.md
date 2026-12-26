@@ -11,7 +11,7 @@ A Supabase-compatible backend: a Rust library, and a thin server around it, over
 ## Layout
 
 ```
-crates/ferrumbase/          the library: gateway, auth, rest, graphql, meta, studio, storage, realtime, functions, database bootstrap
+crates/ferrumbase/          the library: gateway, auth, rest, graphql, meta, studio, storage, realtime, functions, jobs and webhooks, database bootstrap
 crates/ferrumbase/sql/      what a plain database needs; auth.sql is generated, see scripts/auth-schema.sh
 crates/ferrumbase/tests/it/ integration tests, each on a disposable database
 crates/ferrumbase-server/   the `ferrumbase` binary
@@ -25,7 +25,7 @@ scripts/                    coverage gate, reference service binaries, generator
 
 ## Commands
 
-Rust comes from `rust-toolchain.toml` through rustup; `mise install` brings the rest. Tests need Deno and a PostgreSQL superuser:
+Rust comes from `rust-toolchain.toml` through rustup; `mise install` brings the rest, but for `cargo install cargo-llvm-cov` for the coverage gate and `pnpm exec playwright-core install chromium` for the tests in a browser. Tests need Deno and a PostgreSQL superuser:
 
 ```bash
 docker run -d --name ferrumbase-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5433:5432 postgres:17 -c wal_level=logical -c fsync=off -c max_connections=400 -c max_replication_slots=50
@@ -58,7 +58,7 @@ COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, 
 
 ## Rules
 
-- MUST NOT read `.env`; document new variables in `.env.example` and `docs/deploy.md`.
+- MUST NOT read `.env`; document new variables in `docs/deploy.md`, and in `.env.example` those most deployments look at.
 - Tests MUST use disposable databases, made-up users and local secrets.
 - Every line of the product MUST be covered; a line that cannot be reached SHOULD NOT exist.
 - A feature SHOULD be used in `examples/huddle` and by its browser test.

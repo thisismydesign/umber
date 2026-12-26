@@ -17,6 +17,11 @@ pub struct ReadPlan {
     pub from_alias: Option<String>,
     /// WHERE conditions
     pub where_clauses: Vec<CoercibleLogicTree>,
+    /// Ferrumbase: conditions on columns that are to be weighed together with
+    /// whether an embedded resource is there, which is only known around this
+    /// query. They come back as columns, [`crate::query::CONDITION_PREFIX`].
+    #[serde(default)]
+    pub conditions: Vec<CoercibleLogicTree>,
     /// ORDER BY terms
     pub order: Vec<CoercibleOrderTerm>,
     /// Pagination range
@@ -58,7 +63,7 @@ impl ReadPlan {
         // stored as. The cast it declared does the rendering, in the database,
         // which is also the only place that knows about it.
         for field in select.iter_mut() {
-            if field.field.transform.is_some() || field.aggregate.is_some() {
+            if field.field.transform.is_some() || field.aggregate.is_some() || is_join(&field.alias) {
                 continue;
             }
             let Some(column) = table.get_column(&field.field.name) else {
@@ -95,8 +100,8 @@ impl ReadPlan {
         }
 
         // Build where clauses from filters
-        let mut where_clauses = build_where_clauses(request, table)?;
-        for clause in where_clauses.iter_mut() {
+        let (mut where_clauses, mut conditions) = build_where_clauses(request, table)?;
+        for clause in where_clauses.iter_mut().chain(conditions.iter_mut()) {
             attach_representation_tree(clause, table, schema_cache);
         }
 
@@ -111,6 +116,7 @@ impl ReadPlan {
             from: qi,
             from_alias: None,
             where_clauses,
+            conditions,
             order,
             range: resolve_top_level_range(request),
             rel_name: table.name.clone(),
@@ -137,6 +143,7 @@ impl ReadPlan {
         plan.from = QualifiedIdentifier::unqualified(crate::query::MUTATION_RESULT);
         plan.from_alias = None;
         plan.where_clauses.clear();
+        plan.conditions.clear();
 
         // A computed field is a function of the row it is read from, and the
         // rows here are the statement's result rather than the table's.
@@ -169,6 +176,12 @@ impl ReadPlan {
     pub fn has_pagination(&self) -> bool {
         self.range.limit.is_some() || self.range.offset > 0
     }
+}
+
+/// Ferrumbase: whether a column is selected to join on. It comes as it is, since
+/// how it is rendered is not how it compares.
+fn is_join(alias: &Option<String>) -> bool {
+    alias.as_ref().is_some_and(|alias| alias.starts_with(crate::query::JOIN_PREFIX))
 }
 
 /// Build select fields from select items.
@@ -226,7 +239,7 @@ fn build_select_fields(items: &[SelectItem], table: &Table) -> Result<Vec<Coerci
                         .filter(|c| !c.takes_arguments),
                 };
 
-                let pg_type = if field.name.is_empty() || legacy_count {
+                let pg_type = if field.name.is_empty() || legacy_count || is_join(alias) {
                     String::new()
                 } else if let Some(computed) = computed {
                     computed.data_type.clone()
@@ -307,40 +320,32 @@ pub fn resolve_top_level_range(request: &ApiRequest) -> Range {
 }
 
 /// Build where clauses from request filters.
-fn build_where_clauses(request: &ApiRequest, table: &Table) -> Result<Vec<CoercibleLogicTree>> {
-    // `nominal_type` (the underlying `udt_name`) is used rather than `data_type`
+///
+/// Ferrumbase: and the conditions that have to wait, see `ReadPlan::conditions`.
+fn build_where_clauses(
+    request: &ApiRequest,
+    table: &Table,
+) -> Result<(Vec<CoercibleLogicTree>, Vec<CoercibleLogicTree>)> {
+    // `cast_type` (the underlying `udt_name`) is used rather than `data_type`
     // because it is always castable: `information_schema` reports arrays as
     // `ARRAY` and enums as `USER-DEFINED`, neither valid in a `::type` cast.
     let type_resolver = |name: &str| -> String {
         table
             .get_column(name)
-            .map(|c| c.nominal_type.clone())
+            .map(|c| c.cast_type.clone())
             .unwrap_or_else(|| "text".to_string())
     };
 
     // `?clients=is.null` names an embedded resource, not a column: it asks
     // whether the embed matched. That is decided where the embed exists, which
-    // is above this query, so it is left out here. A real column of the same
-    // name wins, since then the filter means what it usually means.
-    let embedded: std::collections::HashSet<&str> = request
-        .query_params
-        .select
-        .iter()
-        .filter_map(|item| match item {
-            SelectItem::Relation {
-                relation, alias, ..
-            } => Some(alias.as_deref().unwrap_or(relation)),
-            SelectItem::SpreadRelation { relation, .. } => Some(relation.as_str()),
-            SelectItem::Field { .. } => None,
-        })
-        .filter(|name| table.get_column(name).is_none())
-        .collect();
+    // is above this query, so it is left out here.
+    let embeds = crate::api_request::embedded_names(&request.query_params.select);
 
     let mut clauses = Vec::new();
 
     // Add root filters
     for filter in &request.query_params.filters_root {
-        if embedded.contains(filter.field.name.as_str()) {
+        if filter.tests_embed(&embeds) {
             continue;
         }
         let pg_type = type_resolver(&filter.field.name);
@@ -351,21 +356,33 @@ fn build_where_clauses(request: &ApiRequest, table: &Table) -> Result<Vec<Coerci
 
     // Add logic trees.
     //
-    // One made entirely of embedded resource names is about whether those
-    // embeds matched, which nothing here can answer -- the embeds are not in
-    // scope until they have been joined. It is applied out there instead.
-    let embeds = crate::api_request::embedded_names(&request.query_params.select);
+    // One that names embedded resources is about whether those embeds matched,
+    // which nothing here can answer -- the embeds are not in scope until they
+    // have been joined. It is applied out there instead.
+    //
+    // Ferrumbase: with what it says about columns answered here.
+    let mut conditions = Vec::new();
     for (path, tree) in &request.query_params.logic {
-        if path.is_empty() && !tree.names_only(&embeds) {
+        if !path.is_empty() {
+            continue;
+        }
+        if !tree.names_any(&embeds) {
             clauses.push(CoercibleLogicTree::from_logic_tree(tree, type_resolver));
+            continue;
+        }
+        for filter in tree.column_filters(&embeds) {
+            let pg_type = type_resolver(&filter.field.name);
+            conditions.push(CoercibleLogicTree::Stmt(CoercibleFilter::from_filter(
+                filter, &pg_type,
+            )));
         }
     }
 
-    for clause in clauses.iter_mut() {
+    for clause in clauses.iter_mut().chain(conditions.iter_mut()) {
         attach_computed_tree(clause, table);
     }
 
-    Ok(clauses)
+    Ok((clauses, conditions))
 }
 
 /// Point a filter's value at the function that parses it.
@@ -563,6 +580,7 @@ impl ReadPlanTree {
                 from: QualifiedIdentifier::unqualified(""),
                 from_alias: None,
                 where_clauses: vec![],
+            conditions: vec![],
                 order: vec![],
                 range: Range::default(),
                 rel_name: String::new(),

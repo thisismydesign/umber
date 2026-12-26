@@ -170,6 +170,10 @@ pub struct Column {
     pub data_type: String,
     /// Base type (for domains)
     pub nominal_type: String,
+    /// Ferrumbase: the same type as SQL names it. Bare where that is enough
+    /// whatever the `search_path`, else with its schema, in quotes if need be.
+    #[serde(default)]
+    pub cast_type: String,
     /// The domain this column is declared over, where it is declared over one.
     ///
     /// `information_schema` reports the type *underneath* a domain in
@@ -307,6 +311,7 @@ mod tests {
             nullable: false,
             data_type: "integer".into(),
             nominal_type: "integer".into(),
+            cast_type: "integer".into(),
             max_len: None,
             default: Some("nextval('users_id_seq'::regclass)".into()),
             enum_values: vec![],
@@ -323,6 +328,7 @@ mod tests {
             nullable: false,
             data_type: "uuid".into(),
             nominal_type: "uuid".into(),
+            cast_type: "uuid".into(),
             max_len: None,
             default: Some("gen_random_uuid()".into()),
             enum_values: vec![],
@@ -339,6 +345,7 @@ mod tests {
             nullable: false,
             data_type: "text".into(),
             nominal_type: "text".into(),
+            cast_type: "text".into(),
             max_len: None,
             default: None,
             enum_values: vec![],

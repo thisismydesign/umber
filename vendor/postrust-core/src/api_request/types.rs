@@ -472,9 +472,25 @@ pub fn embedded_names(select: &[SelectItem]) -> Vec<String> {
             SelectItem::Relation {
                 relation, alias, ..
             } => Some(alias.clone().unwrap_or_else(|| relation.clone())),
+            // Ferrumbase: a spread is asked after by the name of its relation.
+            SelectItem::SpreadRelation { relation, .. } => Some(relation.clone()),
             _ => None,
         })
         .collect()
+}
+
+impl Filter {
+    /// Ferrumbase: whether this asks if one of `embeds` is there. Nothing else
+    /// can be asked of one, so any other operator is about a column, which the
+    /// database misses if there is none. For this, an embed goes before a
+    /// column of the same name.
+    pub fn tests_embed(&self, embeds: &[String]) -> bool {
+        embeds.contains(&self.field.name)
+            && matches!(
+                self.op_expr.operation,
+                Operation::Is(IsValue::Null) | Operation::Is(IsValue::NotNull)
+            )
+    }
 }
 
 impl LogicTree {
@@ -491,7 +507,26 @@ impl LogicTree {
             Self::Expr { children, .. } => {
                 !children.is_empty() && children.iter().all(|child| child.names_only(embeds))
             }
-            Self::Stmt(filter) => embeds.contains(&filter.field.name),
+            Self::Stmt(filter) => filter.tests_embed(embeds),
+        }
+    }
+
+    /// Ferrumbase: whether any leaf does, so that the tree has to wait.
+    pub fn names_any(&self, embeds: &[String]) -> bool {
+        match self {
+            Self::Expr { children, .. } => children.iter().any(|child| child.names_any(embeds)),
+            Self::Stmt(filter) => filter.tests_embed(embeds),
+        }
+    }
+
+    /// Ferrumbase: the leaves that are about columns, in the order written.
+    pub fn column_filters<'a>(&'a self, embeds: &[String]) -> Vec<&'a Filter> {
+        match self {
+            Self::Expr { children, .. } => {
+                children.iter().flat_map(|child| child.column_filters(embeds)).collect()
+            }
+            Self::Stmt(filter) if filter.tests_embed(embeds) => vec![],
+            Self::Stmt(filter) => vec![filter],
         }
     }
 

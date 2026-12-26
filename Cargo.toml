@@ -78,6 +78,7 @@ webp = { version = "0.3", default-features = false }
 [patch.crates-io]
 postrust-core = { path = "vendor/postrust-core" }
 postrust-engine = { path = "vendor/postrust-engine" }
+postrust-sql = { path = "vendor/postrust-sql" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

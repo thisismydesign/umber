@@ -46,6 +46,8 @@ pub fn parse_query_params_with(
     // Sort parameters for canonical form
     let mut pairs: Vec<(&str, &str)> = query
         .split('&')
+        // Ferrumbase: `?id=eq.1&` asks for nothing more.
+        .filter(|pair| !pair.is_empty())
         .filter_map(|pair| {
             let mut parts = pair.splitn(2, '=');
             Some((parts.next()?, parts.next().unwrap_or("")))

@@ -250,7 +250,7 @@ fn get_payload_columns(
             relation: table.name.clone(),
         })?;
 
-        let mut field = CoercibleField::simple(key, &column.nominal_type);
+        let mut field = CoercibleField::simple(key, &column.cast_type);
         field.default = column.default.clone();
         // A schema that declared how one of its domains is written in JSON
         // also declared how one arrives: the value is read out of the body as
@@ -451,7 +451,7 @@ fn build_mutation_where(request: &ApiRequest, table: &Table) -> Result<Vec<Coerc
             .get_column(name)
             // Ferrumbase: the name a value can be cast to, as reads use, and not
             // `timestamp with time zone`, `ARRAY` or `USER-DEFINED`.
-            .map(|c| c.nominal_type.clone())
+            .map(|c| c.cast_type.clone())
             .unwrap_or_else(|| "text".to_string())
     };
 

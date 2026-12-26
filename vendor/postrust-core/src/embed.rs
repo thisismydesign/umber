@@ -155,6 +155,13 @@ impl EmbedJunction {
     }
 }
 
+/// Ferrumbase: what a column that a relationship joins on is carried as. By its
+/// place in the table: a name with ours before it may be longer than one can be.
+pub fn join_name(table: Option<&Table>, column: &str) -> String {
+    let place = table.and_then(|table| table.get_column(column)).map_or(0, |column| column.position);
+    format!("{}{place}", crate::query::JOIN_PREFIX)
+}
+
 impl EmbedPlan {
     /// Resolve a relationship into an embed plan.
     ///
@@ -264,6 +271,19 @@ impl EmbedPlan {
             function: None,
             row_argument: None,
         })
+    }
+
+    /// Ferrumbase: the same relationship to rows that come out of a query with
+    /// what they join on under names of our own, so that it does not matter how
+    /// the request has the column rendered, or what else it calls by its name.
+    pub fn carried(mut self, parent: Option<&Table>) -> Self {
+        let carry = |column: &mut String| *column = join_name(parent, column);
+        carry(&mut self.local_column);
+        self.columns.iter_mut().for_each(|(local, _)| carry(local));
+        if let Some(junction) = &mut self.junction {
+            junction.parent_columns.iter_mut().for_each(|(local, _)| carry(local));
+        }
+        self
     }
 
     /// The predicate correlating child rows to one parent row.

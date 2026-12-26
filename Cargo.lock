@@ -2207,8 +2207,6 @@ dependencies = [
 [[package]]
 name = "postrust-sql"
 version = "4.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9972a17e5c9f06eaa40c1c96664ee7dd51a4384116d3422f14ad85f05b32fbcc"
 dependencies = [
  "bytes",
  "chrono",

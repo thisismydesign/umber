@@ -85,6 +85,21 @@ mod pairs {
     }
 }
 
+/// Ferrumbase: the parts of a name as SQL writes it, without their quotes.
+fn unquoted(name: &str) -> Vec<String> {
+    let (mut parts, mut within) = (vec![String::new()], false);
+    let mut letters = name.chars().peekable();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '"' if within && letters.next_if_eq(&'"').is_some() => parts.last_mut().unwrap().push('"'),
+            '"' => within = !within,
+            '.' if !within => parts.push(String::new()),
+            _ => parts.last_mut().unwrap().push(letter),
+        }
+    }
+    parts
+}
+
 impl SchemaCache {
     /// Load schema cache from the database.
     #[cfg(feature = "sqlx")]
@@ -357,9 +372,11 @@ impl SchemaCache {
             return None;
         }
         let type_name = routine.return_type.type_name()?;
-        let candidate = match type_name.split_once('.') {
-            Some((schema, name)) => QualifiedIdentifier::new(schema, name),
-            None => QualifiedIdentifier::new(&routine.schema, type_name),
+        // Ferrumbase: the name comes as SQL writes it, `"Order"` in quotes.
+        let candidate = match unquoted(type_name).as_slice() {
+            [schema, name] => QualifiedIdentifier::new(schema, name),
+            [name] => QualifiedIdentifier::new(&routine.schema, name),
+            _ => return None,
         };
         self.get_table(&candidate)
     }

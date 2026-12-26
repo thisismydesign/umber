@@ -548,6 +548,7 @@ fn routine_output_table(
                     nullable: true,
                     data_type: pg_type.clone(),
                     nominal_type: pg_type.clone(),
+                    cast_type: pg_type.clone(),
                     domain_type: None,
                     max_len: None,
                     default: None,

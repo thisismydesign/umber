@@ -198,10 +198,12 @@ Neither needs anything that is missing here.
 - A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).
 - Of a function's rows, a filter on a column whose name begins with `_` is taken for an argument and does not filter.
 - `in` works on a column that holds a list, and quotes within a quoted value of `or` need no backslash; PostgREST refuses both.
-- Changing or removing rows with `limit` or `offset` cuts what is answered, not what is changed. A computed column neither filters a write nor comes within an embedded resource.
-- A filter on a type outside the search path, or whose name needs quotes (`"OrderStatus"`), and on `char(n)[]`, is refused. So are names in quotes that hold a comma, a point, a bracket or a quote in `order`.
+- Changing or removing rows with `limit` or `offset` cuts what is answered, not what is changed. A tree over an embedded resource (`kids.or=…`) chooses among what is embedded; on a write PostgREST asks it of the rows written, and changes fewer. A computed column neither filters a write nor comes within an embedded resource.
+- Names in quotes that hold a comma, a point, a bracket or a quote are refused in `order`.
 - A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
-- Refused where an embedded resource is involved: a key that is an enum, a `real` or a `timetz`; `or` over an embedded resource and a column together; the name of the key for something else, or the key cast (`id:mark`, `id::text`).
+- `or` over an embedded resource and a column together also works on the rows of a function, where PostgREST fails.
+- `is.null` on an embedded resource of which only `count` is selected finds the rows that have none; PostgREST finds that a count is always there.
+- A value with a NUL in it is refused, and in a name it is a `503`; PostgREST cuts it off there. Columns whose names begin with `pgrst_` are not answered beside an embedded resource. A write with an empty `select=` answers whole rows, PostgREST the key.
 - `!inner` with a page of its own keeps the rows whose page is empty.
 - JSON within CSV is written without spaces.
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token. Status and code agree.

@@ -4,19 +4,22 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { type Stack, start } from "./lib/stack.ts";
 
-const migrations = join(import.meta.dirname, "zoo");
+const both = (schema: string) => {
+  const migrations = join(import.meta.dirname, schema);
+  return Promise.all([start("postgrest", { migrations }), start("native", { migrations })]);
+};
 let reference: Stack;
 let ours: Stack;
+/** The same two, on types and keys that need care. */
+let careful: [Stack, Stack];
 
 before(async () => {
-  [reference, ours] = await Promise.all([
-    start("postgrest", { migrations }),
-    start("native", { migrations }),
-  ]);
+  [[reference, ours], careful] = await Promise.all([both("zoo"), both("kinds")]);
 });
-after(() => Promise.all([reference?.stop(), ours?.stop()]));
+after(() => Promise.all([reference, ours, ...(careful ?? [])].map((stack) => stack?.stop())));
 
 type Ask = {
   path: string;
@@ -44,13 +47,14 @@ async function ask(stack: Stack, { path, method, headers, body }: Ask) {
   };
 }
 
-function compare(name: string, asks: (string | Ask)[]) {
+function compare(name: string, asks: (string | Ask)[], where = () => [reference, ours]) {
   test(name, async (t) => {
     for (const each of asks) {
       const what: Ask = typeof each === "string" ? { path: each } : each;
       const method = what.method ?? (what.body === undefined ? "GET" : "POST");
       await t.test(`${method} ${what.path}`, async () => {
-        const [theirs, mine] = [await ask(reference, what), await ask(ours, what)];
+        const [one, other] = where();
+        const [theirs, mine] = [await ask(one, what), await ask(other, what)];
         if (what.wording) {
           assert.notDeepEqual(mine, theirs, "The wording agrees now; drop the exception");
           for (const answer of [mine, theirs]) answer.body = answer.body.code;
@@ -133,6 +137,7 @@ const ESCAPES = [
   "%'); drop table notes; --",
   '"',
   "\\",
+  "\\'$1$2 or true --",
 ].map(encodeURIComponent);
 compare(
   "keeps values out of the SQL",
@@ -540,3 +545,366 @@ compare("refuses", [
     wording: "calls every bad token a bad key",
   },
 ]);
+
+// A column and an embedded resource in one condition.
+const FED = "keepers!animals_keeper_id_fkey";
+const HELPED = "deputy:keepers!animals_deputy_fkey";
+compare("asks about columns and embedded resources together", [
+  `/animals?select=id,${HELPED}(name)&or=(legs.eq.2,deputy.is.null)&order=id`,
+  `/animals?select=id,${HELPED}(name)&or=(legs.eq.2,deputy.not.is.null)&order=id.desc&limit=1`,
+  `/animals?select=name,${HELPED}()&or=(id.eq.2,deputy.not.is.null)&order=id&limit=1&offset=1`,
+  `/animals?select=id,${HELPED}(name)&and=(legs.gt.1,or(tame.is.false,not.and(deputy.not.is.null,name.like.B*)))&order=id`,
+  `/animals?select=id,${HELPED}(name)&not.or=(mood.eq.happy,deputy.is.null)&order=id`,
+  `/animals?select=id,${HELPED}(name)&or=(mood.eq.sad,deputy.is.null)&or=(id.lt.3,tags.cs.{loud})&legs=gt.1&order=id`,
+  `/animals?select=id,${HELPED}(name)&deputy.name=eq.Bob&or=(id.eq.3,deputy.not.is.null)&order=id`,
+  `/animals?select=id,${HELPED}!inner(name)&or=(id.eq.2,deputy.not.is.null)&order=id`,
+  `/animals?select=id,...${FED}(keeper:name),${HELPED}(name)&or=(keepers.is.null,legs.eq.2)&order=id`,
+  `/animals?select=id,${HELPED}(name)&or=(data->>n.eq.10,data->diet->>main.eq.meat,deputy.is.null)&order=id`,
+  `/animals?select=id,${HELPED}(name)&or=(full_name.eq.x,deputy.is.null)&order=id`,
+  `/keepers?select=id,${KEEPER}(id)&or=(name.eq.Eve,animals.not.is.null)&id=lt.4&order=id.desc`,
+  `/keepers?select=id,${KEEPER}(id,visits(day))&animals.or=(legs.eq.2,visits.not.is.null)&id=lt.4&order=id`,
+  `/keepers?select=id,${KEEPER}!inner(id,visits(day))&animals.or=(legs.eq.2,visits.is.null)&id=lt.4&order=id`,
+  `/keepers?select=id,${KEEPER}(id,visits())&animals.not.and=(legs.gt.3,visits.not.is.null)&animals.name=neq.x&id=lt.4&order=id`,
+  `/rpc/legs_table?min=1&or=(legs.eq.4,name.eq.x)`,
+  {
+    path: `/animals?select=id,${HELPED}(name)&or=(legs.eq.2,deputy.is.null)&order=id&limit=1`,
+    headers: { Prefer: "count=exact" },
+  },
+  {
+    path: `/animals?select=id,${HELPED}(name)&or=(legs.eq.2,deputy.is.null)&order=id`,
+    headers: { Accept: "text/csv" },
+  },
+  // Who may not read a column asks nothing about it either.
+  "/parcels?select=id,keepers(name)&or=(open.eq.o1,keepers.is.null)&order=id",
+  "/parcels?select=id,keepers(name)&or=(shut.eq.s1,keepers.is.null)&order=id",
+  // Neither knows what else to ask of a resource.
+  {
+    path: `/animals?select=id,${HELPED}(name)&or=(legs.eq.2,deputy.eq.1)&order=id`,
+    wording: "names the column without its table",
+  },
+  {
+    path: `/animals?select=id,${HELPED}(name)&or=(deputy.eq.1)&order=id`,
+    wording: "names the column without its table",
+  },
+  {
+    path: `/animals?select=id,${HELPED}(name)&deputy=eq.1&order=id`,
+    wording: "names the column without its table",
+  },
+  {
+    path: `/animals?select=id,${HELPED}(name)&deputy=is.true&order=id`,
+    wording: "names the column without its table",
+  },
+  {
+    path: `/animals?select=id,${HELPED}(name)&or=(legs.eq.2,nobody.is.null)&order=id`,
+    wording: "names the column without its table",
+  },
+  {
+    path: `/animals?select=id,${HELPED}(name)&or=(legs.eq.2,deputy.is.null)`,
+    method: "PATCH",
+    body: { legs: 4 },
+    headers: BACK,
+  },
+]);
+
+const KINDS = ["mark", "weight", "hour", "status", "size"];
+compare(
+  "embeds by a key of any kind, under any name",
+  [
+    ...KINDS.flatMap((kind) => {
+      const [kinds, things] = [`kinds!things_by_${kind}_fkey`, `things!things_by_${kind}_fkey`];
+      return [
+        `/things?select=id,${kinds}(id)&order=id`,
+        `/things?select=*,${kinds}(*)&order=id`,
+        `/things?select=id,by_${kind},${kinds}!inner(id,${kind})&order=id.desc&limit=1`,
+        `/things?select=id,x:by_${kind},...${kinds}(kind:title)&order=id`,
+        `/things?select=by_${kind}::text,${kinds}(title)&order=id`,
+        `/things?select=by_${kind}:title,${kinds}(title)&order=id`,
+        `/things?select=id,${kinds}(title)&order=kinds(title).desc.nullslast,id&limit=2`,
+        `/things?select=id,${kinds}(title)&kinds=is.null`,
+        `/kinds?select=${kind},${things}(id)&order=id`,
+        `/kinds?select=${kind}:id,title,${things}(id,by_${kind})&order=id`,
+        `/kinds?select=title,${things}!inner(id)&order=id`,
+        {
+          path: `/things?id=eq.1&select=id,x:by_${kind},${kinds}(title)`,
+          method: "PATCH",
+          body: { title: "a" },
+          headers: BACK,
+        },
+      ];
+    }),
+    "/things?select=id,kinds!tags_of(title)&order=id",
+    "/things?select=id:title,kinds!tags_of(id:title)&order=id",
+    "/things?select=id::text,kinds!tags_of(id)&order=id",
+    "/kinds?select=id,mark:title,things!tags_of(title)&order=id",
+    "/tags_of?select=thing:kind,kind:thing,things(title),kinds(title)&order=thing,kind",
+    "/tags_of?select=kind::text,kinds(id,tags_of(thing,things(id)))&order=thing,kind",
+    {
+      path: "/things?select=id:title,kinds!things_by_mark_fkey!inner()&order=id",
+      headers: { Accept: "text/csv" },
+    },
+    { path: "/things?select=x:id,x:title,kinds!things_by_mark_fkey(id)&order=id" },
+  ],
+  () => careful,
+);
+
+compare(
+  "finds and writes values of types named with care",
+  [
+    ...(
+      [
+        ["status", "PAID", "NEW"],
+        ["status", 'it\'s "odd"', "PAID"],
+        ["final", "PAID", "NEW"],
+        ["size", "small", "large"],
+        ["mood", "grim", "happy"],
+      ] as const
+    ).flatMap(([column, value, other]) => {
+      const one = encodeURIComponent(value);
+      const listed = encodeURIComponent(`"${value.replaceAll('"', '\\"')}"`);
+      return [
+        `/Order?select=id,${column}&${column}=eq.${one}`,
+        `/Order?select=id&${column}=neq.${one}&order=id`,
+        `/Order?select=id&${column}=gte.${one}&order=id`,
+        {
+          path: `/Order?select=id&${column}=in.(${listed},${other})&order=id`,
+          // PostgreSQL has no `=` between a domain over an enum and a word, for either.
+          ...(column === "final" && { wording: "calls the word a word" }),
+        },
+        `/Order?select=id&${column}=isdistinct.${one}&order=id`,
+        `/Order?select=id&${column}=not.eq.${one}&order=id`,
+        `/Order?select=id&${column}=eq(any).{${listed}}&order=id`,
+        `/Order?select=id&or=(${column}.eq.${listed},id.eq.3)&order=id`,
+        `/Order?select=id&order=${column}.desc,id`,
+        `/Order?select=id&${column}=eq.nonsense`,
+      ];
+    }),
+    "/Order?select=id&past=cs.{NEW}&order=id",
+    "/Order?select=id&past=eq.{NEW,PAID}&order=id",
+    "/Order?select=id&sizes=ov.{large}&order=id",
+    "/Order?select=id&codes=eq.{abc}&order=id",
+    "/Order?select=id&codes=cs.{de}&order=id",
+    "/rpc/by_status?wanted=PAID",
+    "/rpc/by_status?wanted=PAID&select=id,status&status=eq.PAID",
+    "/rpc/a_pair",
+    "/rpc/pairs",
+    "/rpc/pairs?select=kind,s:status::text&n=eq.1&status=eq.PAID&order=kind",
+    "/things?select=id,when_due&when_due=gt.2026-01-02T12:00:00Z&order=id",
+    "/things?select=id,when_due&when_due=in.(2026-01-02,2026-01-03)&order=id",
+    {
+      path: "/Order",
+      body: { id: 10, status: "PAID", past: ["NEW", 'it\'s "odd"'], final: "NEW" },
+    },
+    {
+      path: "/Order?status=eq.PAID&id=eq.10&select=*",
+      method: "PATCH",
+      body: { status: 'it\'s "odd"' },
+      headers: BACK,
+    },
+    {
+      path: "/Order?final=eq.NEW&id=eq.10&select=status,past",
+      method: "PATCH",
+      body: { past: [] },
+      headers: BACK,
+    },
+    {
+      path: "/Order?size=eq.small&select=id",
+      method: "PATCH",
+      body: { status: "NEW" },
+      headers: BACK,
+    },
+    // The schema of these is not theirs to use.
+    { path: "/Order", body: { id: 11, size: "small" } },
+    { path: "/Order?id=eq.1", method: "PATCH", body: { mood: "happy" } },
+    { path: "/Order?id=eq.12", method: "PUT", body: { id: 12, status: "PAID", codes: ["ab"] } },
+    { path: "/Order?status=in.(PAID)&id=gt.9&select=id", method: "DELETE", headers: BACK },
+    { path: "/Order?status=eq.nonsense", method: "DELETE" },
+    { path: "/Order", body: { id: 13, status: "nonsense" } },
+    {
+      path: "/things",
+      body: [{ id: 9, by_status: "PAID" }, { id: 8 }],
+      headers: { Prefer: "missing=default" },
+    },
+    "/things?id=gt.4&order=id",
+  ],
+  () => careful,
+);
+
+// What looks like a parameter in a value, beside another filter.
+compare(
+  "keeps values as they are beside others",
+  [
+    "/things?select=id&id=gt.1&title=like.*$1",
+    "/things?select=id&id=gt.1&title=ilike.C $1",
+    "/things?select=id&id=gt.1&title=like(any).{*$1,x*}",
+    "/things?select=id&id=gt.1&title=eq(any).{c $1}",
+    "/things?select=id&id=gt.1&or=(title.like.*$1,title.eq.b)&order=id",
+    "/tags_of?select=kind,things(title)&kind=eq.happy&things.title=like.*$1",
+    "/Order?select=id&id=gt.1&status=eq.$1",
+    // These reach the statement as literals.
+    ...ESCAPES.flatMap((value) => [
+      `/Order?select=id&id=gt.1&size=eq.${value}`,
+      `/Order?select=id&id=gt.1&past=eq(any).${value}`,
+      `/things?select=id&title=eq.a&when_due=gt.${value}`,
+      `/things?select=id,kinds!things_by_mark_fkey(id)&kinds.size=neq.${value}&id=eq.1`,
+      `/things?select=id,kinds!things_by_mark_fkey(id)&or=(by_size.eq."${value === "%22" || value.startsWith("%5C") ? "x" : value}",kinds.is.null)`,
+    ]),
+  ],
+  () => careful,
+);
+test("asks about columns and embedded resources of a function's rows, which PostgREST cannot", async () => {
+  const path = `/rpc/of_mood?wanted=happy&select=id,${HELPED}(name)&or=(id.eq.2,deputy.not.is.null)`;
+  assert.deepEqual((await ask(ours, { path })).body, [{ id: 1, deputy: { name: "Same" } }]);
+  assert.equal((await ask(reference, { path })).status, 400, "It does now; compare them");
+  const none = `${path}&legs=eq.9`;
+  assert.deepEqual((await ask(ours, { path: none })).body, []);
+});
+compare("selects parts of an embedded resource", [
+  `/keepers?select=id,${KEEPER}(id::text,data->diet->>main,n:data->n)&id=lt.4&order=id`,
+  `/keepers?select=id,${KEEPER}(born::text,x:legs)&id=lt.4&order=id`,
+  `/keepers?select=id,...${KEEPER}(born::text,data->diet->>main)&id=lt.4&order=id`,
+  `/visits?select=day,...animals(id::text,data->n)&order=animal_id,day`,
+  `/visits?select=day,animals(scores->1,first:data->toys->>0,mood::text)&order=animal_id,day`,
+  // An embedded resource by the name of a column.
+  `/animals?select=id,name:keepers!animals_deputy_fkey(name)&name=is.null&order=id`,
+  `/animals?select=id,name:keepers!animals_deputy_fkey(name)&name=eq.Rex&order=id`,
+]);
+
+// Every kind of select by every kind of resource by every kind of filter. One that is refused may be so in other words.
+const OWN = ["", "*", "id", "label,id", "x:parent,id::text", 'id,"p$1"'];
+const RESOURCES = [
+  "",
+  "parent(id)",
+  "...parent(up:label)",
+  "...parent()",
+  "leaf(id)",
+  "leaf()",
+  "...leaf(leaves:id)",
+  "...leaf()",
+  "leaf!inner(note)",
+  "parent!inner()",
+  "below(id)",
+  "...below(under:id)",
+  "parent(id),leaf(id)",
+  "...parent(up:label),...leaf(leaves:id)",
+  "parent(leaf(id),parent(label))",
+];
+const ASKED = [
+  "",
+  "id=gt.1",
+  "parent=is.null",
+  "parent=not.is.null",
+  "leaf=is.null",
+  "leaf=not.is.null",
+  "or=(parent.is.null,id.eq.3)",
+  "or=(leaf.is.null,id.eq.1)",
+  "and=(leaf.is.null,parent.not.is.null)",
+  "or=(leaf.not.is.null,label.like.*$1)",
+  'or=(label.eq.zz,"p$1".eq.10)',
+  'id=gt.1&"p$1"=eq.3',
+];
+/** Asks both, and tells what they do not agree on. */
+async function cross(asks: Ask[], excused = "") {
+  const apart: string[] = [];
+  for (const what of asks) {
+    const [theirs, mine] = [await ask(careful[0], what), await ask(careful[1], what)];
+    if (excused && theirs.body?.code === excused) continue;
+    for (const answer of [theirs, mine]) if (answer.status >= 400) answer.body = answer.body.code;
+    if (!isDeepStrictEqual(theirs, mine))
+      apart.push(`${what.method ?? "GET"} ${what.path}: ${JSON.stringify([theirs, mine])}`);
+  }
+  assert.deepEqual(apart.slice(0, 20), [], `${apart.length} of ${asks.length}`);
+}
+const selects = (own = OWN, resources = RESOURCES) =>
+  own.flatMap((columns) => resources.map((each) => [columns, each].filter(Boolean).join(",")));
+const asked = (path: string, more = "&order=id") =>
+  selects().flatMap((select) =>
+    ASKED.map((filter) => ({ path: `${path}?select=${select}${filter && `&${filter}`}${more}` })),
+  );
+
+test("answers every select with every resource and filter", async (t) => {
+  await t.test("of a table", () => cross(asked("/tree")));
+  await t.test("page by page, and counted", () =>
+    cross(
+      asked("/tree", "&order=label.desc&limit=1&offset=1").map((ask) => ({
+        ...ask,
+        headers: { Prefer: "count=exact" },
+      })),
+    ),
+  );
+  // PostgREST looks for the resource among the function's columns, and does not find it.
+  await t.test("of a function", () => cross(asked("/rpc/forest"), "42703"));
+  const table = async (stack: Stack, name: string) =>
+    (await ask(stack, { path: `/${name}?order=id` })).body;
+  const alike = async (name: string) =>
+    assert.deepEqual(await table(careful[1], name), await table(careful[0], name));
+  await t.test("of what is changed", async () => {
+    // Each names the rows it takes, so that whichever are taken shows.
+    let turn = 0;
+    // PostgREST answers a write with an empty select by the key alone.
+    const paths = asked("/tree").filter(({ path }) => !path.includes("select=&"));
+    const asks = paths.map(({ path }): Ask => {
+      return { path, method: "PATCH", headers: BACK, body: { label: `${turn++}$1` } };
+    });
+    await cross(asks);
+    await alike("tree");
+    await cross(asks.slice(0, 40).map(({ headers, ...ask }) => ask));
+    await alike("tree");
+  });
+  await t.test("of what is changed in the column it joins on", async () => {
+    for (const select of selects().filter(Boolean)) {
+      const path = `/tree?id=gt.1&parent=is.null&select=${select}`;
+      const [take, give] = [{ parent: 1 }, { parent: null }];
+      await cross([
+        { path: `/tree?id=eq.4&select=${select}`, method: "PATCH", headers: BACK, body: give },
+        { path, method: "PATCH", headers: BACK, body: take },
+      ]);
+    }
+    await alike("tree");
+  });
+  await t.test("of what is added and removed", async () => {
+    const select = selects(
+      ["", "*", "id", "x:tree,note"],
+      ["", "tree(id)", "...tree(label)", "tree!inner()"],
+    );
+    for (const wanted of select)
+      for (const filter of ["", "&tree=is.null", "&or=(tree.is.null,id.eq.9)"])
+        await cross([
+          { path: `/leaf?select=${wanted}`, headers: BACK, body: [{ id: 9, tree: 2 }, { id: 10 }] },
+          {
+            path: `/leaf?id=gt.8${filter}&select=${wanted}&order=id`,
+            method: "DELETE",
+            headers: BACK,
+          },
+          { path: "/leaf?id=gt.8", method: "DELETE" },
+        ]);
+    await alike("leaf");
+  });
+  // The same statement with and without a value that it does not show, on connections that remember statements.
+  await t.test("again and again", () => {
+    const asks = ["", "&leaf.id=eq.1", "&leaf.id=in.(1,2)&limit=2"].flatMap((filter) =>
+      ["id,leaf()", "id,...leaf()"].map((select) => `/tree?select=${select}&order=id${filter}`),
+    );
+    return cross(Array.from({ length: 12 }, () => asks.map((path) => ({ path }))).flat());
+  });
+  await t.test("as CSV", () =>
+    cross(
+      selects(OWN, ["", "...parent(up:label)", "parent!inner()", "...parent()"]).map((select) => ({
+        path: `/tree?select=${select}&order=id`,
+        headers: { Accept: "text/csv" },
+      })),
+    ),
+  );
+});
+compare(
+  "joins and finds by names that look like something else",
+  [
+    "/wider?select=id,wide(id)&order=id",
+    "/wide?select=wider(id)&order=id",
+    "/wide?select=a_column_whose_name_takes_nearly_all_the_room_there_is_for_it_2,wider!inner(id)&order=id",
+    { path: '/tree?or=(label.eq.zz,"p$1".eq.10)', method: "DELETE", headers: BACK },
+    { path: '/tree?id=gt.1&"p$1"=eq.3', method: "PATCH", body: { p$2: 7 }, headers: BACK },
+    "/tree?order=id",
+    "/tree?&id=eq.1&&select=id&",
+  ],
+  () => careful,
+);

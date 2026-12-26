@@ -342,6 +342,7 @@ async fn load_columns<T: Tx>(
             c.is_nullable,
             c.data_type,
             c.udt_name,
+            {cast_type} AS cast_type,
             -- A domain's own name. `information_schema` reports the type
             -- underneath it in `data_type` and `udt_name`, so this is the only
             -- column that says a value is a `color` rather than an integer --
@@ -450,6 +451,7 @@ async fn load_columns<T: Tx>(
         ORDER BY c.ordinal_position
         "#,
             predefined = PREDEFINED_DATA_ROLE,
+            cast_type = cast_type("c.udt_oid"),
             table_grant = acl_grants(RELATION_ACL, "SELECT,INSERT,UPDATE,REFERENCES"),
             column_grant = acl_grants("a.attacl", "SELECT,INSERT,UPDATE,REFERENCES"),
         )
@@ -484,6 +486,7 @@ async fn load_columns<T: Tx>(
             nullable: is_nullable == "YES",
             data_type,
             nominal_type: udt_name,
+            cast_type: row.get("cast_type")?,
             domain_type: row.get("domain_name")?,
             max_len,
             default: row.get("column_default")?,
@@ -873,6 +876,20 @@ pub async fn load_routines<T: Tx>(tx: &mut T, schemas: &[String]) -> Result<Rout
                 FROM generate_series(
                     1, COALESCE(array_length(p.proallargtypes, 1), 0)) AS i
                 WHERE p.proargmodes[i] IN ('o', 't', 'b')
+            ), (
+                -- Ferrumbase: or those of the row type it returns, which need
+                -- not be a table this cache knows. Asked for as `*`, what this
+                -- process cannot decode came back as null.
+                SELECT json_agg(
+                    json_build_object(
+                        'name', a.attname,
+                        'type', pg_catalog.format_type(a.atttypid, NULL)
+                    ) ORDER BY a.attnum
+                )
+                FROM pg_catalog.pg_type t
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = t.typrelid
+                WHERE t.oid = rt.base_type AND t.typtype = 'c'
+                  AND a.attnum > 0 AND NOT a.attisdropped
             ), '[]'::json) as out_params,
             CASE
                 WHEN p.proretset THEN 'SETOF ' || pg_catalog.format_type(rt.base_type, NULL)
@@ -1101,15 +1118,17 @@ async fn load_catalog_columns<T: Tx>(
     schema: &str,
     table: &str,
 ) -> Result<Vec<CatalogRow>> {
-    catalog(
-        tx,
-        r#"
+    // Ferrumbase: built, for `cast_type`.
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            r#"
         SELECT
             a.attname AS column_name,
             a.attnum::int AS ordinal_position,
             CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END AS is_nullable,
             pg_catalog.format_type(a.atttypid, NULL) AS data_type,
             t.typname AS udt_name,
+            {cast_type} AS cast_type,
             CASE WHEN t.typtype = 'd' THEN t.typname END AS domain_name,
             NULL::int AS character_maximum_length,
             pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS column_default,
@@ -1128,10 +1147,30 @@ async fn load_catalog_columns<T: Tx>(
         WHERE n.nspname = $1 AND c.relname = $2
         ORDER BY a.attnum
         "#,
+            cast_type = cast_type("t.oid"),
+        )
+    });
+    catalog(
+        tx,
+        &SQL,
         &["ordinal_position"],
         &[text(schema), text(table)],
     )
     .await
+}
+
+/// Ferrumbase: the type with this OID by a name that means it in a statement of
+/// any request. Some come without their schema, as they did, so that values go
+/// on being bound: PostgreSQL's own, and those that nothing hides.
+fn cast_type(oid: &str) -> String {
+    format!(
+        "(SELECT CASE WHEN tn.nspname = 'pg_catalog' OR (pg_type_is_visible(ty.oid)
+                           AND ty.typname = quote_ident(ty.typname)
+                           AND NOT EXISTS (SELECT FROM pg_type o WHERE o.typname = ty.typname AND o.oid <> ty.oid))
+                      THEN ty.typname::text
+                      ELSE quote_ident(tn.nspname) || '.' || quote_ident(ty.typname) END
+            FROM pg_type ty JOIN pg_namespace tn ON tn.oid = ty.typnamespace WHERE ty.oid = {oid})"
+    )
 }
 
 /// Casts a schema declares between one of its domains and `json` or `text`.

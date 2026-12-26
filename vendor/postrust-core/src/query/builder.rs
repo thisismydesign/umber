@@ -38,6 +38,9 @@ impl QueryBuilder {
             let col_frag = Self::build_select_field(field)?;
             builder = builder.column_raw(col_frag);
         }
+        for condition in Self::build_conditions(plan)? {
+            builder = builder.column_raw(condition);
+        }
 
         // WHERE clauses
         for clause in &plan.where_clauses {
@@ -72,6 +75,16 @@ impl QueryBuilder {
         }
 
         Ok(builder.build())
+    }
+
+    /// Ferrumbase: the conditions a query answers for whoever wraps it.
+    fn build_conditions(plan: &ReadPlan) -> Result<Vec<SqlFragment>> {
+        let build = |(position, condition): (usize, &CoercibleLogicTree)| {
+            let mut frag = Self::build_logic_tree(condition)?.parens();
+            frag.push(&format!(" AS {}", escape_ident(&format!("{CONDITION_PREFIX}{position}"))));
+            Ok(frag)
+        };
+        plan.conditions.iter().enumerate().map(build).collect()
     }
 
     /// Ferrumbase: the name a SELECT field comes back under.
@@ -448,7 +461,9 @@ impl QueryBuilder {
         // it PostgreSQL rejects the query with `operator does not exist:
         // integer = text`. A JSON path already yields text, so it is left as-is.
         let cast = if filter.field.json_path.is_empty() {
+            // Ferrumbase: a list of `char(n)` compares with no `varchar[]`.
             castable_type(&filter.field.ir_type)
+                .filter(|cast| *cast != "_varchar" || filter.field.ir_type == "_varchar")
         } else {
             // A JSON path leaves either `jsonb` (`->`) or `text` (`->>`) on the
             // left. Text needs no cast, but `jsonb = $1` with the placeholder
@@ -489,6 +504,12 @@ impl QueryBuilder {
             match cast {
                 Some(pg_type) => {
                     frag.push_typed_param(value, pg_type);
+                }
+                // Ferrumbase: a type that cannot be named here -- its schema may
+                // not be the caller's to use -- is left to PostgreSQL, which
+                // takes the column's for a literal, as it does for PostgREST.
+                None if filter.field.json_path.is_empty() => {
+                    frag.push(&literal(&value));
                 }
                 None => {
                     frag.push_param(value);
@@ -543,7 +564,7 @@ impl QueryBuilder {
                         }
                         None => {}
                     };
-                    frag.push(&postrust_sql::quote_literal(value));
+                    frag.push(&literal(value));
                     if quantifier.is_some() {
                         frag.push(")");
                     }
@@ -559,8 +580,9 @@ impl QueryBuilder {
                         Some(pg_type) => {
                             frag.push_typed_param(value.clone(), &format!("{}[]", pg_type));
                         }
+                        // Ferrumbase: a list as text is no list.
                         None => {
-                            frag.push_param(value.clone());
+                            frag.push(&literal(value));
                         }
                     }
                     frag.push(")");
@@ -955,6 +977,10 @@ impl QueryBuilder {
                     let column = Self::build_select_field(field)?;
                     frag.append(column);
                 }
+                for condition in Self::build_conditions(&tree.root)? {
+                    frag.push(", ");
+                    frag.append(condition);
+                }
             }
             None if !render_as_json => push_declared_columns(&mut frag, plan),
             None => {}
@@ -1098,6 +1124,13 @@ impl QueryBuilder {
 /// `character varying(255)`, or the `ARRAY`/`USER-DEFINED` placeholders that
 /// `information_schema` reports) yields `None` and the value is bound
 /// uncast, preserving the previous behaviour.
+/// Ferrumbase: what a column that a relationship joins on is named, and one that
+/// says whether a condition holds. Both are for the query around, see
+/// `ReadPlan::conditions` and `EmbedPlan::carried`.
+pub const JOIN_PREFIX: &str = "pgrst_join_";
+/// See [`JOIN_PREFIX`].
+pub const CONDITION_PREFIX: &str = "pgrst_where_";
+
 /// The column that says whether a row was created or merged into.
 pub const INSERTED_COLUMN: &str = "pgrst_inserted";
 
@@ -1221,7 +1254,9 @@ fn push_json_body(
         }
         frag.push(&escape_ident(&column.name));
         frag.push(" ");
-        frag.push(castable_type(&column.ir_type).unwrap_or("text"));
+        // Ferrumbase: only a name of ours has a point in it, see `cast_type`.
+        let named = Some(column.ir_type.as_str()).filter(|name| name.contains('.'));
+        frag.push(castable_type(&column.ir_type).or(named).unwrap_or("text"));
     }
     // One paren closes the column definition list; the `LIMIT 1` then applies
     // to the lateral subquery, whose own paren closes after it.
@@ -1394,7 +1429,7 @@ fn push_json_path(frag: &mut SqlFragment, path: &crate::api_request::JsonPath) {
 
         match operand {
             JsonOperand::Key(key) => {
-                frag.push(&postrust_sql::quote_literal(key));
+                frag.push(&literal(key));
             }
             JsonOperand::Idx(index) => {
                 frag.push(&index.to_string());
@@ -1497,6 +1532,16 @@ fn decodable_cast(cast: &str) -> bool {
             | "json"
             | "jsonb"
     )
+}
+
+/// Ferrumbase: a value as a literal. One with a NUL ends the message it is sent
+/// in, so PostgreSQL is told of it in a way it can refuse.
+fn literal(value: &str) -> String {
+    if !value.contains('\0') {
+        return postrust_sql::quote_literal(value);
+    }
+    let escaped = value.replace('\\', "\\\\").replace('\'', "''").replace('\0', "\\x00");
+    format!("E'{escaped}'")
 }
 
 fn castable_type(pg_type: &str) -> Option<&str> {

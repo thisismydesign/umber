@@ -43,13 +43,20 @@ client ── /auth/v1 ──────┐
 - **Postrust answers REST.** [Postrust](https://github.com/postrust/postrust) is a PostgREST in Rust whose engine takes a request and gives a response, with the database, schema and settings supplied by its host. That is the half worth not writing: a parser, a planner and an embedding compiler. Weighed at 4.0.0:
   - *Compatibility* — its own replay of PostgREST's suite agrees on 99%. `compat/differential.test.ts` checks what matters here against PostgREST 16.5; what it found is adapted in `rest/mod.rs` or listed in `docs/compatibility.md`.
   - *Missing* — PostgREST's OpenAPI document, which `rest/openapi.rs` makes, equal to the original for the schema in `compat/zoo`.
-  - *Security* — role and claims are set per transaction, values are bound. `like` patterns and JSON keys are quoted into the statement instead; the escaping was read, and the differential test tries to break it. No `unsafe`.
-  - *Patched* — `vendor/` has the two crates as published, with what they get wrong and a host cannot put right mended where it goes wrong. Each place says `Ferrumbase:`. `git diff --no-index` against the registry's copy shows all of it:
+  - *Security* — role and claims are set per transaction, values are bound. `like` patterns, JSON keys and values of types in other schemas are quoted into the statement instead; the escaping was read, and the differential test tries to break it. No `unsafe`.
+  - *Patched* — `vendor/` has three of its crates as published, with what they get wrong and a host cannot put right mended where it goes wrong. Each place says `Ferrumbase:`. `git diff --no-index` against the registry's copy shows all of it:
     - a filter on a write is read as its column's type, as on a read; times, enums, lists and floats found nothing before;
     - a plain insert returns no key, which would take the right to read;
     - where an embedded resource narrows or orders the rows, order and page are taken after that, of what tables, functions and writes return; the order was PostgreSQL's to lose before, and pages came out wrong;
     - `time with time zone` and `real` are written by PostgreSQL; the one came back as null, the other with digits it does not have;
-    - a write whose `select` names what is related is carried out also where the rows are not asked for.
+    - a write whose `select` names what is related is carried out also where the rows are not asked for;
+    - what an embedded resource joins on comes out of the query beside what was selected, under names of our own (`pgrst_join_…`), so it does not matter how the key is rendered, renamed or cast; what a condition asks of columns comes the same way (`pgrst_where_…`) where it also asks after a resource;
+    - only `is.null` asks after an embedded resource; any other operator on its name was dropped, and all rows came;
+    - a column of an embedded resource is cast and reached into as asked, which was ignored;
+    - a type is named so that it is found from any schema, in quotes if need be, for writes; filters leave such a type to PostgreSQL, by a literal in place of a parameter, since its schema may not be the caller's to use;
+    - parameters are counted by where they stand in the statement, not by looking for `$1` in it, which changed values and names that held one: a write could find another row;
+    - a query with an empty part, such as `?id=eq.1&`, is read;
+    - a function that returns rows of a table whose name needs quotes, or of a type that is no table, returned nulls for what it could not decode.
     A release that has these ends the copy; a new version is copied and patched again.
   - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly. `FERRUMBASE_REST_URL` puts PostgREST back without another change.
   - *Footprint* — 1.8 MB of binary.

@@ -3,6 +3,7 @@
 //! It speaks Phoenix's protocol, as supabase-js does. Channels live in this process's memory and nowhere else.
 
 mod broadcast;
+mod changes;
 mod connection;
 mod database;
 mod feed;
@@ -34,6 +35,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::config::Config;
 use crate::db::Caller;
 use crate::jwt::{Jwt, JwtError};
+use changes::Changes;
 use connection::Connection;
 use database::Database;
 use feed::Feed;
@@ -52,8 +54,9 @@ pub struct Realtime {
     hub: Arc<Hub>,
     database: Database,
     feed: Arc<Feed>,
+    changes: Arc<Changes>,
     /// What goes on beside the requests, for as long as there may be any.
-    _tasks: [AbortOnDropHandle<()>; 2],
+    _tasks: [AbortOnDropHandle<()>; 3],
     jwt: Jwt,
     connections: Connections,
     /// For broadcasts over HTTP; a connection has its own.
@@ -130,12 +133,22 @@ impl Realtime {
         let max_size = config.realtime_max_message_size;
         let hub = Arc::new(Hub::new(max_size));
         let feed = Arc::new(Feed::new(hub.clone(), config.database_url.as_str(), max_size));
+        let url = config.database_url.as_str();
+        let max_wal = config.realtime_max_wal;
+        let keys = config.encryption_keys.for_vault();
+        let changes = Changes::new(hub.clone(), pool.clone(), url, keys, max_size, max_wal);
+        let changes = Arc::new(changes);
         let database = Database::new(pool, max_size);
-        let tasks = [tokio::spawn(database.clone().tend()), tokio::spawn(feed.clone().run())];
+        let tasks = [
+            tokio::spawn(database.clone().tend()),
+            tokio::spawn(feed.clone().run()),
+            tokio::spawn(changes.clone().run()),
+        ];
         Self {
             hub,
             database,
             feed,
+            changes,
             _tasks: tasks.map(AbortOnDropHandle::new),
             jwt,
             connections: Connections::new(config.realtime_max_connections),
@@ -200,6 +213,7 @@ async fn connect(
         hub: realtime.hub.clone(),
         database: realtime.database.clone(),
         feed: realtime.feed.clone(),
+        changes: realtime.changes.clone(),
         jwt: realtime.jwt.clone(),
         token: bearer(request.headers()).to_owned(),
         outbox: Arc::new(outbox),

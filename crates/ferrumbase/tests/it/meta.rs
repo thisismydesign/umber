@@ -445,7 +445,9 @@ async fn keeps_what_a_change_is_not_about() {
     assert_eq!((linked.status.as_u16(), &linked.json()["error"]), (400, &json!(message)));
 
     // Tables that stay in a publication keep their columns and rows, and it its options.
-    let id = &get(&app, "/publications").await[0]["id"];
+    let all = get(&app, "/publications").await;
+    let part = all.as_array().unwrap().iter().find(|one| one["name"] == "part").unwrap();
+    let id = &part["id"];
     let tables = json!({ "tables": ["public.animals", "visits"] });
     let changed = ask(&app, "PATCH", &format!("/publications/{id}"), tables).await.json();
     let named: Vec<_> =
@@ -456,7 +458,10 @@ async fn keeps_what_a_change_is_not_about() {
     let changed =
         ask(&app, "PATCH", &format!("/publications/{id}"), json!({ "tables": null })).await;
     assert_eq!((changed.status, &changed.json()["tables"]), (StatusCode::OK, &Value::Null));
-    assert_eq!(app.database.scalar("(select pubviaroot from pg_publication)").await, json!(true));
+    assert_eq!(
+        app.database.scalar("(select pubviaroot from pg_publication where pubname = 'part')").await,
+        json!(true)
+    );
 }
 
 #[tokio::test]

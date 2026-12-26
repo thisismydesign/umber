@@ -68,6 +68,12 @@ impl Snapshot {
     pub fn holds(&self, transaction: u64) -> bool {
         transaction < self.end && !self.running.contains(&transaction)
     }
+
+    /// As `holds`, for a number that lacks its upper half, as those in PostgreSQL's log do: the one nearest to now.
+    pub fn holds_short(&self, transaction: u32) -> bool {
+        let ahead = transaction.wrapping_sub(self.end as u32) as i32;
+        self.end.checked_add_signed(ahead.into()).is_some_and(|whole| self.holds(whole))
+    }
 }
 
 /// A row of `realtime.messages`, with a payload that is one or the other.
@@ -142,7 +148,7 @@ pub struct Unavailable;
 pub(super) use stored;
 
 /// Whether it is the policies that failed, by a mistake in them; other classes of error are the server's own troubles.
-fn is_mistake(error: &sqlx::Error) -> bool {
+pub fn is_mistake(error: &sqlx::Error) -> bool {
     code(error).is_some_and(|code| ["0A", "21", "22", "23", "42", "P0"].contains(&&code[..2]))
 }
 
@@ -303,5 +309,8 @@ mod tests {
         assert_eq!(held, [8, 9, 11, 12, 13, 14, 16, 17, 18, 19]);
         assert_eq!(Snapshot::read("7:7:"), Some(Snapshot { end: 7, running: vec![] }));
         assert_eq!(Snapshot::read("7"), None);
+        let later = Snapshot::read("4294967290:4294967300:4294967298").unwrap();
+        let held: Vec<_> = [1, 2, 3, 4, 5, u32::MAX].map(|one| later.holds_short(one)).into();
+        assert_eq!(held, [true, false, true, false, false, true]);
     }
 }

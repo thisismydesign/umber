@@ -238,6 +238,8 @@ test("shows one what the other did", async () => {
   await task(ada, MARKUP).getByText("1 comment").waitFor();
   await ada.getByRole("button", { name: MARKUP }).click();
   await ada.getByText("One bag each?").waitFor();
+  for (const change of ["UPDATE tasks", "INSERT comments"])
+    await ada.getByText(change, { exact: true }).first().waitFor();
   // The page redraws behind the dialog, and leaves alone what is typed in either.
   await ada.getByLabel("Task", { exact: true }).fill("Half a title");
   await task(bo, "Book a train").getByRole("checkbox").check();

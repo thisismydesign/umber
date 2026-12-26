@@ -14,7 +14,8 @@
 ## From nothing
 
 ```bash
-docker run -d --name pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 postgres:17   # or any PostgreSQL
+# Or any PostgreSQL; wal_level is only for clients that watch tables.
+docker run -d --name pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 postgres:17 -c wal_level=logical
 export ADMIN_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
 export DATABASE_URL=postgres://authenticator:$(openssl rand -hex 16)@127.0.0.1:5432/postgres
 set -a; eval "$(ferrumbase keys)"; set +a
@@ -159,6 +160,7 @@ WantedBy=multi-user.target
 | `FERRUMBASE_REALTIME_MAX_CONNECTIONS` | `1000` | Open WebSockets; `0` turns Realtime off. Each takes a file descriptor, so the limit on those (`ulimit -n`, `LimitNOFILE`) MUST leave some hundreds beyond this |
 | `FERRUMBASE_REALTIME_MAX_EVENTS` | `100` | Messages a second, over ten seconds, from one WebSocket, or from one address over HTTP without a secret key; `0` is no limit |
 | `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE` | 256 KiB | Bytes; also of all presence in one channel. A client may lag behind by sixteen such messages before it is cut off |
+| `FERRUMBASE_REALTIME_MAX_WAL` | 1 GiB | Bytes PostgreSQL may have to keep of what it wrote for clients that watch tables. Past that it is let go, and they are told that they may have missed changes |
 | `FERRUMBASE_TRUST_FORWARDED_FOR` | `false` | Take the client's address from the last entry of `X-Forwarded-For`. Only behind a proxy that sets it |
 | `RUST_LOG` | `info` | |
 
@@ -332,6 +334,18 @@ It reads the database `ADMIN_DATABASE_URL` names, and the schemas in `FERRUMBASE
 - The server is woken by `notify` only when it sleeps, after a tenth of a second without a broadcast, so commits wait for each other only then. While it is awake it looks for itself, a hundred times a second and at the slowest five, also for as long as a transaction that has broadcast stays open.
 - It keeps one more database connection while anybody has a channel open. A pooler in transaction mode will not do for `DATABASE_URL`.
 - A second server on the same database looks for itself all the time, since only one can be woken.
+
+## Changes to tables
+
+`postgres_changes` needs one setting, which takes a restart: `alter system set wal_level = logical`. Without it such channels are refused and say so; the rest works. A migration says what can be watched: `alter publication supabase_realtime add table public.tasks`.
+
+- While somebody watches, each server has two more connections and one temporary replication slot; else neither. `max_replication_slots`, 10 unless set, MUST leave room for them.
+- The slot ends with its connection, so a server that is gone, or a failover, leaves nothing behind that keeps WAL. A transaction that stays open does while somebody watches, up to `FERRUMBASE_REALTIME_MAX_WAL`. PostgreSQL's own `max_slot_wal_keep_size` bounds every slot, others' too.
+- A slot begins once every transaction that was writing has ended, in any database of the cluster. Until then clients hear no `Subscribed to PostgreSQL`.
+- PostgreSQL reads all it writes for it, other databases' and unwatched tables' too. With `replica identity full` it also writes each row twice.
+- On one core of PostgreSQL 17: nothing measurable while no change comes; with 400 commits a second 10 %, whether one client watches or 1000 with filters, who hear of it after 15 to 25 ms at the median. Policies are asked for each change and client that it passes the filters of: 1000 clients and 100 changes a second take the whole core, and a quarter of a second. A filter costs far less than a policy that says the same, so watch with both.
+- A policy has 4 seconds for what a client is to be told of up to 100 changes, and 1 second to wait for a lock. Whoever's takes longer is told that they may have missed changes.
+- `drop database … with (force)` fails while somebody watches.
 
 ## Requests and jobs of the database
 

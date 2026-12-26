@@ -28,7 +28,7 @@ scripts/                    coverage gate, reference service binaries, generator
 Rust comes from `rust-toolchain.toml` through rustup; `mise install` brings the rest. Tests need Deno and a PostgreSQL superuser:
 
 ```bash
-docker run -d --name ferrumbase-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5433:5432 postgres:17
+docker run -d --name ferrumbase-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5433:5432 postgres:17 -c wal_level=logical -c fsync=off -c max_connections=400 -c max_replication_slots=50
 export TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/postgres
 cargo test --workspace                         # unit and integration
 scripts/coverage.sh                            # the same, and fails on a line that never ran; --html to look

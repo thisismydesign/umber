@@ -9,6 +9,7 @@ use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -16,6 +17,7 @@ use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::changes::{self, Asker, Changes, Problem, Watch, Watcher, Watching};
 use super::database::{BROADCAST, Database, PRESENCE, Snapshot, Stored, Unavailable};
 use super::feed::Feed;
 use super::frames::{Frame, Payload, pieces};
@@ -42,7 +44,15 @@ const PRESENCE_WINDOW: Duration = Duration::from_secs(30);
 const PRESENCE_CHANGES: u32 = 5;
 /// How long a client that asked waits to be told that the database's broadcasts will reach it.
 const FEED_PATIENCE: Duration = Duration::from_secs(60);
-const UNANSWERED: &str = "Realtime was unable to connect to the project database";
+/// How long a client that asked waits for the answer to its joining until its changes reach it.
+const CHANGES_PATIENCE: Duration = Duration::from_secs(15);
+const MOST_CHANGES_PATIENCE: Duration = Duration::from_secs(20);
+/// Things to watch, and filters on them: in a channel, and over one connection.
+const MAX_WATCHES: usize = 100;
+const MAX_WATCHES_TOGETHER: usize = 500;
+/// Bytes of what is to be watched in a channel.
+const MAX_WATCHED: usize = 32 * 1024;
+pub const UNANSWERED: &str = "Realtime was unable to connect to the project database";
 const TOO_MANY: &str = "Too many messages per second";
 const NEVER: Duration = Duration::from_secs(365 * 24 * 3600);
 
@@ -50,6 +60,7 @@ pub struct Connection {
     pub hub: Arc<Hub>,
     pub database: Database,
     pub feed: Arc<Feed>,
+    pub changes: Arc<Changes>,
     pub jwt: Jwt,
     /// What a channel uses that brings no token of its own.
     pub token: String,
@@ -107,6 +118,87 @@ struct Channel {
     past: Option<Snapshot>,
     /// Until when it waits to hear that the database's broadcasts are being followed.
     awaits_feed: Option<Instant>,
+    /// The changes it is told of.
+    watching: Option<Watching>,
+    /// The answer to its joining, while that waits for the changes.
+    held: Option<Held>,
+}
+
+struct Held {
+    ready: oneshot::Receiver<Result<(), String>>,
+    until: Instant,
+    /// The client's name for the question.
+    reference: String,
+    messages: Vec<Message>,
+    /// What to say when it takes too long.
+    overdue: String,
+}
+
+/// The changes that a client asks for when it joins.
+struct Asked {
+    /// As it is told of them, each with its number.
+    named: Value,
+    /// Or why they cannot be made out.
+    watches: Result<Vec<(u32, Watch)>, String>,
+    /// An old client, which means the topic as a table to watch.
+    old: bool,
+    /// How long the answer may wait for them.
+    patience: Option<Duration>,
+}
+
+fn filters((_, watch): &(u32, Watch)) -> usize {
+    watch.filters.len()
+}
+
+impl Asked {
+    fn read(wanted: &Value, topic: &str) -> Result<Self, String> {
+        let old = wanted.get("config").is_none();
+        let named = if old {
+            let mut parts = topic.splitn(3, ':');
+            let fields =
+                ["schema", "table", "filter"].map(|field| Some((field, json!(parts.next()?))));
+            vec![fields.into_iter().flatten().map(|(name, value)| (name.into(), value)).collect()]
+        } else {
+            let all = wanted["config"]["postgres_changes"].as_array().into_iter().flatten();
+            let all = all.filter(|one| !one.is_null()).map(|one| one.as_object().cloned());
+            let all: Option<Vec<Map<_, _>>> = all.collect();
+            all.ok_or("InvalidJoinPayload: What to watch of the database is not an object")?
+        };
+        if named.len() > MAX_WATCHES {
+            return Err(format!(
+                "InvalidJoinPayload: At most {MAX_WATCHES} things to watch in a channel"
+            ));
+        }
+        let named: Vec<_> = named.into_iter().map(Value::Object).collect();
+        let watches = named.iter().map(|one| Ok((changes::number(one), Watch::read(one)?)));
+        let watches: Result<Vec<_>, String> = watches.collect();
+        if watches.iter().flatten().map(filters).sum::<usize>() > MAX_WATCHES {
+            return Err(format!("InvalidJoinPayload: At most {MAX_WATCHES} filters in a channel"));
+        }
+        if named.iter().map(|one| one.to_string().len()).sum::<usize>() > MAX_WATCHED {
+            let most = MAX_WATCHED / 1024;
+            return Err(format!(
+                "InvalidJoinPayload: At most {most} KiB of things to watch in a channel"
+            ));
+        }
+        let options = &wanted["config"]["postgres_changes_options"];
+        let given = options["timeout"].as_u64().filter(|timeout| *timeout > 0);
+        let patience =
+            given.map_or(CHANGES_PATIENCE, Duration::from_millis).min(MOST_CHANGES_PATIENCE);
+        let with_number = named.into_iter().map(|one| {
+            let id = changes::number(&one);
+            let Value::Object(mut one) = one else { return one };
+            one.insert("id".into(), json!(id));
+            Value::Object(one)
+        });
+        let named = with_number.collect();
+        let patience = (yes(&options["wait"]) && !old).then_some(patience);
+        Ok(Self { named, watches, old, patience })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.watches.as_ref().is_ok_and(Vec::is_empty)
+    }
 }
 
 struct Session {
@@ -130,10 +222,6 @@ fn yes(value: &Value) -> bool {
 
 fn not_allowed(topic: &Topic) -> String {
     format!("You do not have permissions to read from this Channel topic: {}", topic.name)
-}
-
-fn unsupported(what: &str) -> String {
-    format!("NotSupported: {what} not supported by Ferrumbase")
 }
 
 impl Connection {
@@ -185,6 +273,7 @@ impl Connection {
             if *feed.borrow() {
                 session.tell_of_feed();
             }
+            session.let_go(Instant::now());
             let write = async {
                 for piece in std::mem::take(&mut session.replies).into_iter().flat_map(pieces) {
                     sink.feed(piece).await?;
@@ -283,8 +372,10 @@ impl Session {
         let vacancy = self.channels.is_empty().then_some(self.vacant + VACANCY);
         let expiries = self.channels.values().map(|channel| channel.identity.expires);
         let feeds = self.channels.values().filter_map(|channel| channel.awaits_feed);
+        let held = self.channels.values().filter_map(|channel| Some(channel.held.as_ref()?.until));
         expiries
             .chain(feeds)
+            .chain(held)
             .chain(vacancy)
             .chain([self.heard + SILENCE])
             .min()
@@ -303,6 +394,34 @@ impl Session {
         let over = self.channels.iter().filter_map(|(topic, c)| Some((topic.clone(), reason(c)?)));
         for (topic, reason) in over.collect::<Vec<_>>() {
             self.shut(&topic, reason);
+        }
+    }
+
+    /// Answers those who joined and waited for the database's changes, before anything else is said to them.
+    fn let_go(&mut self, now: Instant) {
+        let mut answers = vec![];
+        for (topic, channel) in &mut self.channels {
+            let Some(held) = &mut channel.held else { continue };
+            let answer = match held.ready.try_recv() {
+                Ok(answer) => answer,
+                Err(_) if now < held.until => continue,
+                Err(_) => Err(held.overdue.clone()),
+            };
+            answers.extend(channel.held.take().map(|held| (topic.clone(), held, answer)));
+        }
+        for (topic, held, answer) in answers {
+            let later = std::mem::take(&mut self.replies);
+            match answer {
+                Ok(()) => self.replies = held.messages,
+                Err(reason) => {
+                    let Some(channel) = self.channels.remove(&topic) else { continue };
+                    self.connection.hub.leave(&channel.topic, &channel.key, channel.member);
+                    self.vacant = now;
+                    let reason = json!({ "reason": reason }).to_string();
+                    self.answer(&channel.join_ref, &held.reference, &topic, "error", &reason);
+                }
+            }
+            self.replies.extend(later);
         }
     }
 
@@ -384,20 +503,53 @@ impl Session {
         let topic = &frame.topic;
         self.close(topic);
         match self.admit(frame, now).await {
-            Ok((channel, missed)) => {
+            Ok((channel, missed, asked)) => {
                 let presence = channel.presence;
                 self.channels.insert(topic.clone(), channel);
                 self.connection.feed.wanted.notify_one();
-                self.reply(frame, "ok", r#"{"postgres_changes":[]}"#);
+                let before = self.replies.len();
+                self.reply(frame, "ok", &json!({ "postgres_changes": asked.named }).to_string());
                 self.replies.extend(missed);
                 if presence {
                     self.tell_presence(topic);
+                }
+                if !asked.is_empty() {
+                    let messages = asked.patience.map(|_| self.replies.split_off(before));
+                    self.watch(frame, asked, messages.unwrap_or_default(), now);
                 }
             }
             Err(reason) => {
                 self.reply(frame, "error", &json!({ "reason": reason }).to_string());
             }
         }
+    }
+
+    /// Has a channel told of what changes in the database. `messages` wait for that, if the client does.
+    fn watch(&mut self, frame: &Frame, asked: Asked, messages: Vec<Message>, now: Instant) {
+        let Some(channel) = self.channels.get_mut(&frame.topic) else { return };
+        let (watches, wrong) =
+            asked.watches.map_or_else(|wrong| (vec![], Some(wrong)), |all| (all, None));
+        let watcher = Watcher {
+            topic: frame.topic.clone(),
+            join_ref: frame.join_ref.clone(),
+            old: asked.old,
+            outbox: self.connection.outbox.clone(),
+            watches,
+            asker: Asker::new(channel.identity.caller.clone()).into(),
+            failed: false.into(),
+        };
+        let (sender, ready) = oneshot::channel();
+        channel.held = asked.patience.map(|patience| {
+            let whom = "the postgres_changes subscription";
+            let overdue = format!(
+                "PostgresChangesSubscribeTimeout: Timed out after {}ms waiting for {whom}",
+                patience.as_millis()
+            );
+            let reference = frame.reference.clone();
+            Held { ready, until: now + patience, reference, messages, overdue }
+        });
+        let sender = asked.patience.map(|_| sender);
+        channel.watching = Some(self.connection.changes.watch(watcher, wrong, sender));
     }
 
     fn tell_presence(&mut self, topic: &str) {
@@ -408,12 +560,12 @@ impl Session {
         self.send(&channel.join_ref.clone(), "null", topic, "presence_state", &state);
     }
 
-    /// The channel, and the broadcasts it asked to hear again.
+    /// The channel, the broadcasts it asked to hear again, and the changes it wants to hear of.
     async fn admit(
         &mut self,
         frame: &Frame<'_>,
         now: Instant,
-    ) -> Result<(Channel, Vec<Message>), String> {
+    ) -> Result<(Channel, Vec<Message>, Asked), String> {
         if frame.topic == "realtime:" {
             return Err("TopicNameRequired: You must provide a topic name".into());
         }
@@ -426,10 +578,26 @@ impl Session {
         let Payload::Json(payload) = frame.payload else { return Err("InvalidJoinPayload".into()) };
         let wanted: Value = serde_json::from_str(payload).unwrap_or_default();
         let config = &wanted["config"];
-        // Without one, an old client means the topic as a table to watch.
-        let changes = config["postgres_changes"].as_array().is_some_and(|all| !all.is_empty());
-        if changes || !config.is_object() {
-            return Err(unsupported("Watching tables for changes is"));
+        let asked = Asked::read(&wanted, &frame.topic["realtime:".len()..])?;
+        if !asked.is_empty() {
+            let there = self.channels.values().filter_map(|channel| channel.watching.as_ref());
+            let all = there.flat_map(|there| &there.watcher.watches);
+            let all = all.chain(asked.watches.iter().flatten());
+            let (count, conditions) =
+                all.fold((0, 0), |(count, conditions), one| (count + 1, conditions + filters(one)));
+            if count.max(conditions) > MAX_WATCHES_TOGETHER {
+                let most = MAX_WATCHES_TOGETHER;
+                return Err(format!(
+                    "ChannelRateLimitReached: At most {most} things to watch, or filters"
+                ));
+            }
+        }
+        // An old client may only want the channel, and hears it afterwards.
+        if !asked.is_empty()
+            && !asked.old
+            && let Err(Problem::Wrong(reason)) = self.connection.changes.refusal().await
+        {
+            return Err(reason);
         }
         let topic = Topic {
             private: yes(&config["private"]),
@@ -500,8 +668,10 @@ impl Session {
             key,
             changes: (now, 0),
             identity,
+            watching: None,
+            held: None,
         };
-        Ok((channel, missed.collect()))
+        Ok((channel, missed.collect(), asked))
     }
 
     /// Whose a token is; the socket's own without one.
@@ -553,6 +723,9 @@ impl Session {
             let sees_presence = rights.sees_presence();
             self.connection.hub.allow(room, channel.member, rights.broadcasts, sees_presence);
             channel.rights = rights;
+        }
+        if let Some(watching) = &channel.watching {
+            watching.watcher.renew(identity.caller.clone());
         }
         channel.identity = identity;
     }
@@ -718,8 +891,9 @@ mod tests {
         let pool = sqlx::PgPool::connect_lazy(nowhere).unwrap();
         Connection {
             hub: hub.clone(),
-            database: Database::new(pool, 1000),
-            feed: Arc::new(Feed::new(hub, nowhere, 1000)),
+            database: Database::new(pool.clone(), 1000),
+            feed: Arc::new(Feed::new(hub.clone(), nowhere, 1000)),
+            changes: Arc::new(Changes::new(hub, pool, nowhere, String::new(), 1000, 0)),
             token: jwt.sign(&json!({ "role": "anon", "exp": i64::from(u32::MAX) * 9 })),
             jwt,
             outbox,

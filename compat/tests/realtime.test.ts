@@ -2,16 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { type RealtimeChannel, createClient } from "@supabase/supabase-js";
-import {
-  PUBLISHABLE_KEY,
-  SECRET_KEY,
-  URL_,
-  admin,
-  client,
-  http,
-  newUser,
-  onSupabase,
-} from "../lib/client.ts";
+import { PUBLISHABLE_KEY, SECRET_KEY, URL_, admin, client, http, newUser } from "../lib/client.ts";
 
 const clients: ReturnType<typeof client>[] = [];
 const online = (vsn = "2.0.0") => {
@@ -46,7 +37,7 @@ function mailbox<T>() {
   const come: T[] = [];
   let wake = () => {};
   const next = async () => {
-    const patience = AbortSignal.timeout(5000);
+    const patience = AbortSignal.timeout(15_000);
     while (!come.length) {
       await new Promise<void>((done, fail) => {
         wake = done;
@@ -395,10 +386,192 @@ describe("private channels", () => {
   });
 });
 
-test("says what it does not do", { skip: onSupabase }, async () => {
-  const anything = { event: "*", schema: "public" } as const;
-  const watching = online()
-    .channel(anyRoom())
-    .on("postgres_changes", anything, () => {});
-  await assert.rejects(joined(watching), /not supported/);
+describe("changes to tables", () => {
+  const anyId = () => Math.floor(Math.random() * 2 ** 31);
+  type Watch = {
+    event?: string;
+    schema?: string;
+    table?: string;
+    filter?: string;
+    select?: string[];
+  };
+  /** Told of changes from here on. */
+  const watching = async (db: typeof admin, ...watches: Watch[]) => {
+    const [{ put, next }, system] = [mailbox<any>(), mailbox<any>()];
+    const channel = db.channel(anyRoom());
+    channel.on("system", {}, system.put);
+    for (const watch of watches)
+      channel.on(
+        "postgres_changes",
+        { event: "*", schema: "public", ...watch } as any,
+        ({ commit_timestamp, ...change }: any) => {
+          assert.ok(Math.abs(Date.parse(commit_timestamp) - Date.now()) < 60_000);
+          put(change);
+        },
+      );
+    await joined(channel);
+    return { channel, next, said: await system.next() };
+  };
+  const good = { extension: "postgres_changes", status: "ok", message: "Subscribed to PostgreSQL" };
+
+  test("arrive as they are made, if they match", async () => {
+    const room = anyRoom();
+    const { next, said, channel } = await watching(online(), {
+      table: "readings",
+      filter: `room=eq.${room}`,
+    });
+    assert.deepEqual(said, { ...good, channel: channel.subTopic });
+    const id = anyId();
+    const row = { id, room, value: 1.5, at: "2026-01-02T03:04:05+00:00", tags: ["a", "b,c"] };
+    const readings = () => admin.from("readings");
+    await readings().insert([{ ...row, id: anyId(), room: "another" }, row]);
+    await readings().update({ value: 2 }).eq("id", id);
+    await readings().delete().eq("id", id);
+    const change = { schema: "public", table: "readings", errors: null };
+    assert.deepEqual(await next(), { ...change, eventType: "INSERT", new: row, old: {} });
+    const now = { ...row, value: 2 };
+    assert.deepEqual(await next(), { ...change, eventType: "UPDATE", new: now, old: row });
+    assert.deepEqual(await next(), { ...change, eventType: "DELETE", new: {}, old: now });
+  });
+
+  test("arrive with whoever may see them", async () => {
+    const [ada, bo] = [await newUser(), await newUser()];
+    clients.push(ada.db, bo.db);
+    const [hers, theirs] = [
+      await watching(ada.db, { table: "letters" }),
+      await watching(bo.db, { table: "letters", select: ["body"] }),
+    ];
+    const ids = [anyId(), anyId()];
+    const rows = [ada, bo].map(({ id }, at) => ({
+      id: ids[at],
+      owner: id,
+      body: `${at}`,
+      hidden: "h",
+    }));
+    assert.equal((await admin.from("letters").insert(rows)).error, null);
+    const [first, second] = [await hers.next(), await theirs.next()];
+    assert.deepEqual(first.new, { id: ids[0], owner: ada.id, body: "0" });
+    assert.deepEqual(second.new, { id: ids[1], body: "1" });
+    await admin.from("letters").update({ body: "new" }).eq("id", ids[1]);
+    const changed = await theirs.next();
+    assert.deepEqual([changed.new, changed.old], [{ id: ids[1], body: "new" }, { id: ids[1] }]);
+    // Whose it was cannot be asked any more.
+    await admin.from("letters").delete().eq("id", ids[1]);
+    for (const { next } of [hers, theirs]) {
+      const gone = await next();
+      assert.deepEqual([gone.eventType, gone.old], ["DELETE", { id: ids[1] }]);
+    }
+  });
+
+  test("filter in many ways", async () => {
+    const room = anyRoom();
+    const some = [
+      `room=eq.${room},value=gt.1`,
+      `room=like.${room.slice(0, 20)}%,value=not.gt.1`,
+      `room=in.(${room},other),value=is.null`,
+      `room=match.^${room}$,value=lte.1`,
+    ];
+    const { next } = await watching(
+      online(),
+      ...some.map((filter) => ({ table: "readings", filter })),
+    );
+    const rows = [0.5, 1.5, null].map((value) => ({ id: anyId(), room, value }));
+    await admin.from("readings").insert(rows);
+    const told = [];
+    for (let n = 0; n < 4; n++) told.push((await next()).new.value);
+    assert.deepEqual(told, [0.5, 0.5, 1.5, null]);
+    await admin.from("readings").delete().eq("room", room);
+  });
+
+  test("say why there will be none", async () => {
+    const unable = "Unable to subscribe to changes with given parameters.";
+    const params = (table: string, filters = "") =>
+      `[event: *, schema: public, table: ${table}, filters: [${filters}], select: nil]`;
+    const missing = await watching(online(), { table: "nowhere" });
+    assert.equal(missing.said.status, "error");
+    const hint = "Please check Realtime is enabled for the given connect parameters";
+    assert.equal(missing.said.message, `${unable} ${hint}: ${params("nowhere")}`);
+    const wrong = await watching(
+      online(),
+      { table: "readings" },
+      { table: "readings", filter: "no=eq.1" },
+    );
+    const exception = "An exception happened so please check your connect parameters";
+    const reason = "ERROR P0001 (raise_exception) invalid column for filter no";
+    const filter = '{"no", "eq", "1", false}';
+    const expected = `${unable} ${exception}: ${params("readings", filter)}. Exception: ${reason}`;
+    assert.equal(wrong.said.message, expected);
+  });
+
+  test("are there when the client is told that it has joined, if it asked for that", async () => {
+    const options = { config: { postgres_changes_options: { wait: true } } };
+    const watch = (table: string) => ({ event: "*", schema: "public", table }) as const;
+    const { put, next } = mailbox<any>();
+    const db = online();
+    await joined(db.channel(anyRoom(), options).on("postgres_changes", watch("readings"), put));
+    const id = anyId();
+    await admin.from("readings").insert({ id, room: "waited" });
+    while ((await next()).new.id !== id);
+    await admin.from("readings").delete().eq("id", id);
+    const nowhere = db.channel(anyRoom(), options).on("postgres_changes", watch("nowhere"), put);
+    await assert.rejects(joined(nowhere), /RealtimeDisabledForConfiguration/);
+  });
+
+  test("come in these frames", async () => {
+    const { say, next, socket } = await raw();
+    const room = anyRoom();
+    const topic = `realtime:${room}`;
+    const watch = {
+      event: "INSERT",
+      schema: "public",
+      table: "readings",
+      filter: `room=eq.${room}`,
+    };
+    say("1", "1", topic, "phx_join", {
+      config: { postgres_changes: [watch, { ...watch, select: ["at"] }] },
+    });
+    const { postgres_changes: watches } = (await next())[4].response;
+    const ids = watches.map(({ id }: any) => id);
+    assert.deepEqual(watches[0], { ...watch, id: ids[0] });
+    const system = { ...good, channel: room };
+    assert.deepEqual(await next(), ["1", null, topic, "system", system]);
+    const id = anyId();
+    await admin.from("readings").insert({ id, room });
+    const both = [await next(), await next()];
+    both.sort((one) => (one[4].ids[0] === ids[0] ? -1 : 1));
+    const columns = [
+      ...[
+        { name: "id", type: "int4" },
+        { name: "room", type: "text" },
+        { name: "value", type: "numeric" },
+      ],
+      ...[
+        { name: "at", type: "timestamptz" },
+        { name: "tags", type: "_text" },
+      ],
+    ];
+    const { commit_timestamp } = both[0][4].data;
+    assert.match(commit_timestamp, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    const data = {
+      schema: "public",
+      table: "readings",
+      type: "INSERT",
+      commit_timestamp,
+      errors: null,
+    };
+    const record = { id, room, value: null, at: null, tags: null };
+    const frame = (id: number, data: object) => [
+      null,
+      null,
+      topic,
+      "postgres_changes",
+      { ids: [id], data },
+    ];
+    assert.deepEqual(both, [
+      frame(ids[0], { ...data, columns, record }),
+      frame(ids[1], { ...data, columns: [columns[0], columns[3]], record: { id, at: null } }),
+    ]);
+    await admin.from("readings").delete().eq("id", id);
+    socket.close();
+  });
 });

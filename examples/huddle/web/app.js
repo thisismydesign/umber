@@ -299,7 +299,7 @@ async function loadThumbnails(tasks) {
   );
 }
 
-/** Who is here, who is typing, and that somebody changed something; for the list's members only. */
+/** Who is here, who is typing, and what somebody changed; for the list's members only. */
 function follow(list) {
   const config = { private: true, presence: { key: state.me.id } };
   const joined = db.channel(`list:${list.room}`, { config });
@@ -321,6 +321,11 @@ function follow(list) {
     }
     await Promise.all([loadMembers(), loadTasks()]).then(render, () => {});
   };
+  const changed = ({ eventType, table }) => {
+    report("Realtime", `${eventType} ${table}`);
+    catchUp();
+  };
+  const tasks = { schema: "public", table: "tasks", filter: `list_id=eq.${list.id}` };
   channel = joined;
   joined
     .on("presence", { event: "sync" }, async () => {
@@ -341,6 +346,12 @@ function follow(list) {
     .on("broadcast", { event: "changed" }, () => {
       report("Realtime", "changed");
       catchUp();
+    })
+    .on("postgres_changes", { event: "*", ...tasks }, changed)
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "comments" }, changed)
+    // From here on, or again after a while of which nothing was told.
+    .on("system", { event: "*" }, ({ extension, status }) => {
+      if (extension === "postgres_changes" && status === "ok") catchUp();
     })
     .subscribe((status, error) => {
       report("Realtime", `private channel ${status}`);

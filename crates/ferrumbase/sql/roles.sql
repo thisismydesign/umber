@@ -15,6 +15,7 @@ begin
       ('ferrumbase_cron', 'login noinherit'),
       ('supabase_storage_admin', 'nologin noinherit'),
       ('supabase_realtime_admin', 'nologin noinherit'),
+      ('supabase_replication_admin', 'nologin noinherit replication'),
       ('supabase_admin', 'nologin noinherit'),
       ('supabase_functions_admin', 'nologin noinherit'),
       ('dashboard_user', 'nologin noinherit')

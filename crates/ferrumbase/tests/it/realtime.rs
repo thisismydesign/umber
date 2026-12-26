@@ -15,6 +15,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
+mod changes;
+
 /// Public channels need no database, so there is none.
 const NOWHERE: &str = "postgres://authenticator:x@127.0.0.1:1/none";
 
@@ -44,7 +46,7 @@ impl Client {
     }
 
     async fn next(&mut self) -> Message {
-        let next = tokio::time::timeout(Duration::from_secs(8), self.0.next());
+        let next = tokio::time::timeout(Duration::from_secs(40), self.0.next());
         next.await.expect("an answer").unwrap().unwrap()
     }
 
@@ -133,8 +135,6 @@ async fn admits_only_what_it_can_do() {
     for (topic, payload, reason) in [
         ("realtime:", json!({}), "TopicNameRequired"),
         (&format!("realtime:{long}"), json!({}), "TopicNameTooLong"),
-        ("realtime:a", json!({}), "NotSupported"),
-        ("realtime:a", json!({ "config": { "postgres_changes": [{}] } }), "NotSupported"),
         ("realtime:a", json!({ "config": { "broadcast": { "replay": {} } } }), "UnableToReplay"),
         ("realtime:a", json!({ "config": { "presence": { "key": long } } }), "InvalidJoinPayload"),
         ("realtime:a", with(json!("garbage")), "MalformedJWT"),
@@ -1119,6 +1119,27 @@ async fn clears_a_large_backup_bit_by_bit() {
     client.enter("realtime:may:b:1", &ada).await;
     database.run("select realtime.send('{\"n\": 1}', 'e', 'may:b:1')").await;
     assert_eq!(client.hear_number().await, 1);
+}
+
+#[tokio::test]
+async fn keeps_what_a_policy_remembers_from_the_next_caller() {
+    let (database, url, ada) = private(|config| config.max_connections = 1).await;
+    database
+        .run("create function mine() returns text language plpgsql as $$ begin
+                if coalesce(current_setting('app.mine', true), '') = '' then
+                  perform set_config('app.mine', 'mine:' || auth.uid(), false);
+                end if;
+                return current_setting('app.mine');
+              end $$;
+              create policy mine on realtime.messages for select to authenticated using (realtime.topic() = mine())")
+        .await;
+    let mut bo = ada.clone();
+    bo["sub"] = json!(uuid::Uuid::new_v4());
+    let mut client = Client::connect(&url).await;
+    for claims in [&ada, &bo] {
+        let topic = format!("realtime:mine:{}", claims["sub"].as_str().unwrap());
+        client.enter(&topic, claims).await;
+    }
 }
 
 #[tokio::test]

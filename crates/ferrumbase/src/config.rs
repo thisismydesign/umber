@@ -138,6 +138,8 @@ pub struct Config {
     pub realtime_max_events: u32,
     /// Bytes.
     pub realtime_max_message_size: usize,
+    /// Bytes PostgreSQL may have to keep of what was written, for the changes that somebody watches.
+    pub realtime_max_wal: u64,
     /// Functions served by another process, by name.
     pub function_upstreams: BTreeMap<String, Uri>,
     /// Serves a page at `/studio/` to look after the project with, for whoever has a secret key.
@@ -224,6 +226,7 @@ impl Config {
             realtime_max_connections: 1000,
             realtime_max_events: 100,
             realtime_max_message_size: 256 * 1024,
+            realtime_max_wal: 1024 * 1024 * 1024,
             function_upstreams: BTreeMap::new(),
             studio: false,
             edge_functions: None,
@@ -387,6 +390,7 @@ impl Config {
             "FERRUMBASE_REALTIME_MAX_CONNECTIONS" => realtime_max_connections,
             "FERRUMBASE_REALTIME_MAX_EVENTS" => realtime_max_events,
             "FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE" => realtime_max_message_size,
+            "FERRUMBASE_REALTIME_MAX_WAL" => realtime_max_wal,
         }
         if let Some(value) = var("FERRUMBASE_MAX_ROWS") {
             let rows = parse("FERRUMBASE_MAX_ROWS", &value)?;

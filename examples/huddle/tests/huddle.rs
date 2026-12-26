@@ -203,7 +203,7 @@ async fn keeps_a_lists_channel_to_its_members() {
     ] {
         assert_eq!(speak(&app, token, room).await, expected);
     }
-    // Every change is told to whoever is in the room, by the database.
+    // Whoever is in the room hears from the database that the list has changed, and watches the rest.
     let heard = "select count(*) from realtime.messages where event = 'changed' and private
         and topic = 'list:' || (select room from public.lists)";
     let task = json!({ "list_id": list["id"], "title": "Pack" });
@@ -211,7 +211,9 @@ async fn keeps_a_lists_channel_to_its_members() {
     let remark = "insert into public.comments (task_id, author, body) select id, created_by, 'x' from public.tasks";
     app.database.run(remark).await;
     app.database.run("update public.lists set name = 'Home'; delete from public.tasks").await;
-    assert_eq!(app.database.scalar(heard).await, json!(4));
+    assert_eq!(app.database.scalar(heard).await, json!(1));
+    let watched = "select array_agg(tablename order by tablename) from pg_publication_tables";
+    assert_eq!(app.database.scalar(watched).await, json!(["comments", "tasks"]));
 }
 
 #[tokio::test]

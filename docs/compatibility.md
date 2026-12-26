@@ -111,7 +111,7 @@ A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, inst
 | Presence: state, changes, several devices under a key | yes |
 | Private channels: policies on `realtime.messages`, `realtime.topic()`, per extension, asked at join and for each new token | yes |
 | Broadcasts from the database: `realtime.send`, `send_binary`, `broadcast_changes`; replay; `replication_ready` | yes |
-| Postgres changes | refused, by name |
+| Changes to tables (`postgres_changes`): publication `supabase_realtime`, events, schema and table patterns, `select`, every filter, row security and column privileges of whoever watches, old records by replica identity, `wait` | yes, with `wal_level = logical`; refused by name without |
 
 ## Edge Functions
 
@@ -283,6 +283,19 @@ Neither needs anything that is missing here.
 - A broadcast whose payload is not an object is refused, not acknowledged and left undelivered.
 - A refused channel is told at once, not after five seconds.
 - The database's broadcasts are read from `realtime.messages`, not by logical decoding, so any `wal_level` does; what that costs is in [Deploy](deploy.md#broadcasts-from-the-database). One is told once it is committed, also if the connection to the database was lost meanwhile. A transaction's come in the order of `inserted_at`; a large one takes turns with others. Of one transaction the first 1 GiB is told, 4096 times the longest message; the log says how many were left out. `prepare transaction` fails after a broadcast while the server is asleep, as after any `notify`. The table has a column of ours, `ferrumbase_xact`.
+- Changes to tables cost what [Deploy](deploy.md#changes-to-tables) says. Where they differ from the reference's:
+  - A client is told when some may have been missed: by a `system` message of `postgres_changes` with the status `error`, and by one with `ok` once all are told again. The reference says nothing.
+  - `Error 413: Payload Too Large` begins at `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB, and not at 1 MiB. A row over 64 times that, or what is over it of one transaction, is not told, as if missed.
+  - A channel watches at most 100 things, with 100 filters together, in 32 KiB; one connection at most 500 of each.
+  - `like`, `match` and their like are matched by the server and not by PostgreSQL, whose engine can be made to think for seconds. Regular expressions are PostgreSQL's but for back references, look-around, comments, directors (`***`), options other than `(?i)` and `(?c)`, collating elements, `\0`, `\c` and `\x`, which are refused by name, as is one too large. What counts as a letter goes by Unicode, whatever the database's locale. They are for `text`, `varchar`, `char`, `name` and `citext`, and a `like` that ends in a backslash is refused at once.
+  - Matching patterns has some 40 ms for each connection and up to 100 changes, the shorter rows first. Of a change for which that is not enough, and of one whose text is longer than `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, whoever may see it is told that they may have missed one. A subscription ends, and its client is told so, only when its own pattern is the reason: one that takes more than 300 steps a character.
+  - Changes to one table come in the order of their commits. Between tables a large transaction lets others go ahead.
+  - A generated column that is stored is told, and can be filtered on, only from PostgreSQL 18 on, whose publication has `publish_generated_columns = stored`; `migrate` sets that when it creates the publication. Else it is left out, and a filter on it refused by name.
+  - A filter whose column is gone or has another type is told to its client and ends its subscription. One on a column that its client may no longer read matches nothing.
+  - `char(n)` comes padded as PostgreSQL has it; the reference cuts it to one character.
+  - Errors of PostgreSQL's come without their names, with their codes.
+  - A type in a schema of which `service_role` has no `usage` is told as text. When a table with row security is in such a schema, or its key of such a type, clients are told of each change that they may have missed one.
+  - As in the reference: policies are asked about the row as it is by then, so a row that is gone again is told to nobody, and an earlier state of one that has become visible is told. Every subscriber hears the key of a deleted row; a filter is applied to all that was known of it, so with `replica identity full` somebody can find out by filters what a deleted row held. `truncate` is not told.
 - Policies see `request.headers` empty.
 - `persist` on an HTTP broadcast is ignored, as the reference's default has it.
 - Argon2 and scrypt password hashes do not match anything; those users need a new password.

@@ -46,7 +46,7 @@ impl Outbox {
         (Self { protocol, queue, waiting: AtomicUsize::new(0), max_bytes, over }, Inbox(waiting))
     }
 
-    fn put(&self, message: Queued) {
+    pub fn put(&self, message: Queued) {
         let size = size(&message);
         if self.waiting.fetch_add(size, Ordering::Relaxed) + size > self.max_bytes {
             self.over.cancel();

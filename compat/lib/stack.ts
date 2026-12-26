@@ -159,6 +159,9 @@ async function startFerrumbase(
   };
   const stop = async () => {
     await quit();
+    // Not even by force, while PostgreSQL has not noticed yet that whoever had a replication slot is gone.
+    const slots = `from pg_replication_slots where database = '${database}'`;
+    await admin(`select count(pg_terminate_backend(active_pid, 10000)) ${slots}`);
     await admin(`drop database if exists ${database} with (force)`);
     await rm(storage, { recursive: true, force: true });
   };

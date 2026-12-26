@@ -74,12 +74,20 @@ impl Database {
 
 impl Drop for Database {
     fn drop(&mut self) {
-        let sql = format!("drop database if exists {} with (force)", self.name);
+        // Even by force it is not dropped while anybody has a replication slot in it.
+        let name = &self.name;
+        let end = "select count(pg_terminate_backend(active_pid, 10000)) from pg_replication_slots where database";
+        let sql =
+            [format!("{end} = '{name}'"), format!("drop database if exists {name} with (force)")];
         let (done, dropped) = std::sync::mpsc::channel();
         // The test's own runtime may be stopping, so this brings another.
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Runtime::new().unwrap();
-            runtime.block_on(async { run(admin_url().as_str(), &sql).await });
+            runtime.block_on(async {
+                for sql in sql {
+                    run(admin_url().as_str(), &sql).await;
+                }
+            });
             done.send(())
         });
         // PostgreSQL waits for every login under way, and one of the test's own needs the thread this blocks. The

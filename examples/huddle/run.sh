@@ -6,8 +6,14 @@ cd "$(dirname "$0")/../.."
 [ -d node_modules ] || pnpm install --frozen-lockfile
 if [ -z "${ADMIN_DATABASE_URL:-}" ]; then
   docker start huddle-pg 2>/dev/null || docker run -d --name huddle-pg \
-    -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:26432:5432 postgres:17
+    -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:26432:5432 postgres:17 -c wal_level=logical
   until docker exec huddle-pg pg_isready -qh 127.0.0.1; do sleep 0.5; done
+  # From before changes to tables were watched.
+  if [ "$(docker exec huddle-pg psql -U postgres -tAc 'show wal_level')" != logical ]; then
+    docker exec huddle-pg psql -U postgres -qc 'alter system set wal_level = logical'
+    docker restart huddle-pg
+    until docker exec huddle-pg pg_isready -qh 127.0.0.1; do sleep 0.5; done
+  fi
   export ADMIN_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:26432/postgres
 fi
 cargo build --release -p ferrumbase-server -p huddle

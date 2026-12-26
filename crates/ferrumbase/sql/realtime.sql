@@ -198,3 +198,88 @@ exception when lock_not_available then
   raise warning 'realtime.messages is in use; the server will add its partitions';
 end;
 $$;
+
+-- The tables whose changes clients may watch: `alter publication supabase_realtime add table ...`.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_publication where pubname = 'supabase_realtime') then
+    create publication supabase_realtime;
+    if current_setting('server_version_num')::integer >= 180000 then
+      alter publication supabase_realtime set (publish_generated_columns = stored);
+    end if;
+  end if;
+end;
+$$;
+
+-- Decoding what was written takes a role that may replicate, which could also leave a slot behind that keeps all of it for
+-- ever. So `serve` has no such role, but these: a slot of its own that goes with its connection, and what is in it.
+-- An expression and not a query: PostgreSQL fails to end the query when somebody creates a table meanwhile.
+create or replace function realtime.open_changes() returns name
+language plpgsql security definer set search_path = pg_catalog, pg_temp
+as $$
+begin
+  return (pg_create_logical_replication_slot('ferrumbase_' || pg_backend_pid(), 'pgoutput', true)).slot_name;
+end;
+$$;
+-- As `pgoutput` writes them; of a change of more than `longest` bytes only its kind and the table's number. Stops after the
+-- transaction that makes it `enough`.
+create or replace function realtime.read_changes(enough integer, longest integer) returns setof bytea
+language sql security definer set search_path = pg_catalog, pg_temp set log_min_messages = fatal
+as $$
+  select case when octet_length(data) > longest and get_byte(data, 0) in (68, 73, 85) then substr(data, 1, 5) else data end
+  from pg_logical_slot_get_binary_changes(
+    'ferrumbase_' || pg_backend_pid(), null, enough, 'proto_version', '1', 'publication_names', 'supabase_realtime'
+  )
+$$;
+-- Lets the slot move on, which otherwise begins anew each time with up to fifteen seconds of what was written.
+-- PostgreSQL 15 cannot be asked to.
+create or replace function realtime.tidy_changes() returns void
+language plpgsql security definer set search_path = pg_catalog, pg_temp
+as $$ begin if to_regproc('pg_log_standby_snapshot') is not null then perform pg_log_standby_snapshot(); end if; end $$;
+do $$
+begin
+  if to_regproc('pg_catalog.pg_log_standby_snapshot') is not null then
+    grant execute on function pg_catalog.pg_log_standby_snapshot() to supabase_replication_admin;
+  end if;
+end;
+$$;
+-- Which changes each of many callers may see, for the server, which has prepared `ferrumbase_seen` to look for their rows.
+-- It runs as each of them in turn, whose policies look for tables where it does itself, so it sets no path.
+-- Each one's settings are undone, or what a policy remembers would answer for the next. It ends before the last after a
+-- second, so that nobody pays for the others' time, and with one that takes longer than a statement may.
+create or replace function realtime.may_see(askers jsonb)
+returns table (asker bigint, changes bigint[], state text, problem text)
+language plpgsql
+as $$
+declare
+  one pg_catalog.jsonb;
+begin
+  perform pg_catalog.set_config('transaction_read_only', 'on', true);
+  for asker, one in select ordinality, value from pg_catalog.jsonb_array_elements(askers) with ordinality loop
+    begin
+      select null, null, null into changes, state, problem;
+      perform pg_catalog.set_config('role', one operator(pg_catalog.->>) 'role', true),
+        pg_catalog.set_config('request.jwt.claims', one operator(pg_catalog.->>) 'claims', true),
+        pg_catalog.set_config('request.jwt.claim.sub', one operator(pg_catalog.->>) 'sub', true),
+        pg_catalog.set_config('request.jwt.claim.role', one operator(pg_catalog.->>) 'role', true);
+      execute pg_catalog.format('execute ferrumbase_seen (%L)', one operator(pg_catalog.->) 'rows') into changes;
+      raise sqlstate 'FB000';
+    exception
+      when sqlstate 'FB000' then null;
+      when others or assert_failure or query_canceled then select sqlstate, sqlerrm into state, problem;
+    end;
+    return next;
+    exit when state operator(pg_catalog.=) '57014' or pg_catalog.clock_timestamp()
+      operator(pg_catalog.>) (pg_catalog.statement_timestamp() operator(pg_catalog.+) interval '1 second');
+  end loop;
+end;
+$$;
+revoke all on function realtime.may_see(jsonb) from public;
+grant execute on function realtime.may_see(jsonb) to service_role;
+-- It would otherwise log two lines each time it is called.
+grant set on parameter log_min_messages to supabase_replication_admin;
+alter function realtime.tidy_changes() owner to supabase_replication_admin;
+alter function realtime.open_changes() owner to supabase_replication_admin;
+alter function realtime.read_changes(integer, integer) owner to supabase_replication_admin;
+revoke all on function realtime.open_changes(), realtime.read_changes(integer, integer), realtime.tidy_changes() from public;
+grant execute on function realtime.open_changes(), realtime.read_changes(integer, integer), realtime.tidy_changes() to service_role;

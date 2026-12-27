@@ -48,6 +48,7 @@ client ── /auth/v1 ──────┐
     - a filter on a write is read as its column's type, as on a read; times, enums, lists and floats found nothing before;
     - a plain insert returns no key, which would take the right to read;
     - where an embedded resource narrows or orders the rows, order and page are taken after that, of what tables, functions and writes return; the order was PostgreSQL's to lose before, and pages came out wrong;
+    - rows are ordered by the column, not by what is selected under its name; an enum sorted by its letters, and a list by its length;
     - `time with time zone` and `real` are written by PostgreSQL; the one came back as null, the other with digits it does not have;
     - a write whose `select` names what is related is carried out also where the rows are not asked for;
     - what an embedded resource joins on comes out of the query beside what was selected, under names of our own (`pgrst_join_…`), so it does not matter how the key is rendered, renamed or cast; what a condition asks of columns comes the same way (`pgrst_where_…`) where it also asks after a resource;

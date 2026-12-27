@@ -181,6 +181,12 @@ test("keeps names out of the SQL", async () => {
 compare("orders and pages", [
   "/animals?select=id&order=mood.asc.nullsfirst,id",
   "/animals?select=id&order=mood.desc.nullslast,id.desc",
+  // By the column, not by what is selected under its name.
+  "/animals?select=id,tags&order=tags,id",
+  "/animals?order=scores.desc.nullslast,id&limit=3",
+  "/animals?select=name:legs,id&order=name,id",
+  "/animals?select=x:name&order=x",
+  "/rpc/of_mood?wanted=happy&select=id,tags&order=tags,id",
   "/animals?select=id&order=data->diet->>main,id",
   "/animals?select=id&order=id&limit=2",
   "/animals?select=id&order=id&limit=2&offset=2",
@@ -516,7 +522,7 @@ compare("refuses", [
   "/keeper",
   "/animals?select=nope",
   { path: "/animals?nope=eq.1", wording: "names the column without its table" },
-  { path: "/animals?order=nope", wording: "names the column without its table" },
+  "/animals?order=nope",
   "/animals?legs=eq.four",
   "/animals?legs=bogus.4",
   "/animals?legs=4",

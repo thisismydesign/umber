@@ -18,21 +18,53 @@ let app = Ferrumbase::new(Config::from_env()?)?
 app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 ```
 
-## What it does
+## Benchmarks
 
-- **Gateway** — one address, publishable and secret keys, CORS.
-- **Auth** — `/auth/v1`: passwords, sessions, one-time links, PKCE, mail, phones, guests, authenticator apps, passkeys, wallets, captcha, signing in with Google, GitHub and others, other applications signing in with it, signing keys, hooks and user administration.
-- **Data** — `/rest/v1`: PostgREST's dialect, with row security, embedding, functions and an OpenAPI description.
-- **GraphQL** — `/graphql/v1`: collections, relationships and mutations as pg_graphql makes them, on a plain PostgreSQL.
-- **Storage** — `/storage/v1` on local disk: private and public buckets, signed links, resumable uploads, image transformation, S3, row security.
-- **Schema** — `/pg`: the database described and changed as by postgres-meta, for secret keys; `ferrumbase gen types typescript`.
-- **Dashboard** — `/studio/`, if switched on: rows, users, files, functions, webhooks, jobs, queues, the audit log and SQL in a browser, for secret keys.
-- **Realtime** — `/realtime/v1`: broadcast and presence over WebSocket, in public channels and in private ones by policy; broadcasts from the database, and changes to its tables for whoever may see them.
-- **Functions** — `/functions/v1` for Rust handlers, processes of your own, or a `supabase/functions` directory on Deno.
-- **Jobs, queues, webhooks, secrets** — what `pg_cron`, `pgmq`, `pg_net` and Supabase's vault do, on a PostgreSQL that has no such extensions.
-- **Database** — turns a plain PostgreSQL into one Supabase migrations run on.
+Measured on 24 and 26 December 2026: one machine, the same rows, the same requests. *Trimmed* is Supabase without Studio, Realtime, Analytics, Edge Functions and mail. Ferrumbase is the whole binary: mail, the dashboard and Edge Functions were not switched on, and the last also need Deno, which is not counted.
 
-Idle, it takes 18 MiB beside PostgreSQL's 55, where a trimmed local Supabase takes 371 beside 80; [Benchmarks](docs/benchmarks.md) has the rest, and what it costs. [Compatibility](docs/compatibility.md) lists what is covered, what is not, and what differs.
+| | Ferrumbase | Supabase, trimmed | Supabase, everything |
+| --- | ---: | ---: | ---: |
+| Memory, idle | **18 MiB** | 371 MiB | 1,777 MiB |
+| Memory, peak under load | **44 MiB** | 793 MiB | 3,290 MiB |
+| Download | **6 MiB** | 336 MiB | 1,609 MiB |
+| Read an image, per second | **18,160** | 2,478 | 2,295 |
+| Read one row, per second | 17,002 | **18,883** | 16,421 |
+| Read 100 rows, per second | 5,503 | **11,931** | 9,653 |
+| Sign in, per second | 93 | **101** | 99 |
+
+PostgreSQL comes on top: idle, 55 MiB beside Ferrumbase, 80 and 134 beside Supabase. Pages of 100 rows are about half as fast as on Supabase. [Benchmarks](docs/benchmarks.md) has latencies, writes, the reasons and how to run them.
+
+## What works
+
+Existing Supabase clients, migrations and Edge Functions run as they are, but for the gaps below and the differences in [Compatibility](docs/compatibility.md). Some features are off until configured.
+
+- **Auth:** passwords, magic links and codes by mail or phone, guests, Google, GitHub and other providers, passkeys, wallets, authenticator apps, captcha, hooks, user administration, "Sign in with" your own application.
+- **REST:** PostgREST's dialect: filters, embedding, functions, OpenAPI.
+- **GraphQL:** collections, relationships and mutations, as pg_graphql makes them.
+- **Realtime:** broadcast, presence, private channels, changes to tables.
+- **Storage:** public and private buckets, signed links, resumable uploads, image transformation, S3.
+- **Row security:** PostgreSQL's policies decide who sees what in REST, GraphQL, Realtime and Storage.
+- **Edge Functions:** a `supabase/functions` directory on Deno, or handlers in Rust.
+- **Jobs, webhooks, queues, secrets:** `pg_cron`, `pg_net`, `pgmq` and the vault, on a PostgreSQL without these extensions.
+- **Tools:** a small dashboard, TypeScript types, the schema API, a script to move over from Supabase.
+
+## What does not
+
+- **SAML** single sign-on.
+- **Supabase's Studio**; the dashboard here is a smaller one of its own.
+- **Logs and analytics.**
+- **Analytics and vector buckets.**
+- **Some sign-in providers**, such as X and Notion. Any OpenID issuer works.
+- **Default grants on tables:** API roles, `service_role` too, reach only the tables a migration grants them.
+- **Extensions PostgreSQL does not bring**, such as `vector` and `postgis`, until you install them.
+- **AI models** in Edge Functions (`Supabase.ai`).
+- **GraphQL subscriptions.**
+- **Realtime over several servers**: channels are shared within one process.
+- **A connection pooler.**
+- **Files in a cloud's object storage**: they are on local disk.
+- **What Supabase's platform adds**: the Management API, branches, read replicas, managed backups.
+
+Nearly every request for something unsupported fails and says so. [Compatibility](docs/compatibility.md) has every feature, the smaller gaps and each difference in behaviour.
 
 ## Running it
 

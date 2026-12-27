@@ -2,7 +2,7 @@
 
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -44,8 +44,6 @@ export type Options = {
   binary?: string;
   /** What prepares the database, when `binary` only serves. */
   migrate?: string;
-  /** SQL to run once the migrations have. */
-  seed?: string;
   /** Edge Functions, for Deno to run. */
   functions?: string;
   env?: Record<string, string>;
@@ -256,7 +254,6 @@ async function startFerrumbase(
     await admin(`create database ${database}`);
     const migrations = options.migrations ?? join(ROOT, "compat/supabase/migrations");
     await run(options.migrate ?? binary, ["migrate", migrations], { env });
-    if (options.seed) await query(databaseUrl, await readFile(options.seed, "utf8"));
     await serve(services);
     return {
       url,

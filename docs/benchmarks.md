@@ -23,7 +23,7 @@ MiB, for everything but PostgreSQL + PostgreSQL. Memory is proportional set size
 | Phase 3: Ferrumbase alone | 6 + 166 | 18.5 + 450 | 17.6 + 55.1 | 43.9 + 89 | 0.15 s |
 
 - Supabase's time covers the whole stack with PostgreSQL and its migrations, on images already pulled; Ferrumbase's the services, on a running, prepared database.
-- *Trimmed* leaves out Studio, Realtime, Analytics, Edge Functions, mail and imgproxy. In Ferrumbase all but Analytics is in the binary; a function under way brings its Deno process.
+- *Trimmed* leaves out Studio, Realtime, Analytics, Edge Functions and mail; neither had imgproxy, which was not switched on. In Ferrumbase all but Analytics is in the binary; a function under way brings its Deno process.
 - Combined and idle, phase 1 takes 114 MiB (gotrue 35.9, postgrest 20.2, ferrumbase 13.5, postgres 44.1) and phase 3 72.7 MiB. The hypothesis of 150 MiB holds for both.
 - PostgreSQL's own image is most of what is left to download. The `ferrumbase` binary is 18.5 MiB, 6 compressed. Before Realtime, images, GraphQL, providers and the rest it was 8.9.
 

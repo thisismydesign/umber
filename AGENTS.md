@@ -52,7 +52,6 @@ gh workflow run ci.yml                         # all of CI, whatever was signed 
 gh workflow run full.yml                       # what no push runs: Supabase itself, GoTrue and PostgREST behind, the import, the release
 node bench/run.ts                              # see docs/benchmarks.md
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
-node compat/app.ts stash native                    # Stash's own Playwright specs against examples/stash; `vantage` too, with Deno
 COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, with the servers' logs
 ```
 

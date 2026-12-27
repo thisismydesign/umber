@@ -145,19 +145,9 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 | `@reboot`, jobs in another database, partitioned queues | refused |
 | `net.worker_restart`, `net.wait_until_running`, `net.check_worker_is_up`: there is no worker in the database | not there |
 
-## Applications
-
-Their own browser and agent tests ran unchanged (`node compat/app.ts stash native`), though not in CI:
-
-| | Migrations | Specs | Edge Functions |
-| --- | --- | --- | --- |
-| [Stash](https://github.com/thisismydesign/stash) | 8 of 8 | 24 of 24 | In Rust, `examples/stash`; nothing else runs |
-| [Vantage](https://github.com/thisismydesign/vantage) | 17 of 17 | 20 of 20 | As they are, on Deno; dropping it means porting them |
-
-Neither needs anything that is missing here.
-
 ## Differences
 
+- New tables are granted to nobody. Supabase may give `anon`, `authenticated` and `service_role` every privilege on them; here a migration has to, or REST answers `PGRST205`.
 - A request without an API key is refused with `401`, as hosted Supabase does; the local stack lets it through.
 - The REST API's description needs a secret key.
 - A client that takes less than 128 KiB of an answer in a minute is cut off, sooner while memory is short; see [Deploy](deploy.md#what-it-needs). The gateway before Supabase cuts off one that takes nothing for a minute.
@@ -335,4 +325,11 @@ Neither needs anything that is missing here.
 
 ## Out of scope
 
-Supabase's Studio.
+Besides what the tables above refuse:
+
+- Supabase's Studio. [Dashboard](#dashboard) says what there is instead.
+- Logs and analytics (Logflare): the server writes its log to the console.
+- Storage on another object store: files are in `FERRUMBASE_STORAGE_DIR`.
+- Realtime over several servers.
+- A connection pooler; [Deploy](deploy.md#connections) says what one in between must do.
+- What Supabase's platform adds and its self-hosted stack has not: the Management API, branches, read replicas, managed backups.

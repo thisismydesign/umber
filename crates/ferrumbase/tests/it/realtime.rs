@@ -719,7 +719,9 @@ impl Client {
 
 #[tokio::test]
 async fn leaves_nothing_out_between_the_past_and_the_present() {
-    let (database, url, ada) = private(|_| {}).await;
+    // Joining takes a while on a slow machine, and nobody is to be cut off for what comes meanwhile.
+    let roomy = |config: &mut Config| config.realtime_max_message_size = 4 * 1024 * 1024;
+    let (database, url, ada) = private(roomy).await;
     let mut first = Client::connect(&url).await;
     first.enter("realtime:may:b:1", &ada).await;
     let counting = counting(&database, "may:b:1");
@@ -1029,13 +1031,44 @@ async fn lets_a_large_transaction_hold_up_nobody() {
 }
 
 #[tokio::test]
-async fn reads_long_messages_about_once() {
+async fn keeps_a_small_transaction_together() {
     let (database, url, ada) = private(|_| {}).await;
     let mut client = Client::connect(&url).await;
     client.enter("realtime:may:b:1", &ada).await;
-    let much = "select count(realtime.send(jsonb_build_object('n', n, 'x', x), 'e', 'may:b:1'))
-        from (select string_agg(md5(i::text), '') as x from generate_series(1, 3000) i) x, generate_series(1, 300) n";
-    database.run(much).await;
+    let mut writer = writer(&database).await;
+    let send = |from: u64, to: u64| {
+        format!(
+            "select count(realtime.send(jsonb_build_object('n', n), 'e', 'may:b:1'))
+             from generate_series({from}, {to}) n"
+        )
+    };
+    run(&mut writer, &format!("begin; {}", send(1, 50))).await;
+    // Both are there when the server looks.
+    run(&mut writer, &format!("commit; {}", send(51, 60))).await;
+    for n in 1..=60 {
+        assert_eq!(client.hear_number().await, n);
+    }
+}
+
+#[tokio::test]
+async fn reads_long_messages_about_once() {
+    reads_about_once("string_agg(md5(i::text), '')").await;
+}
+
+#[tokio::test]
+async fn reads_messages_about_once_that_are_long_only_when_written_out() {
+    reads_about_once("repeat('x', 250000 + count(*)::int)").await;
+}
+
+async fn reads_about_once(long: &str) {
+    let (database, url, ada) = private(|_| {}).await;
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    let much = format!(
+        "select count(realtime.send(jsonb_build_object('n', n, 'x', x), 'e', 'may:b:1'))
+         from (select {long} as x from generate_series(1, 3000) i) x, generate_series(1, 300) n"
+    );
+    database.run(&much).await;
     for n in 1..=300 {
         assert_eq!(client.hear_number().await, n);
     }
@@ -1070,6 +1103,8 @@ async fn leaves_out_what_is_too_much_or_cannot_be_read() {
         last = n;
     }
     assert!((4000..5500).contains(&last), "{last}");
+    // On a slow machine all this takes longer than a client may be silent.
+    client.hears_nothing().await;
 
     // More than a gigabyte when written out, for which there is no need to try.
     let row = |payload: &str| {
@@ -1082,9 +1117,11 @@ async fn leaves_out_what_is_too_much_or_cannot_be_read() {
         (row("jsonb_build_object('x', repeat(chr(1), 180000000))"), row("'{\"n\": 1}'"));
     database.run(&format!("begin; {long}; {one}; commit")).await;
     assert_eq!(client.hear_number().await, 1);
+    client.hears_nothing().await;
     // As long as PostgreSQL can hold, which fails: what follows in its transaction goes with it.
     let longest = row("jsonb_build_object('x', repeat('x', 268435440))");
     database.run(&format!("begin; {longest}; {one}; commit")).await;
+    client.hears_nothing().await;
     // Those that came with it do not. The server looks now and then while somebody else is writing, and has to wait for
     // whoever waits for the writers: so it finds all three at once.
     let mut writers = [writer(&database).await, writer(&database).await, writer(&database).await];

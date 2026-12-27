@@ -1,59 +1,131 @@
-// Measures Supabase and each combination of backends on one machine: `node bench/run.ts [target…]`.
-// Writes bench/results.json. Needs Docker, the Supabase CLI, a release build and, for Supabase's targets, sudo to read
-// other users' memory.
+// Measures Ferrumbase and Supabase with the same features on this machine, and writes bench/results.json and the tables
+// in the documents. `scripts/bench.sh` brings what it needs; `node bench/run.ts ferrumbase` measures one and writes nothing.
 
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 import pg from "pg";
-import { type Backend, type Stack, start } from "../compat/lib/stack.ts";
+import sharp from "sharp";
+import { type Stack, deno, start } from "../compat/lib/stack.ts";
+import { type Measured, type Results, TARGETS, type Target, report } from "./report.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const OUT = join(import.meta.dirname, "results.json");
-const TARGETS = ["supabase_full", "supabase_trimmed", "gotrue_postgrest", "postgrest", "native"];
-const POSTGRES = "postgres:17";
-const SECONDS = Number(process.env.BENCH_SECONDS ?? 10);
+const POSTGRES = "postgres:17.12";
+const DATABASE = "ferrumbase-bench-postgres";
+const READER = "ferrumbase-bench-reader";
+const SECONDS = 5;
+const ROUNDS = 3;
+/** How far these may lie apart. */
+const AGREE = 0.1;
 const CONCURRENCY = 16;
 const ROWS = 1000;
-const IMAGE_BYTES = 100_000;
+/** Percent of the processors, and of the time the disk takes, that others may have; 100 waits for nobody. */
+const BUSY = Number(process.env.BENCH_BUSY ?? 5);
 
 const sh = (command: string, ...args: string[]) =>
   execFileSync(command, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 26 }).trim();
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const mib = (bytes: number) => Math.round((bytes / 1024 / 1024) * 10) / 10;
-
-/** Shares of memory, counting what processes share with others in proportion. */
-const pss = (rollups: string) =>
-  [...rollups.matchAll(/^Pss:\s+(\d+)/gm)].reduce((sum, [, kib]) => sum + Number(kib) * 1024, 0);
-const memoryOf = (pids: number[], ...as: string[]) => {
-  const [command, ...args] = [...as, "cat", "--"];
-  const files = pids.map((pid) => `/proc/${pid}/smaps_rollup`);
-  // One may have ended meanwhile, which is no reason to leave out the others.
-  const { stdout } = spawnSync(command, [...args, ...files], { encoding: "utf8" });
-  return pss(stdout);
+const median = (values: number[]) =>
+  values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
+type Sizes = Record<string, number>;
+type Size = { download: number; installed: number };
+/** What does not change is worked out once. */
+const once = (work: (of: string) => Promise<Size>) => {
+  const known = new Map<string, Promise<Size>>();
+  return (of: string) => known.get(of) ?? known.set(of, work(of)).get(of)!;
 };
-/** Of another user's processes. */
-const containerMemory = (name: string) =>
-  memoryOf(sh("docker", "top", name, "-eo", "pid").split("\n").slice(1).map(Number), "sudo", "-n");
-/** PostgreSQL's, as its own user in its container. */
-const postgresMemory = (name: string) =>
-  pss(sh("docker", "exec", "-u", "postgres", name, "sh", "-c",
-    "cat /proc/[0-9]*/smaps_rollup 2>/dev/null || true")); // prettier-ignore
 
-type Target = {
+/** Percent of a second that the processors were in use, or that somebody waited for the disk, whichever is more. */
+async function busy() {
+  const read = () => {
+    const times = readFileSync("/proc/stat", "utf8").split("\n")[0].split(/\s+/).slice(1, 9);
+    const all = times.map(Number);
+    const stalled = /^some .*total=(\d+)/.exec(readFileSync("/proc/pressure/io", "utf8"))![1];
+    return {
+      at: performance.now(),
+      idle: all[3] + all[4],
+      total: all.reduce((sum, each) => sum + each),
+      stalled: Number(stalled) / 1000,
+    };
+  };
+  const before = read();
+  await sleep(1000);
+  const after = read();
+  const working = 1 - (after.idle - before.idle) / (after.total - before.total);
+  const waiting = (after.stalled - before.stalled) / (after.at - before.at);
+  return Math.max(working, waiting) * 100;
+}
+
+/** Waits until the machine has had nothing else to do for so many seconds. */
+async function quiet(seconds: number) {
+  let told = false;
+  for (let calm = 0; calm < seconds;) {
+    const share = await busy();
+    calm = share <= BUSY ? calm + 1 : 0;
+    if (calm || told) continue;
+    console.log(`waiting: the machine is ${share.toFixed()}% busy`);
+    told = true;
+  }
+}
+
+type Running = {
   stack: Stack;
   startSeconds: number;
-  /** Bytes in memory by part; `postgres` is reported apart. */
-  memory: () => Record<string, number>;
-  download: Record<string, number>;
-  installed: Record<string, number>;
+  /** Processes by part; `postgres` is reported apart. */
+  processes: () => Record<string, number[]>;
   stop: () => Promise<void>;
 };
+
+const running = () =>
+  readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .map(Number);
+/** One may have ended meanwhile. */
+const about = (pid: number, file: string) => {
+  try {
+    return readFileSync(`/proc/${pid}/${file}`, "utf8");
+  } catch {
+    return "";
+  }
+};
+const inContainer = (id: string) => running().filter((pid) => about(pid, "cgroup").includes(id));
+const childrenOf = (parent: number): number[] => {
+  const children = running().filter((pid) => about(pid, "status").includes(`\nPPid:\t${parent}\n`));
+  return children.flatMap((pid) => [pid, ...childrenOf(pid)]);
+};
+
+/** Shares of memory, counting what processes share with others in proportion. A container reads them for any user. */
+function memory(processes: Record<string, number[]>): Sizes {
+  const files = Object.values(processes).flatMap((pids) =>
+    pids.map((pid) => `/proc/${pid}/smaps_rollup`),
+  );
+  const { stdout } = spawnSync("docker", ["exec", READER, "grep", "-H", "^Pss:", ...files], {
+    encoding: "utf8",
+  });
+  const shares = new Map(
+    [...stdout.matchAll(/^\/proc\/(\d+)\/.*:\s+(\d+) kB$/gm)].map(([, pid, kib]) => [
+      Number(pid),
+      Number(kib) * 1024,
+    ]),
+  );
+  if (!shares.size) throw new Error("No process's memory could be read");
+  const sum = (pids: number[]) => pids.reduce((sum, pid) => sum + (shares.get(pid) ?? 0), 0);
+  return Object.fromEntries(Object.entries(processes).map(([part, pids]) => [part, sum(pids)]));
+}
 
 async function firstAnswer(stack: Stack, since: number) {
   for (;;) {
@@ -64,41 +136,107 @@ async function firstAnswer(stack: Stack, since: number) {
   }
 }
 
-const imageSizes = (images: string[]) => {
-  const download: Record<string, number> = {};
-  const installed: Record<string, number> = {};
-  // Some images hold nothing but a binary, so neither can be measured from inside.
-  const count = (command: string) => Number(sh("sh", "-c", command));
-  for (const image of images) {
-    const name = image.replace(/^.*\//, "");
-    // Saved as they are stored: compressed layers, which is what a pull fetches.
-    download[name] = count(`docker save ${image} | wc -c`);
-    installed[name] = count(
-      `id=$(docker create ${image} none); docker export $id | wc -c; docker rm $id >/dev/null`,
+let asked: Promise<unknown> = Promise.resolve();
+/** One at a time and more than once, since registries throttle whoever asks much. */
+const manifests = (image: string) => {
+  const ask = async (left: number): Promise<string> => {
+    const options = { maxBuffer: 1 << 26 };
+    const answer = run("docker", ["manifest", "inspect", "-v", image], options);
+    return answer.then(
+      ({ stdout }) => stdout,
+      async (error) => {
+        if (!left) throw error;
+        await sleep(5000);
+        return ask(left - 1);
+      },
     );
-  }
-  return { download, installed };
+  };
+  const answer = asked.then(() => ask(10));
+  asked = answer.catch(() => undefined);
+  return answer;
 };
 
-async function supabase(full: boolean): Promise<Target> {
+/** What a pull fetches, and what it unpacks to. */
+const imageSize = once(async (image) => {
+  const stdout = await manifests(image);
+  const architecture = sh("docker", "version", "--format", "{{.Server.Arch}}");
+  const manifest = [JSON.parse(stdout)]
+    .flat()
+    .find(({ Descriptor }) => Descriptor.platform.architecture === architecture);
+  const { layers } = manifest.OCIManifest ?? manifest.SchemaV2Manifest;
+  const download = layers.reduce((sum: number, { size }: { size: number }) => sum + size, 0);
+  // Some images hold nothing but a binary, so it cannot be measured from inside.
+  const unpacked = `id=$(docker create "$0" none); docker export $id | wc -c; docker rm $id >/dev/null`;
+  const installed = Number((await run("sh", ["-c", unpacked, image])).stdout);
+  return { download, installed };
+});
+
+const fileSize = once(async (path) => {
+  const packed = await run("sh", ["-c", `xz -6 -T0 -c "$0" | wc -c`, path]);
+  return { download: Number(packed.stdout), installed: statSync(path).size };
+});
+
+const names = async (parts: Record<string, Promise<Size>>) => {
+  const sizes = await Promise.all(
+    Object.entries(parts).map(async ([part, size]) => [part, await size] as const),
+  );
+  const of = (which: "download" | "installed") =>
+    Object.fromEntries(sizes.map(([part, size]) => [part, mib(size[which])]));
+  return { download: of("download"), installed: of("installed") };
+};
+
+const SUPABASE = "ferrumbase-bench";
+/** The project that both serve. Without `all`, what needs no more than Auth, REST and Storage. */
+function project(all: boolean) {
   const workdir = mkdtempSync(join(tmpdir(), "bench-supabase-"));
-  cpSync(join(ROOT, "compat/supabase"), join(workdir, "supabase"), { recursive: true });
+  process.once("exit", () => rmSync(workdir, { recursive: true, force: true }));
+  const supabase = join(workdir, "supabase");
+  cpSync(join(ROOT, "compat/supabase"), supabase, { recursive: true });
+  const migrations = join(supabase, "migrations");
+  const more = readdirSync(migrations).filter((name) => !name.endsWith("_fixture.sql"));
+  if (!all) for (const name of more) rmSync(join(migrations, name));
+  return { workdir, migrations };
+}
+
+function supabaseCli(all: boolean) {
+  const { workdir } = project(all);
   const config = join(workdir, "supabase/config.toml");
-  let text = readFileSync(config, "utf8").replace("ferrumbase-reference", "ferrumbase-bench");
-  if (full) {
-    const ports = { studio: 26423, local_smtp: 26424, analytics: 26427 };
-    text = text.replace(/\[(studio|local_smtp|analytics)\]\nenabled = false/g, (_, name) => {
-      return `[${name}]\nenabled = true\nport = ${ports[name as keyof typeof ports]}`;
+  const text = readFileSync(config, "utf8").replace("ferrumbase-reference", SUPABASE);
+  const extras = /\[(realtime|edge_runtime|storage\.image_transformation)\]\nenabled = true/g;
+  writeFileSync(
+    config,
+    all
+      ? text.replace("[studio]\nenabled = false", "[studio]\nenabled = true\nport = 26423")
+      : text.replace(extras, "[$1]\nenabled = false").replace(', "pgmq_public"', ""),
+  );
+  return (...args: string[]) => run("supabase", [...args, "--workdir", workdir]);
+}
+
+const supabaseContainers = () => {
+  const named = `name=_${SUPABASE}$`;
+  const format = "{{.Names}} {{.ID}} {{.Image}}";
+  return sh("docker", "ps", "--no-trunc", "--filter", named, "--format", format)
+    .split("\n")
+    .map((line) => {
+      const [name, id, image] = line.split(" ");
+      const part = name.replace(/^supabase_/, "").replace(`_${SUPABASE}`, "");
+      return { part: part === "db" ? "postgres" : part, id, image };
     });
-  } else {
-    const extras = /\[(realtime|edge_runtime|storage\.image_transformation)\]\nenabled = true/g;
-    text = text.replace(extras, "[$1]\nenabled = false");
-  }
-  writeFileSync(config, text);
-  const cli = (...args: string[]) => run("supabase", [...args, "--workdir", workdir]);
+};
+
+async function supabase(all: boolean): Promise<Running & { sizes: ReturnType<typeof names> }> {
+  const cli = supabaseCli(all);
+  const stop = async () => void (await cli("stop", "--no-backup"));
   // Once to pull what is missing, so that the second start measures starting.
+  await stop();
   await cli("start");
-  await cli("stop", "--no-backup");
+  const containers = supabaseContainers();
+  const sizes = names(
+    Object.fromEntries(containers.map(({ part, image }) => [part, imageSize(image)])),
+  );
+  await sizes;
+  await stop();
+  await quiet(3);
   const since = performance.now();
   await cli("start");
   const status = JSON.parse((await cli("status", "-o", "json")).stdout) as Record<string, string>;
@@ -108,74 +246,56 @@ async function supabase(full: boolean): Promise<Target> {
     secretKey: status.SECRET_KEY,
     databaseUrl: status.DB_URL,
     processes: {},
-    stop: async () => undefined,
+    stop,
     restart: async () => undefined,
   };
   const startSeconds = await firstAnswer(stack, since);
-  const containers = sh("docker", "ps", "--format", "{{.Names}} {{.Image}}")
-    .split("\n")
-    .map((line) => line.split(" "))
-    .filter(([name]) => name.endsWith("_ferrumbase-bench"));
-  const part = (name: string) =>
-    name.replace(/^supabase_|_ferrumbase-bench$/g, "").replace(/^db$/, "postgres");
-  return {
-    stack,
-    startSeconds,
-    memory: () =>
-      Object.fromEntries(containers.map(([name]) => [part(name), containerMemory(name)])),
-    ...imageSizes(containers.map(([, image]) => image)),
-    stop: async () => void (await cli("stop", "--no-backup")),
-  };
+  const started = supabaseContainers();
+  const processes = () =>
+    Object.fromEntries(started.map(({ part, id }) => [part, inContainer(id)]));
+  return { stack, startSeconds, processes, sizes, stop };
 }
 
-async function ferrumbase(backend: Backend): Promise<Target> {
-  const container = "ferrumbase-bench-postgres";
-  sh("docker", "run", "-d", "--name", container, "-p", "127.0.0.1:26500:5432",
+async function ferrumbase(all: boolean): Promise<Running & { sizes: ReturnType<typeof names> }> {
+  const sizes = names({
+    ferrumbase: fileSize(join(ROOT, "target/release/ferrumbase")),
+    ...(all && { deno: fileSize(deno()) }),
+    postgres: imageSize(POSTGRES),
+  });
+  await sizes;
+  await quiet(3);
+  const since = performance.now();
+  const id = sh("docker", "run", "-d", "--name", DATABASE, "-p", "127.0.0.1:26500:5432",
     "-e", "POSTGRES_PASSWORD=postgres", POSTGRES, "-c", "wal_level=logical"); // prettier-ignore
-  process.env.TEST_DATABASE_URL = "postgres://postgres:postgres@127.0.0.1:26500/postgres";
+  const databaseUrl = "postgres://postgres:postgres@127.0.0.1:26500/postgres";
+  process.env.TEST_DATABASE_URL = databaseUrl;
   // The image starts the server twice, so only the TCP port says it is the lasting one.
   const ready = async () => {
-    const client = new pg.Client(process.env.TEST_DATABASE_URL);
+    const client = new pg.Client(databaseUrl);
     await client.connect();
     await client.end();
     return true;
   };
-  while (!(await ready().catch(() => false))) await sleep(100);
-  const stack = await start(backend);
-  // Again, now that the database is prepared, to measure starting alone.
-  const since = performance.now();
-  await stack.restart(backend);
+  while (!(await ready().catch(() => false))) await sleep(20);
+  const functions = join(ROOT, "compat/supabase/functions");
+  const stack = await start(
+    "native",
+    all
+      ? { functions, env: { FERRUMBASE_STUDIO: "true" } }
+      : { migrations: project(all).migrations, env: { FERRUMBASE_REALTIME_MAX_CONNECTIONS: "0" } },
+  );
   const startSeconds = await firstAnswer(stack, since);
-  const files: Record<string, string> = {
-    ferrumbase: "target/release/ferrumbase",
-    gotrue: ".bin/gotrue/auth",
-    postgrest: ".bin/postgrest",
-  };
-  const postgres = imageSizes([POSTGRES]);
-  const sizes = Object.keys(stack.processes).map((name) => {
-    return [name, statSync(join(ROOT, files[name])).size] as const;
-  });
-  const packed = sizes.map(([name]) => {
-    const compressed = execFileSync("xz", ["-6", "-c", join(ROOT, files[name])], {
-      maxBuffer: 1 << 28,
-    });
-    return [name, compressed.length] as const;
-  });
+  const { ferrumbase } = stack.processes;
   return {
     stack,
     startSeconds,
-    memory: () => ({
-      ...Object.fromEntries(
-        Object.entries(stack.processes).map(([name, pid]) => [name, memoryOf([pid])]),
-      ),
-      postgres: postgresMemory(container),
+    processes: () => ({
+      ferrumbase: [ferrumbase],
+      ...(all && { deno: childrenOf(ferrumbase) }),
+      postgres: inContainer(id),
     }),
-    download: { ...Object.fromEntries(packed), ...postgres.download },
-    installed: { ...Object.fromEntries(sizes), ...postgres.installed },
-    stop: async () => {
-      await stack.stop();
-      sh("docker", "rm", "-f", container);
-    },
+    sizes,
+    stop: () => stack.stop(),
   };
 }
 
@@ -187,7 +307,7 @@ type Load = {
   concurrency?: number;
 };
 
-async function measure(url: string, load: Load, seconds: number) {
+async function ask(url: string, load: Load, seconds: number) {
   const args = ["-z", `${seconds}s`, "-c", String(load.concurrency ?? CONCURRENCY)];
   args.push("--no-tui", "--output-format", "json", "-m", load.method ?? "GET");
   for (const [name, value] of Object.entries(load.headers ?? {}))
@@ -200,18 +320,52 @@ async function measure(url: string, load: Load, seconds: number) {
   const failed = Object.keys(statuses).filter((status) => !status.startsWith("2"));
   if (failed.length || !Object.keys(statuses).length)
     throw new Error(`${load.path}: ${JSON.stringify([statuses, result.errorDistribution])}`);
-  const ms = (value: number) => Math.round(value * 100_000) / 100;
+  const { requestsPerSec } = result.summary;
+  const { p50, p95 } = result.latencyPercentiles;
+  return { perSecond: requestsPerSec as number, p50: p50 * 1000, p95: p95 * 1000 };
+}
+
+const spreadOf = (values: number[]) => (Math.max(...values) - Math.min(...values)) / median(values);
+
+/** The median of rounds that agree, none of which shared the machine as it began or ended. */
+async function measure(url: string, load: Load): Promise<Measured["load"][string]> {
+  await quiet(2);
+  await ask(url, load, 1);
+  let rounds: Awaited<ReturnType<typeof ask>>[] = [];
+  const of = (which: "perSecond" | "p50" | "p95") => rounds.map((round) => round[which]);
+  for (let tries = 0; tries < 10;) {
+    await quiet(1);
+    const round = await ask(url, load, SECONDS);
+    await sleep(200);
+    if ((await busy()) > BUSY) continue;
+    tries++;
+    rounds = [...rounds, round].slice(-ROUNDS);
+    if (rounds.length === ROUNDS && spreadOf(of("perSecond")) <= AGREE) break;
+  }
   return {
-    perSecond: Math.round(result.summary.requestsPerSec),
-    p50: ms(result.latencyPercentiles.p50),
-    p95: ms(result.latencyPercentiles.p95),
+    perSecond: Math.round(median(of("perSecond"))),
+    p50: Math.round(median(of("p50")) * 100) / 100,
+    p95: Math.round(median(of("p95")) * 100) / 100,
+    spreadPercent: Math.round(spreadOf(of("perSecond")) * 100),
   };
 }
 
-async function workloads(stack: Stack): Promise<Record<string, Load>> {
+/** A photograph's size and roughly its detail, the same each time. */
+const photo = () => {
+  const [width, height] = [1600, 1200];
+  const pixels = Uint8Array.from({ length: width * height * 3 }, (_, n) => {
+    const [x, y] = [Math.floor(n / 3) % width, Math.floor(n / 3 / width)];
+    return 128 + 90 * Math.sin(x / 37 + (n % 3)) * Math.cos(y / 23) + ((n * 7919) % 31);
+  });
+  return sharp(pixels, { raw: { width, height, channels: 3 } })
+    .jpeg({ quality: 85 })
+    .toBuffer();
+};
+
+async function workloads(stack: Stack, all: boolean): Promise<Record<string, Load>> {
   const options = { auth: { persistSession: false, autoRefreshToken: false } };
   const admin = createClient(stack.url, stack.secretKey, options);
-  const [email, password] = [`bench-${Date.now()}@example.test`, "a long password"];
+  const [email, password] = ["bench@example.test", "a long password"];
   await admin.auth.admin.createUser({ email, password, email_confirm: true });
   const db = createClient(stack.url, stack.publishableKey, options);
   const { data } = await db.auth.signInWithPassword({ email, password });
@@ -225,93 +379,145 @@ async function workloads(stack: Stack): Promise<Record<string, Load>> {
   }));
   const made = await db.from("items").insert(rows).select("id");
   if (made.error) throw made.error;
-  const picture = `${data.user!.id}/bench.png`;
-  await admin.storage.updateBucket("images", { public: false, fileSizeLimit: 1_000_000 });
-  const image = new Blob([randomBytes(IMAGE_BYTES)], { type: "image/png" });
-  const uploaded = await db.storage.from("images").upload(picture, image);
-  if (uploaded.error) throw uploaded.error;
-  const signed = await db.storage.from("images").createSignedUrl(picture, 3600);
+  // Or PostgreSQL does so by itself, sometime while it is measured.
+  const owner = new pg.Client(stack.databaseUrl);
+  await owner.connect();
+  await owner.query("vacuum analyze public.lists, public.items");
+  await owner.end();
+
+  await admin.storage.updateBucket("images", { public: false, fileSizeLimit: 5_000_000 });
+  const images = db.storage.from("images");
+  const signed = async (name: string, contents: Uint8Array<ArrayBuffer>, signing = {}) => {
+    const path = `${data.user!.id}/${name}`;
+    const image = new Blob([contents], { type: "image/jpeg" });
+    const uploaded = await images.upload(path, image, { contentType: "image/jpeg" });
+    if (uploaded.error) throw uploaded.error;
+    return { path: (await images.createSignedUrl(path, 3600, signing)).data!.signedUrl };
+  };
+  const smaller = { transform: { width: 400, height: 300 } };
 
   const headers = {
     apikey: stack.publishableKey,
     Authorization: `Bearer ${data.session!.access_token}`,
     "Content-Type": "application/json",
   };
+  const query = `{ itemsCollection(first: 30) { edges { node { id data amount due } } } }`;
   return {
-    "read one row": { path: `/rest/v1/items?id=eq.${made.data![500].id}`, headers },
-    "read 100 rows": { path: `/rest/v1/items?list_id=eq.${list}&order=id&limit=100`, headers },
-    "add a row": {
-      path: "/rest/v1/items",
+    "Read one row": { path: `/rest/v1/items?id=eq.${made.data![500].id}`, headers },
+    "Read 100 rows": { path: `/rest/v1/items?list_id=eq.${list}&order=id&limit=100`, headers },
+    "Read 30 rows over GraphQL": {
+      path: "/graphql/v1",
       method: "POST",
       headers,
-      body: JSON.stringify({ list_id: list, data: { category: "Travel", amount: 1 } }),
+      body: JSON.stringify({ query }),
     },
-    "read an image": { path: signed.data!.signedUrl },
-    "sign in": {
+    "Sign in": {
       path: "/auth/v1/token?grant_type=password",
       method: "POST",
       headers: { apikey: stack.publishableKey, "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
       concurrency: 4,
     },
+    "Read a file of 100 kB": await signed("file.jpg", new Uint8Array(randomBytes(100_000))),
+    ...(all && {
+      "Shrink a photo": {
+        ...(await signed("photo.jpg", new Uint8Array(await photo()), smaller)),
+        concurrency: 4,
+      },
+      "Call an Edge Function": { path: "/functions/v1/open/method" },
+    }),
+    // Last, since the table grows by it.
+    "Add a row": {
+      path: "/rest/v1/items",
+      method: "POST",
+      headers,
+      body: JSON.stringify({ list_id: list, data: { category: "Travel", amount: 1 } }),
+    },
   };
 }
 
-async function bench(name: string) {
-  const target = await (name.startsWith("supabase")
-    ? supabase(name === "supabase_full")
-    : ferrumbase(name as Backend));
+async function bench(name: Target): Promise<Measured> {
+  const all = !name.endsWith("_basic");
+  const target = await (name.startsWith("supabase") ? supabase(all) : ferrumbase(all));
   try {
-    const loads = await workloads(target.stack);
+    const loads = await workloads(target.stack, all);
     await sleep(15_000);
-    const idle = target.memory();
-    const peak: Record<string, number> = {};
+    const idle = memory(target.processes());
+    const peak: Sizes = {};
     let loading = true;
     const watching = (async () => {
       while (loading) {
-        for (const [part, bytes] of Object.entries(target.memory()))
+        for (const [part, bytes] of Object.entries(memory(target.processes())))
           peak[part] = Math.max(peak[part] ?? 0, bytes);
         await sleep(500);
       }
     })();
-    const load: Record<string, object> = {};
-    for (const [what, each] of Object.entries(loads)) {
-      await measure(target.stack.url, each, 2);
-      load[what] = await measure(target.stack.url, each, SECONDS);
-      console.log(name, what, load[what]);
+    const load: Measured["load"] = {};
+    try {
+      for (const [what, each] of Object.entries(loads)) {
+        load[what] = await measure(target.stack.url, each);
+        console.log(name, what, JSON.stringify(load[what]));
+      }
+    } finally {
+      loading = false;
+      await watching;
     }
-    loading = false;
-    await watching;
-    const inMib = (sizes: Record<string, number>) =>
+    const inMib = (sizes: Sizes) =>
       Object.fromEntries(Object.entries(sizes).map(([part, bytes]) => [part, mib(bytes)]));
     return {
-      startSeconds: Math.round(target.startSeconds * 1000) / 1000,
+      startSeconds: Math.round(target.startSeconds * 10) / 10,
       idle: inMib(idle),
       peak: inMib(peak),
-      download: inMib(target.download),
-      installed: inMib(target.installed),
+      ...(await target.sizes),
       load,
     };
   } finally {
     await target.stop();
+    clean();
   }
 }
 
-if (!existsSync(join(ROOT, ".bin/oha"))) throw new Error("Run scripts/fetch-oha.sh first");
-const wanted = process.argv.slice(2);
-const results = existsSync(OUT) ? JSON.parse(readFileSync(OUT, "utf8")) : {};
-results.machine = {
-  cpu: /model name\s*:\s*(.*)/.exec(readFileSync("/proc/cpuinfo", "utf8"))![1],
-  cores: Number(sh("nproc")),
-  memoryGib: Math.round(
-    Number(/MemTotal:\s+(\d+)/.exec(readFileSync("/proc/meminfo", "utf8"))![1]) / 1048576,
-  ),
-  kernel: sh("uname", "-r"),
-  date: new Date().toISOString().slice(0, 10),
-  concurrency: CONCURRENCY,
-  seconds: SECONDS,
-};
-for (const name of wanted.length ? wanted : TARGETS) {
-  results[name] = await bench(name);
-  writeFileSync(OUT, JSON.stringify(results, null, 2) + "\n");
+/** Also what a run that was interrupted left. */
+const clean = () => void spawnSync("docker", ["rm", "-fv", DATABASE]);
+
+const wanted = process.argv.slice(2) as Target[];
+const unknown = wanted.filter((name) => !(name in TARGETS));
+if (unknown.length) throw new Error(`No ${unknown}; there are ${Object.keys(TARGETS)}`);
+clean();
+spawnSync("docker", ["rm", "-f", READER]);
+sh("docker", "run", "-d", "--rm", "--init", "--name", READER, "--privileged", "--pid", "host", "--network", "none",
+  POSTGRES, "sleep", "infinity"); // prettier-ignore
+try {
+  await quiet(30);
+  const measured: Partial<Results["targets"]> = {};
+  for (const name of wanted.length ? wanted : (Object.keys(TARGETS) as Target[]))
+    measured[name] = await bench(name);
+  if (wanted.length) {
+    console.log(JSON.stringify(measured, null, 2));
+  } else {
+    const processor = readFileSync("/proc/cpuinfo", "utf8");
+    const total = /MemTotal:\s+(\d+)/.exec(readFileSync("/proc/meminfo", "utf8"))![1];
+    const results: Results = {
+      date: new Date().toISOString().slice(0, 10),
+      machine: {
+        processor: /model name\s*:\s*(.*)/.exec(processor)?.[1] ?? sh("uname", "-m"),
+        threads: Number(sh("nproc")),
+        memoryGib: Math.round(Number(total) / 1024 / 1024),
+        kernel: sh("uname", "-r"),
+      },
+      versions: {
+        supabase: sh("supabase", "--version"),
+        postgres: sh("docker", "run", "--rm", POSTGRES, "postgres", "--version").split(" ")[2],
+        deno: sh("deno", "--version").split(" ")[1],
+        oha: sh(join(ROOT, ".bin/oha"), "--version").split(" ")[1],
+      },
+      method: { rounds: ROUNDS, seconds: SECONDS, concurrency: CONCURRENCY },
+      targets: measured as Results["targets"],
+    };
+    report(results);
+  }
+} finally {
+  spawnSync("docker", ["rm", "-f", READER]);
+  clean();
+  await supabaseCli(true)("stop", "--no-backup");
 }

@@ -3,6 +3,7 @@
 ## What it needs
 
 - PostgreSQL 15 or newer, and a superuser to prepare it. The roles it creates belong to the whole cluster, so two deployments SHOULD NOT share one.
+  - In Docker, `postgres:17-alpine` works as well and is about a third smaller than `postgres:17`, which is most of what a deployment downloads. Its C library sorts text by bytes, whatever the locale, so an application that wants alphabetical order MUST ask for an ICU collation.
 - The `ferrumbase` binary: `cargo build --release`, or the `ferrumbase-x86_64-linux` artifact of a run of the `Full` workflow, which needs glibc 2.35 or newer. A musl build works, but its allocator makes pages of rows more than ten times slower.
 - A reverse proxy for TLS, or a tunnel. For Realtime it MUST pass WebSocket upgrades on, and SHOULD keep the query string out of its logs: the API key is in it.
 - For Edge Functions, [Deno](https://deno.com) 2.9 or newer, unless they are [in Rust](functions-in-rust.md).

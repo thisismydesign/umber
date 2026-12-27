@@ -277,7 +277,7 @@ async function startFerrumbase(
 }
 
 /** Itself, not what a version manager puts in its place, which needs an environment functions do not get. */
-const deno = () =>
+export const deno = () =>
   execFileSync("deno", ["eval", "console.log(Deno.execPath())"], { cwd: ROOT }).toString().trim();
 
 const gotrueEnv = (port: number, publicUrl: string, databaseUrl: string) => ({

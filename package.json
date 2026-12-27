@@ -10,6 +10,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "bench": "scripts/bench.sh",
     "compat": "node compat/run.ts",
     "compat:auth": "node --test compat/auth/*.test.ts",
     "compat:restart": "node --test compat/restart.test.ts",

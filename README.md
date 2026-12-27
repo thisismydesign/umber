@@ -20,19 +20,29 @@ app.serve(TcpListener::bind("127.0.0.1:8000").await?).await?;
 
 ## Benchmarks
 
-Measured on 24 and 26 December 2026: one machine, the same rows, the same requests. *Trimmed* is Supabase without Studio, Realtime, Analytics, Edge Functions and mail. Ferrumbase is the whole binary: mail, the dashboard and Edge Functions were not switched on, and the last also need Deno, which is not counted.
+The same features, rows and requests on one machine. *Basic* is Auth, REST, GraphQL and Storage alone. PostgreSQL comes on top; Deno, which only Edge Functions need, is counted where they are on.
 
-| | Ferrumbase | Supabase, trimmed | Supabase, everything |
-| --- | ---: | ---: | ---: |
-| Memory, idle | **18 MiB** | 371 MiB | 1,777 MiB |
-| Memory, peak under load | **44 MiB** | 793 MiB | 3,290 MiB |
-| Download | **6 MiB** | 336 MiB | 1,609 MiB |
-| Read an image, per second | **18,160** | 2,478 | 2,295 |
-| Read one row, per second | 17,002 | **18,883** | 16,421 |
-| Read 100 rows, per second | 5,503 | **11,931** | 9,653 |
-| Sign in, per second | 93 | **101** | 99 |
+<!-- bench: benchmarks -->
 
-PostgreSQL comes on top: idle, 55 MiB beside Ferrumbase, 80 and 134 beside Supabase. Pages of 100 rows are about half as fast as on Supabase. [Benchmarks](docs/benchmarks.md) has latencies, writes, the reasons and how to run them.
+| | Ferrumbase | Supabase | Ferrumbase, basic | Supabase, basic |
+| --- | ---: | ---: | ---: | ---: |
+| Memory, idle | 18 MiB | 1,142 MiB | 19 MiB | 373 MiB |
+| Memory, peak under load | 223 MiB | 2,097 MiB | 47 MiB | 763 MiB |
+| Download | 35 MiB | 1,359 MiB | 6 MiB | 336 MiB |
+| Read one row, per second | 16,844 | 18,782 | 16,761 | 19,157 |
+| Read 100 rows, per second | 5,468 | 8,841 | 5,546 | 8,471 |
+| Read 30 rows over GraphQL, per second | 6,182 | 2,243 | 6,177 | 2,309 |
+| Sign in, per second | 92 | 96 | 92 | 96 |
+| Read a file of 100 kB, per second | 18,011 | 2,510 | 18,066 | 2,284 |
+| Shrink a photo, per second | 328 | 619 | – | – |
+| Call an Edge Function, per second | 62,740 | 6,612 | – | – |
+| Add a row, per second | 1,947 | 1,885 | 1,887 | 1,875 |
+
+Measured on 2026-12-27: AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic.
+
+<!-- /bench -->
+
+[Benchmarks](docs/benchmarks.md) has PostgreSQL's share, latencies, the versions and how to run them.
 
 ## What works
 

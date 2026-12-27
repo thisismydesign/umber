@@ -39,6 +39,11 @@ client ── /auth/v1 ──────┐
 
 ## Decisions
 
+- **One binary with everything, compiled for speed.** A service nobody uses opens no connection, and idle memory is mostly the binary's own pages, so a switch to turn services off would save nothing: right after the start it was 14.6 MiB with Realtime and without. Builds to choose from would save little next to PostgreSQL's image. Of 19.5 MB, 6.3 compressed, measured in December 2026:
+  - without images 16.8, without GraphQL 18.6, without Realtime 18.5, without `/pg` and the dashboard 19.0; without all of these and Edge Functions 14.5, 4.7 compressed;
+  - with everything, compiled for size, 14.5, for one to five percent of the speed and fifteen of WebP's; 14.8 with images still compiled for speed. The latter is 1.3 MB less to download and, in `scripts/bench.sh`, 14 MiB idle in place of 20; PostgreSQL takes far more of both, and reads are slower than Supabase's already.
+
+  Separate programs would each bring the runtime, TLS and the database driver again.
 - **Deno beside the server, not V8 in it.** Embedding a JavaScript engine would make the binary some ten times larger for those who have no Edge Functions. A process per function takes some 41 MiB while somebody calls and nothing otherwise, and the operating system and Deno's permissions keep it apart. Each listens on loopback and answers only requests with a secret it shares with the server.
 - **Functions in Rust are part of the server.** All they lack beside Deno is walls, and code of the project's own needs none. A program for each would keep a crash apart, but takes a protocol and a crate for its other side; WebAssembly would have walls too, but adds a large runtime to every binary and shuts out much of what Rust is wanted for, such as sqlx. Both kinds of function pass one check of credentials, and a handler runs in a task of its own, so that it does what the same function on Deno would when its caller leaves, it panics or the server stops.
 - **Postrust answers REST.** [Postrust](https://github.com/postrust/postrust) is a PostgREST in Rust whose engine takes a request and gives a response, with the database, schema and settings supplied by its host. That is the half worth not writing: a parser, a planner and an embedding compiler. Weighed at 4.0.0:

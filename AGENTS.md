@@ -50,7 +50,7 @@ scripts/clean-machine.sh                       # the suite on a machine with Pos
 scripts/signoff.sh                             # what CI checks, here; signed off, so that CI skips it. Then push
 gh workflow run ci.yml                         # all of CI, whatever was signed off; now and then
 gh workflow run full.yml                       # what no push runs: Supabase itself, GoTrue and PostgREST behind, the import, the release
-node bench/run.ts                              # see docs/benchmarks.md
+scripts/bench.sh                               # measures this next to Supabase and writes the results into the documents; see docs/benchmarks.md
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
 COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, with the servers' logs
 ```
@@ -61,6 +61,7 @@ COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, 
 - Tests MUST use disposable databases, made-up users and local secrets.
 - Every line of the product MUST be covered; a line that cannot be reached SHOULD NOT exist.
 - A feature SHOULD be used in `examples/huddle` and by its browser test.
+- A change that may affect size or speed SHOULD come with new results of `scripts/bench.sh`. Figures between `<!-- bench -->` marks MUST NOT be edited by hand.
 - A difference from Supabase MUST be either fixed or listed in `docs/compatibility.md`. New behaviour MUST first pass in `compat/` against Supabase itself.
 - What is not supported MUST fail and say so.
 - Row security in PostgreSQL decides who sees what; Rust code MUST NOT second-guess it.

@@ -43,9 +43,9 @@ moxcms = { version = "0.8", default-features = false }
 percent-encoding = "2"
 quick-xml = "0.43"
 # Exact, since a minor release may change what a request is answered; see docs/technical.md before moving.
-postrust-auth = "=4.0.0"
-postrust-core = { version = "=4.0.0", features = ["compat-key-order"] }
-postrust-engine = "=4.0.0"
+postrust-auth = "=4.0.1"
+postrust-core = { version = "=4.0.1", features = ["compat-key-order"] }
+postrust-engine = "=4.0.1"
 qrcodegen = "1"
 rand = "0.10"
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }

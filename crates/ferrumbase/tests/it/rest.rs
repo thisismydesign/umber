@@ -232,6 +232,19 @@ async fn finds_rows_to_change_by_a_column_of_any_kind() {
 }
 
 #[tokio::test]
+async fn keeps_every_row_when_no_filter_can_be_read() {
+    let app = zoo(|_| {}).await;
+    for query in ["", "?order=%FF", "?columns=%FF", "?select=%FF", "?%6Frder=%FF", "?_x"] {
+        let call = app.call("DELETE", &format!("/rest/v1/underscored{query}")).key(SECRET_KEY);
+        assert_eq!(call.send().await.status, StatusCode::BAD_REQUEST, "{query}");
+    }
+    assert_eq!(get(&app, "/underscored").await.json().as_array().unwrap().len(), 2);
+    let call = app.call("DELETE", "/rest/v1/underscored?_id=eq.1&order=%22_id%22").key(SECRET_KEY);
+    assert_eq!(call.send().await.status, StatusCode::NO_CONTENT);
+    assert_eq!(get(&app, "/underscored?select=_id").await.json(), json!([{ "_id": 2 }]));
+}
+
+#[tokio::test]
 async fn orders_by_names_in_quotes() {
     let app = zoo(|_| {}).await;
     let first = async |order: &str| {

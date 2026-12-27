@@ -41,6 +41,8 @@ language sql stable as $$ select '2026-01-01 00:00+00'::timestamptz + $1.id * in
 create type public.pair as (kind public.mood, status public."OrderStatus", n integer);
 create function public.a_pair() returns public.pair language sql stable as $$ select ('sad', 'PAID', 1)::public.pair $$;
 create function public.pairs() returns setof public.pair language sql stable as $$ select ('sad', 'PAID', 1)::public.pair $$;
+create function public.numbered(_from integer) returns table (_id integer, _name text)
+  language sql stable as $$ select n, 'number ' || n from generate_series(_from, 4) n $$;
 
 -- A resource may go by the name of the column it joins on, and names may look like parameters or be long.
 create table public.tree (

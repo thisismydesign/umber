@@ -27,6 +27,7 @@ use postrust_core::{AppConfig, SchemaCache};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::Notify;
+use url::form_urlencoded;
 
 use crate::config::Config;
 use crate::db::{self, Caller};
@@ -198,54 +199,37 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
 /// PostgREST has stopped doing so.
 fn unreadable_select(uri: &Uri) -> Option<postrust_core::Error> {
     let query = uri.query().unwrap_or_default();
-    let pairs = url::form_urlencoded::parse(query.as_bytes());
+    let pairs = form_urlencoded::parse(query.as_bytes());
     let mut selects = pairs.filter(|(name, _)| name == "select");
     selects.find_map(|(_, select)| parse_select(&select).err())
 }
 
 /// Whether a request's filters narrow the rows it is about, rather than what is embedded in them.
 pub fn restricts_rows(uri: &Uri) -> Option<bool> {
-    let read = legible(uri);
-    let uri = read.as_ref().unwrap_or(uri);
-    let query = parse_query_params(uri.query().unwrap_or_default(), false).ok()?;
+    // With U+FFFD for what is not UTF-8, as PostgREST reads it, or that would pass for a query it refuses.
+    let pairs = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes());
+    let query = form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish();
+    let query = parse_query_params(&query, false).ok()?;
     let trees = query.logic.iter().any(|(embedded, _)| embedded.is_empty());
     Some(trees || !query.filters_root.is_empty())
 }
 
-/// The query as the engine can read it, if it is not already.
-///
-/// It takes the quotes the JavaScript client puts around each name in `columns`, and anybody may in `order`, for part of
-/// the name.
+/// The query as the engine can read it, if it is not already: in `order` it takes the quotes around a name for part of
+/// it.
 fn legible(uri: &Uri) -> Option<Uri> {
-    let query =
-        uri.query().filter(|query| query.contains("columns=") || query.contains("order="))?;
-    let pairs = query.split('&').map(|pair| {
-        if let Some(names) = pair.strip_prefix("columns=") {
-            return format!("columns={}", without_quotes(names));
+    let query = uri.query().filter(|query| query.contains("order="))?;
+    let pairs = query.split('&').map(|pair| match pair.split_once('=') {
+        Some((of, terms)) if of == "order" || of.ends_with(".order") => {
+            format!("{of}={}", without_quotes(terms))
         }
-        if let Some((of, terms)) = pair.split_once('=')
-            && (of == "order" || of.ends_with(".order"))
-        {
-            return format!("{of}={}", without_quotes_in_order(terms));
-        }
-        pair.to_owned()
+        _ => pair.to_owned(),
     });
     format!("{}?{}", uri.path(), pairs.collect::<Vec<_>>().join("&")).parse().ok()
 }
 
-fn without_quotes(names: &str) -> String {
-    let names = names.replace('+', " ");
-    let names = percent_decode_str(&names).decode_utf8_lossy();
-    let bare = names.split(',').map(|name| {
-        let inner = name.trim().strip_prefix('"').and_then(|name| name.strip_suffix('"'));
-        utf8_percent_encode(inner.unwrap_or(name), NON_ALPHANUMERIC).to_string()
-    });
-    bare.collect::<Vec<_>>().join(",")
-}
-
 /// Of names that need none there: one with a comma, a point, a bracket or an arrow in it is left for the engine to
 /// refuse.
-fn without_quotes_in_order(terms: &str) -> String {
+fn without_quotes(terms: &str) -> String {
     let terms = terms.replace('+', " ");
     let terms = percent_decode_str(&terms).decode_utf8_lossy();
     let mut bare = String::new();

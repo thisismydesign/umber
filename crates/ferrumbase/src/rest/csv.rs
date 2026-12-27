@@ -1,5 +1,5 @@
-//! Rows as CSV. The engine has a rendering of its own that leaves a comma inside a value unquoted, so it is asked
-//! for JSON and this writes the rows out.
+//! Rows as CSV. The engine has a rendering of its own that writes `true` for `t` and pads decimals with zeros, so it is
+//! asked for JSON and this writes the rows out.
 
 use serde_json::Value;
 

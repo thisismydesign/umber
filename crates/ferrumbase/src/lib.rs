@@ -247,6 +247,7 @@ impl Ferrumbase {
             let connections = self.connections.clone();
             let edge = self.functions.edge.clone();
             let native = self.functions.native.work().clone();
+            let last = native.clone();
             let background = self.background.clone();
             let sockets = connections.clone();
             let (asked, stopping) = tokio::sync::oneshot::channel();
@@ -276,8 +277,14 @@ impl Ferrumbase {
             let service =
                 self.router().layer(from_fn(measure)).into_make_service_with_connect_info::<Peer>();
             let serving = axum::serve(listener, service).with_graceful_shutdown(stop);
+            let served = async {
+                serving.await?;
+                // What the last answers began, and pages of the application's own.
+                last.finished().await;
+                std::io::Result::Ok(())
+            };
             tokio::select! {
-                served = serving.into_future() => served?,
+                served = served => served?,
                 () = overdue => tracing::warn!("gave up on requests still under way"),
             }
             connections.stopped().await;

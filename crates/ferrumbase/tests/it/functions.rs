@@ -6,8 +6,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use axum::routing::{any, get};
-use ferrumbase::{Access, Caller, ClientAddr, Config, Context, Ferrumbase};
-use futures_util::{StreamExt, stream};
+use ferrumbase::{Access, Backend, Caller, ClientAddr, Config, Context, Ferrumbase};
+use futures_util::{FutureExt, StreamExt, stream};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -287,36 +287,82 @@ async fn limits_guesses_made_through_handlers() {
     assert_eq!(guess(other).await, 400);
 }
 
+#[tokio::test]
+async fn tells_a_reference_service_whom_a_handler_asks_for() {
+    let upstream = Router::new().fallback(any(|headers: HeaderMap| async move {
+        headers["x-forwarded-for"].to_str().unwrap().to_owned()
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+    tokio::spawn(async move { axum::serve(listener, upstream).await });
+    let app = App::with(|config| config.auth = Backend::Proxy(address), |app| app).await;
+    for (from, told) in [(None, "127.0.0.1"), (Some([203, 0, 113, 7]), "203.0.113.7")] {
+        let request = Request::get("/auth/v1/settings").header("apikey", PUBLISHABLE_KEY);
+        let mut request = request.header("x-forwarded-for", "a claim").body(Body::empty()).unwrap();
+        if let Some(from) = from {
+            request.extensions_mut().insert(ClientAddr(from.into()));
+        }
+        let answer = app.context.send(request).await.into_body();
+        assert_eq!(axum::body::to_bytes(answer, usize::MAX).await.unwrap(), told);
+    }
+}
+
+async fn pause() {
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+/// Has the server stopped, and only then ends its answer and begins something in the background.
+async fn ends_late(context: Context) -> &'static str {
+    println!("stop now");
+    pause().await;
+    context.wait_until(async { panic!("alone") });
+    context.wait_until(async {
+        pause().await;
+        println!("saved");
+    });
+    "ended"
+}
+
+/// The same once the answer has begun; `late` begins it after the server was told to stop.
+async fn streams(context: Context, late: bool) -> Body {
+    if late {
+        println!("stop now");
+        pause().await;
+    }
+    let begun = stream::once(ready(Ok::<_, Infallible>("begun")));
+    Body::from_stream(begun.chain(stream::once(ends_late(context).map(Ok))))
+}
+
 /// Runs in a process of its own, for [`lets_handlers_finish_when_it_stops`] to signal.
 #[tokio::test]
 #[ignore = "another test runs it"]
 async fn serves_until_told_to_stop() {
     let nowhere = ferrumbase_testing::config("postgres://nobody@127.0.0.1:1/none");
-    let app = Ferrumbase::new(nowhere).unwrap().function("streams", Access::Public, |context| {
-        let pause = || tokio::time::sleep(Duration::from_millis(500));
-        let answer = async move || {
-            let last = async move {
-                pause().await;
-                context.wait_until(async { panic!("alone") });
-                context.wait_until(async move {
-                    pause().await;
-                    println!("saved");
-                });
-                Ok::<_, Infallible>("ended")
-            };
-            Body::from_stream(stream::once(ready(Ok("begun"))).chain(stream::once(last)))
-        };
-        Router::new().route("/", get(answer))
+    let app = Ferrumbase::new(nowhere).unwrap();
+    let context = app.context().clone();
+    let page = Router::new().route("/page", get(async move || ends_late(context).await));
+    let app = app.site(page).function("works", Access::Public, |context| {
+        let (early, late) = (context.clone(), context);
+        Router::new()
+            .route("/streams", get(async move || streams(early, false).await))
+            .route("/late", get(async move || streams(late, true).await))
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let serving = app.serve(listener);
     println!("\nat {address}");
-    serving.await.unwrap();
+    // Whoever was to stop it may have failed.
+    let _ = tokio::time::timeout(Duration::from_secs(60), serving).await;
 }
 
 #[test]
 fn lets_handlers_finish_when_it_stops() {
+    for path in ["/functions/v1/works/streams", "/functions/v1/works/late", "/page"] {
+        finishes_when_stopped(path);
+    }
+}
+
+fn finishes_when_stopped(path: &str) {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Command, Stdio};
     let mut serving = Command::new(std::env::current_exe().unwrap())
@@ -327,17 +373,17 @@ fn lets_handlers_finish_when_it_stops() {
     let mut said = BufReader::new(serving.stdout.take().unwrap()).lines().map(Result::unwrap);
     let address = said.find_map(|line| line.strip_prefix("at ").map(str::to_owned)).unwrap();
     let mut connection = std::net::TcpStream::connect(address).unwrap();
-    connection.write_all(b"GET /functions/v1/streams HTTP/1.1\r\nhost: x\r\n\r\n").unwrap();
-    let mut answer = vec![];
-    while !answer.ends_with(b"begun\r\n") {
-        let mut byte = [0];
-        connection.read_exact(&mut byte).unwrap();
-        answer.extend(byte);
-    }
+    let request = format!("GET {path} HTTP/1.1\r\nhost: x\r\n\r\n");
+    connection.write_all(request.as_bytes()).unwrap();
+    assert!(said.any(|line| line == "stop now"), "{path}");
     let stop = Command::new("kill").arg(serving.id().to_string()).status();
     assert!(stop.unwrap().success());
-    connection.read_to_end(&mut answer).unwrap();
-    assert!(String::from_utf8(answer).unwrap().contains("ended"));
-    assert!(said.any(|line| line == "saved"));
+    let since = std::time::Instant::now();
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    assert!(answer.contains("ended"), "{path}: {answer}");
+    assert!(said.any(|line| line == "saved"), "{path}");
     assert!(serving.wait().unwrap().success());
+    // Long before it would give up.
+    assert!(since.elapsed() < Duration::from_secs(15), "{path}");
 }

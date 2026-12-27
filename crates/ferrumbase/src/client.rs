@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::auth::Auth;
 use crate::db::{self, Caller};
 use crate::functions::Work;
-use crate::gateway::ClientAddr;
+use crate::gateway::{ClientAddr, FORWARDED_FOR};
 
 /// Passed to an application when it registers its handlers.
 #[derive(Clone)]
@@ -99,7 +99,11 @@ impl Context {
     /// Limits per address hold for this machine's, unless the request has the [`ClientAddr`] of whoever it is made for
     /// among its extensions.
     pub async fn send(&self, mut request: Request<Body>) -> Response {
-        request.extensions_mut().get_or_insert(ClientAddr(Ipv4Addr::LOCALHOST.into()));
+        let here = ClientAddr(Ipv4Addr::LOCALHOST.into());
+        let ClientAddr(address) = *request.extensions_mut().get_or_insert(here);
+        let address =
+            HeaderValue::from_str(&address.to_string()).expect("addresses are plain text");
+        request.headers_mut().insert(FORWARDED_FOR, address);
         self.ask(request).await
     }
 

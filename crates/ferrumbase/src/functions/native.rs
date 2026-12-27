@@ -3,21 +3,25 @@
 
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
-use http_body_util::BodyExt;
+use hyper::body::{Frame, SizeHint};
+use tokio::time::error::Elapsed;
 use tokio::time::{timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::Instrument;
+use tokio_util::task::task_tracker::TaskTrackerToken;
+use tracing::{Instrument, Span};
 
 use super::gate::Gate;
 use super::{Access, failure, stopping};
@@ -54,23 +58,45 @@ impl Work {
         self.tasks.spawn(work.in_current_span());
     }
 
-    /// Counts an answer as under way until it is out whole.
-    fn hold(&self, answer: Response) -> Response {
-        let under_way = self.tasks.token();
-        // Through this since it leaves the length of the body known.
-        answer.map(|body| {
-            Body::new(body.map_err(move |error| {
-                let _ = &under_way;
-                error
-            }))
-        })
-    }
-
     /// Lets all of it finish, up to `deadline`. Nobody may call any more.
     pub async fn stop(&self, deadline: Instant) {
         self.stopping.cancel();
         self.tasks.close();
-        let _ = timeout_at(deadline.into(), self.tasks.wait()).await;
+        let _ = timeout_at(deadline.into(), self.finished()).await;
+    }
+
+    /// Never, unless it was asked to stop.
+    pub async fn finished(&self) {
+        self.tasks.wait().await;
+    }
+}
+
+/// The body of an answer, which counts as under way until it is out whole.
+struct Outgoing {
+    body: Body,
+    span: Span,
+    _under_way: TaskTrackerToken,
+}
+
+impl hyper::body::Body for Outgoing {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let this = self.get_mut();
+        let _entered = this.span.enter();
+        Pin::new(&mut this.body).poll_frame(context)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 
@@ -116,10 +142,16 @@ async fn answer(State(mounted): State<Arc<Mounted>>, mut request: Request, next:
     }
     let function = &mounted.name;
     let span = tracing::info_span!("function", name = function);
+    let tasks = &mounted.work.tasks;
+    let (limit, _under_way) = (mounted.timeout, tasks.token());
+    let answering = async move {
+        let answer = timeout(limit, next.run(request)).await?;
+        let span = Span::current();
+        Ok::<_, Elapsed>(answer.map(|body| Body::new(Outgoing { body, span, _under_way })))
+    };
     // A caller who gives up does not stop a function half way.
-    let answering = timeout(mounted.timeout, next.run(request)).instrument(span);
-    match mounted.work.tasks.spawn(answering).await {
-        Ok(Ok(answer)) => mounted.work.hold(answer),
+    match tasks.spawn(answering.instrument(span)).await {
+        Ok(Ok(answer)) => answer,
         Ok(Err(_)) => {
             tracing::error!(function, "function stopped: it did not answer in time");
             let message = "Function did not answer in time";

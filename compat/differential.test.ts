@@ -96,6 +96,8 @@ compare("filters", [
   "/underscored?_id=eq.1",
   "/underscored?_id=in.(1,2)&_data->>k=eq.b&select=_id",
   "/underscored?or=(_id.eq.2,plain.eq.z)",
+  "/underscored?%5Fid=eq.2",
+  "/underscored?_=1700000000",
   "/animals?select=id&legs=eq.4&order=id",
   "/animals?select=id&legs=neq.4",
   "/animals?select=id&weight=gt.1&weight=lt.10",
@@ -487,6 +489,11 @@ compare("writes", [
     headers: { Prefer: "return=representation,resolution=ignore-duplicates" },
   },
   {
+    path: '/keepers?select=id,name&on_conflict="id"',
+    body: [{ id: 10, name: "Zed" }],
+    headers: { Prefer: "return=representation,resolution=merge-duplicates" },
+  },
+  {
     path: "/keepers?id=eq.10&select=name",
     method: "PATCH",
     body: { name: "Zia" },
@@ -694,6 +701,9 @@ compare(
     "/rpc/a_pair",
     "/rpc/pairs",
     "/rpc/pairs?select=kind,s:status::text&n=eq.1&status=eq.PAID&order=kind",
+    "/rpc/numbered?_from=1&_id=eq.3",
+    "/rpc/numbered?_from=2&_id=gt.2&or=(_id.eq.4,_name.eq.x)&select=_name",
+    { path: "/rpc/numbered?_name=eq.number 2", body: { _from: 1 } },
     "/things?select=id,when_due&when_due=gt.2026-01-02T12:00:00Z&order=id",
     "/things?select=id,when_due&when_due=in.(2026-01-02,2026-01-03)&order=id",
     {

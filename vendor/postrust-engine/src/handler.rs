@@ -190,6 +190,21 @@ where
             body_bytes,
             &api_request.content_media_type,
         )?;
+        // Ferrumbase: only a function takes a body that is one value; a row of
+        // defaults was written, whatever it said.
+        if matches!(payload, Some(postrust_core::api_request::Payload::RawPayload(_)))
+            && matches!(
+                api_request.action,
+                postrust_core::api_request::Action::Db(
+                    postrust_core::api_request::DbAction::RelationMut { .. }
+                )
+            )
+        {
+            return Err(postrust_core::Error::InvalidBody(format!(
+                "Content-Type not acceptable: {}",
+                api_request.content_media_type.content_type()
+            )));
+        }
         api_request.payload = payload;
     }
 
@@ -230,6 +245,7 @@ where
     // Embedding joins on a column of the parent row, so that column has to be
     // selected even when the client did not ask for it. Any column added this
     // way is removed from the response once the embed is attached.
+    refuse_our_names(&api_request, &schema_cache)?;
     let added_join_columns = add_embed_join_columns(&mut api_request, &schema_cache)?;
 
     if !state.config().db_aggregates_enabled && selects_an_aggregate(&api_request) {
@@ -1350,7 +1366,24 @@ async fn execute_plan<'s, S: State>(
             // They are queued rather than run: they go out with the query, in
             // one flight where the driver can pipeline, and a failure among
             // them is the query's.
-            postrust_core::Session::new(state.config(), auth.role.clone(), auth.claim_settings())
+            let mut session = postrust_core::Session::new(
+                state.config(),
+                auth.role.clone(),
+                auth.claim_settings(),
+            );
+            // Ferrumbase: a function's own limits hold for the statement that
+            // calls it only if they are set before.
+            if let DbActionPlan::Call { call, .. } = db_plan {
+                for (name, value) in &call.settings {
+                    session = match name.as_str() {
+                        "default_transaction_isolation" => {
+                            session.isolation(postrust_core::config::IsolationLevel::parse_config(value))
+                        }
+                        _ => session.setting(name, value),
+                    };
+                }
+            }
+            session
                 .schema(api_request.schema.clone())
                 .request(api_request.method.clone(), api_request.path.clone())
                 .headers(&api_request.headers)
@@ -2418,10 +2451,9 @@ fn unpaged_sql(
                 tree.root.range = Default::default();
                 tree
             });
-            DbActionPlan::Call {
-                call: call.clone(),
-                read,
-            }
+            let mut call = call.clone();
+            call.range = Default::default();
+            DbActionPlan::Call { call, read }
         }
         DbActionPlan::MutateRead { .. } => return Ok(None),
     };
@@ -2595,6 +2627,43 @@ fn mutation_status(
             false => StatusCode::NO_CONTENT,
         },
     })
+}
+
+/// Ferrumbase: a column under a name that this file takes for its own would be
+/// left out of the answer.
+fn refuse_our_names(
+    api_request: &postrust_core::api_request::ApiRequest,
+    schema_cache: &postrust_core::SchemaCache,
+) -> Result<(), postrust_core::Error> {
+    use postrust_core::api_request::{Action, DbAction, SelectItem};
+    use postrust_core::query::{INSERTED_COLUMN, PARENT_ROW_COLUMN};
+
+    let select = &api_request.query_params.select;
+    let returns = matches!(api_request.action, Action::Db(DbAction::RelationMut { .. }))
+        && wants_representation(api_request);
+    if !returns && select.iter().all(|item| matches!(item, SelectItem::Field { .. })) {
+        return Ok(());
+    }
+    let is_taken = |name: &&str| {
+        is_ours(name)
+            || [SPREAD_KEY_PREFIX, LOCATION_KEY_PREFIX].iter().any(|it| name.starts_with(it))
+            || [PARENT_ROW_COLUMN, INSERTED_COLUMN].contains(name)
+    };
+    let target = read_target(api_request, None, schema_cache);
+    let table = target.and_then(|target| schema_cache.get_table(&target));
+    let every = table.into_iter().flat_map(|table| table.columns.keys());
+    let named = select.iter().filter_map(|item| match item {
+        SelectItem::Field { field, alias, .. } => alias.as_ref().or(Some(&field.name)),
+        _ => None,
+    });
+    let all = select.is_empty() || named.clone().any(|name| name == "*");
+    match named.chain(every.filter(|_| all)).map(String::as_str).find(is_taken) {
+        Some(name) => Err(postrust_core::plan::refusal(
+            "0A000",
+            format!("{name} beside an embedded resource, or in what a write returns, is not supported by Ferrumbase"),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Ensure every embedded relation's join column is selected on the parent.
@@ -4707,6 +4776,8 @@ mod tests {
             param_types: Vec::new(),
             returns_void: false,
             variadic_params: Vec::new(),
+            range: Default::default(),
+            settings: Vec::new(),
         }
     }
 

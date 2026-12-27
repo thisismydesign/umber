@@ -380,3 +380,19 @@ fn never_repeats_what_a_variable_holds() {
     }
     assert!(refused > 150, "{refused}");
 }
+
+#[test]
+fn refuses_what_nothing_reads() {
+    let of = |extra: &[(&str, &str)]| {
+        let all = REQUIRED.iter().chain(extra);
+        let all = all.map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        Config::from_all_vars(&all).map(drop).map_err(|error| error.to_string())
+    };
+    let fine = [("FERRUMBASE_LISTEN", "x"), ("FERRUMBASE_MISSPELT", " "), ("OTHER", "x")];
+    assert_eq!(of(&fine), Ok(()));
+    let unread = "not a variable of this server, or of no use without another that is not set";
+    for name in ["FERRUMBASE_MISSPELT", "FERRUMBASE_CAPTCHA_URL", "FERRUMBASE_FUNCTIONS_ENV_FILE"] {
+        assert_eq!(of(&[(name, "x")]), Err(format!("{name}: {unread}")));
+    }
+    assert_eq!(of(&[("DATABASE_URL", "")]), Err("DATABASE_URL is required".into()));
+}

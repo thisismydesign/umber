@@ -452,6 +452,7 @@ impl Worker {
         command
             .env_clear()
             .envs(&self.shared.environment)
+            .envs(&self.function.secrets)
             .env("SUPABASE_FUNCTION_SLUG", &self.name)
             .env("SB_EXECUTION_ID", Uuid::new_v4().to_string())
             .env("TMPDIR", &scratch.0)
@@ -534,7 +535,12 @@ async fn retire(shared: &Shared, process: &Process, stdin: &Mutex<ChildStdin>) {
         () = undisturbed => {}
         _ = visitors.wait_for(|visitors| visitors.count == 0) => {}
     }
-    let _ = stdin.lock().await.write_all(b"s").await;
+    let reason = match shared.stopping.is_cancelled() {
+        true => b"t",
+        false if visitors.borrow().works => b"w",
+        false => b"e",
+    };
+    let _ = stdin.lock().await.write_all(reason).await;
     patience.await;
 }
 

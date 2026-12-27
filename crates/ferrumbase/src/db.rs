@@ -177,3 +177,17 @@ pub async fn become_caller(tx: &mut PgConnection, caller: &Caller) -> Result<(),
     .await?;
     Ok(())
 }
+
+/// `pgrst.…` of the role that logs in, which is how a database tells PostgREST about itself. What is set for this
+/// database alone wins.
+pub const POSTGREST_SETTINGS: &str = "
+    select distinct on (name) name, value
+    from pg_catalog.pg_db_role_setting, unnest(setconfig) setting,
+      lateral (select substr(split_part(setting, '=', 1), 7) as name, substr(setting, strpos(setting, '=') + 1) as value) named
+    where setrole = pg_catalog.to_regrole(quote_ident(session_user)) and starts_with(setting, 'pgrst.')
+      and setdatabase in (0, (select oid from pg_catalog.pg_database where datname = current_database()))
+    order by name, setdatabase desc";
+
+pub async fn postgrest_settings(pool: &PgPool) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(POSTGREST_SETTINGS).fetch_all(pool).await
+}

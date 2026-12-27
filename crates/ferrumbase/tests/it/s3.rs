@@ -527,6 +527,16 @@ async fn holds_contents_against_what_is_said_of_them() {
         refused(&send(&[(name, "AAAA")], &payload, "hello").await, 400, "BadDigest");
         refused(&send(&[(name, "?")], &payload, "hello").await, 400, "InvalidDigest");
     }
+    let kind = |kind| [("x-amz-sdk-checksum-algorithm", kind)];
+    fine(&send(&kind("CRC32"), &payload, "hello").await);
+    for header in [("x-amz-sdk-checksum-algorithm", "MD5"), ("x-amz-checksum-sha512", "AAAA")] {
+        refused(&send(&[header], &payload, "hello").await, 501, "NotImplemented");
+    }
+    let mode = [("x-amz-checksum-mode", "ENABLED")];
+    fine(&client.ask("GET", "/open/a", &mode, "").await);
+    assert_eq!(client.ask("HEAD", "/open/a", &mode, "").await.status, 501);
+    let algorithm = [("x-amz-checksum-algorithm", "CRC32")];
+    fine(&client.ask("POST", "/open/b?uploads", &algorithm, "").await);
     let signed = client.signed("PUT", "/open/a", &[], &payload);
     refused(&client.send(signed.request).await, 411, "MissingContentLength");
     let broken = futures_util::stream::iter([Ok("he"), Err(std::io::Error::other("gone"))]);
@@ -706,6 +716,12 @@ async fn keeps_buckets() {
     let made = client.ask("PUT", "/new", &[], "<CreateBucketConfiguration/>").await;
     assert_eq!((made.status, made.header("location")), (StatusCode::OK, "/new"));
     refused(&client.put("/new", "").await, 409, "BucketAlreadyExists");
+    let configured =
+        |inner: &str| format!("<CreateBucketConfiguration>{inner}</CreateBucketConfiguration>");
+    let tagged = configured("<LocationConstraint>eu</LocationConstraint><Tags><Tag/></Tags>");
+    refused(&client.ask("PUT", "/tagged", &[], tagged).await, 501, "NotImplemented");
+    let placed = configured("<LocationConstraint>eu</LocationConstraint>");
+    fine(&client.ask("PUT", "/placed", &[], placed).await);
     assert!(tags(&client.get("/").await, "Name").contains(&"new"));
     assert!(tags(&client.get("").await, "Name").contains(&"new"));
     let head = client.ask("HEAD", "/new/", &[], "").await;
@@ -733,6 +749,7 @@ async fn names_what_it_does_not_do() {
         ("x-amz-acl", "public-read"),
         ("x-amz-tagging", "a=b"),
         ("if-match", "*"),
+        ("if-none-match", "\"x\""),
         ("content-disposition", "attachment"),
     ] {
         refused(&client.ask("PUT", "/open/a", &[header], "y").await, 501, "NotImplemented");
@@ -796,6 +813,17 @@ async fn puts_parts_together() {
     refused(&complete(&[(2, &first)]).await, 400, "InvalidRequest");
     let summed = [("x-amz-checksum-crc32", "AAAA")];
     refused(&client.ask("POST", &upload, &summed, "").await, 501, "NotImplemented");
+
+    // Without a word about it, a client would take the parts for checked.
+    let summed = async |kind: &str, sum: &str| {
+        let sum = format!("<Checksum{kind}>{sum}</Checksum{kind}><PartNumber>2");
+        let body = whole(&[(2, &first), (10, &last)]).replace("<PartNumber>2", &sum);
+        client.ask("POST", &upload, &[("x-amz-mp-object-size", "12")], body).await
+    };
+    refused(&summed("SHA512", "AAAA").await, 501, "NotImplemented");
+    refused(&summed("CRC32", "AAAAAA==").await, 400, "InvalidPart");
+    // One that is right gets as far as the size, which is not.
+    refused(&summed("CRC32", "7YH59g==").await, 400, "InvalidRequest");
 
     let parts = [(2, &*first), (10, first.trim_matches('"'))];
     refused(&complete(&parts).await, 400, "InvalidPart");
@@ -1231,9 +1259,28 @@ async fn lists_with_a_cursor() {
             "body/sortBy/order must be equal to one of the allowed values",
         ),
         (json!({ "exactMatch": true }), "Listing with exactMatch is not supported by Ferrumbase"),
+        (
+            json!({ "noncurrentVersions": "only" }),
+            "Keeping versions of an object is not supported by Ferrumbase",
+        ),
     ] {
         assert_eq!(list(wrong).await.json()["message"], message);
     }
     let none = app.storage("POST", "/object/list-v2/none", &service, json!({})).await.json();
     assert_eq!(none["objects"], json!([]));
+}
+
+#[tokio::test]
+async fn removes_folders() {
+    let app = app().await;
+    let client = Client::new(&app);
+    let folder = async || fine(&client.put("/open/f/", "").await);
+    let left = async || app.database.scalar("select count(*) from storage.objects").await;
+    folder().await;
+    fine(&client.ask("DELETE", "/open/f/", &[], "").await);
+    assert_eq!(left().await, json!(0));
+    folder().await;
+    let many = "<Delete><Object><Key>f/</Key></Object></Delete>";
+    assert_eq!(tags(&client.ask("POST", "/open?delete", &[], many).await, "Key"), ["f/"]);
+    assert_eq!(left().await, json!(0));
 }

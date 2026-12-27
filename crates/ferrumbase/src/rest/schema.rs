@@ -5,15 +5,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use postrust_core::config::RoleSettings;
-use postrust_core::{AppConfig, SchemaCache};
+use postrust_core::{AppConfig, IsolationLevel, SchemaCache};
 use sqlx::PgPool;
 use tokio::sync::{Notify, watch};
 use tokio_util::task::AbortOnDropHandle;
+
+use crate::db;
 
 pub struct Schema {
     pub cache: SchemaCache,
     /// The engine's settings, with what each database role brings of its own.
     pub config: AppConfig,
+    /// What the database asks for that is not to be had.
+    pub refused: Option<String>,
 }
 
 pub struct Schemas {
@@ -58,6 +62,9 @@ async fn read(
     pool: &PgPool,
     config: &AppConfig,
 ) -> Result<Schema, Box<dyn std::error::Error + Send + Sync>> {
+    let mut config = config.clone();
+    config.role_settings = of_roles(pool).await?;
+    let settings = db::postgrest_settings(pool).await?;
     let schemas = (&config.db_schemas, &config.db_extra_search_path);
     let mut cache = SchemaCache::load_with_search_path(pool, schemas.0, schemas.1).await?;
     // Only a trigger can call these, so they are not there to be called.
@@ -65,40 +72,63 @@ async fn read(
         overloads.retain(|routine| routine.return_type.type_name() != Some("trigger"));
         !overloads.is_empty()
     });
-    let mut config = config.clone();
-    config.role_settings = timeouts(pool).await?;
-    Ok(Schema { cache, config })
+    let refused = configure(&mut config, settings).err();
+    if let Some(refused) = &refused {
+        tracing::error!("REST answers nothing: {refused}");
+    }
+    Ok(Schema { cache, config, refused })
 }
 
-/// `set role` does not bring a role's own settings with it, so its time limit is applied by hand.
-async fn timeouts(pool: &PgPool) -> Result<HashMap<String, RoleSettings>, sqlx::Error> {
-    let settings: Vec<(String, String)> = sqlx::query_as(
-        "select rolname::text, split_part(setting, '=', 2)
-         from pg_catalog.pg_roles, unnest(rolconfig) setting
-         where setting like 'statement_timeout=%' and pg_has_role(oid, 'MEMBER')",
+/// `set role` does not bring a role's own settings with it, so they are applied by hand, as PostgREST does.
+async fn of_roles(pool: &PgPool) -> Result<HashMap<String, RoleSettings>, sqlx::Error> {
+    let settings: Vec<(String, String, String)> = sqlx::query_as(
+        "select rolname::text, name, substr(own, length(name) + 2)
+         from pg_catalog.pg_roles, unnest(rolconfig) own
+         join pg_catalog.pg_settings on name = split_part(own, '=', 1)
+         where context = 'user' and pg_has_role(oid, 'MEMBER')",
     )
     .fetch_all(pool)
     .await?;
-    let with_timeout = settings.into_iter().filter_map(|(role, timeout)| {
-        let mut settings = RoleSettings::default();
-        settings.statement_timeout = Some(milliseconds(&timeout)?);
-        Some((role, settings))
-    });
-    Ok(with_timeout.collect())
+    let mut roles = HashMap::<_, RoleSettings>::new();
+    for (role, name, value) in settings {
+        let role = roles.entry(role).or_default();
+        match &*name {
+            "default_transaction_isolation" => {
+                role.isolation_level = IsolationLevel::parse_config(&value);
+            }
+            _ => role.settings.push((name, value)),
+        }
+    }
+    Ok(roles)
 }
 
-/// PostgreSQL's spelling of a time: milliseconds unless it names a unit.
-fn milliseconds(text: &str) -> Option<u64> {
-    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let scale = match &text[digits.len()..] {
-        "" | "ms" => 1,
-        "s" => 1000,
-        "min" => 60_000,
-        "h" => 3_600_000,
-        "d" => 86_400_000,
-        _ => return None,
-    };
-    digits.trim().parse::<u64>().ok()?.checked_mul(scale)
+/// Takes over what the database tells PostgREST about itself, or says why not.
+fn configure(config: &mut AppConfig, settings: Vec<(String, String)>) -> Result<(), String> {
+    let names = |list: &str| list.split(',').map(|name| name.trim().into()).collect::<Vec<_>>();
+    for (name, value) in settings {
+        let taken = match &*name {
+            "db_aggregates_enabled" => {
+                value.parse().map(|on| config.db_aggregates_enabled = on).is_ok()
+            }
+            "db_max_rows" => value.parse().map(|rows| config.db_max_rows = Some(rows)).is_ok(),
+            "db_pre_request" => {
+                config.db_pre_request = Some(value.clone());
+                true
+            }
+            "db_extra_search_path" => {
+                config.db_extra_search_path = names(&value);
+                true
+            }
+            "db_schemas" => names(&value) == config.db_schemas,
+            // Whoever asks for a plan is refused by itself, and the other only makes a difference in speed.
+            "db_plan_enabled" | "db_prepared_statements" => true,
+            _ => false,
+        };
+        if !taken {
+            return Err(format!("pgrst.{name} = '{value}' is not supported by Ferrumbase"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -113,21 +143,5 @@ mod tests {
         changed.notify_one();
         let schemas = Schemas::watch(pool, changed, AppConfig::default());
         assert!(schemas.current(Duration::from_secs(30)).await.is_none());
-    }
-
-    #[test]
-    fn reads_times_as_postgresql_writes_them() {
-        for (text, expected) in [
-            ("250", Some(250)),
-            ("250ms", Some(250)),
-            ("3s", Some(3000)),
-            ("2min", Some(120_000)),
-            ("1h", Some(3_600_000)),
-            ("1d", Some(86_400_000)),
-            ("5us", None),
-            ("s", None),
-        ] {
-            assert_eq!(milliseconds(text), expected, "{text}");
-        }
     }
 }

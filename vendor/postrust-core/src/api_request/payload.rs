@@ -24,7 +24,11 @@ pub fn parse_payload(body: Bytes, content_type: &MediaType) -> Result<Option<Pay
         MediaType::OctetStream | MediaType::TextPlain | MediaType::TextXml => {
             Ok(Some(Payload::RawPayload(body)))
         }
-        _ => parse_json_payload(body),
+        // Ferrumbase: what is no JSON was read as if it were.
+        other => Err(Error::InvalidBody(format!(
+            "Content-Type not acceptable: {}",
+            other.content_type()
+        ))),
     }
 }
 

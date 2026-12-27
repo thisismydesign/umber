@@ -150,6 +150,11 @@ begin
   -- One of a database that was copied under another name stays as it is.
   if new.database <> current_database() and (tg_op = 'INSERT' or new.database <> old.database) then
     raise 'jobs in another database are not supported by Ferrumbase' using errcode = 'feature_not_supported';
+  elsif (tg_op = 'INSERT' or (new.nodename, new.nodeport) is distinct from (old.nodename, old.nodeport))
+    and (new.nodename not in ('localhost', '127.0.0.1', '::1', '') or new.nodeport <> current_setting('port')::integer)
+  then
+    raise 'jobs on another server (nodename, nodeport) are not supported by Ferrumbase'
+      using errcode = 'feature_not_supported';
   elsif new.username is distinct from old.username and to_regrole(quote_ident(new.username)) is null then
     raise 'role "%" does not exist', new.username using errcode = 'undefined_object';
   end if;

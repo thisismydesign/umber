@@ -14,6 +14,7 @@ pub struct Page {
     per_page: Option<String>,
     pub filter: Option<String>,
     pub query: Option<String>,
+    sort: Option<String>,
 }
 
 fn number(text: &Option<String>, default: i64) -> Result<i64, AuthError> {
@@ -34,6 +35,19 @@ impl Page {
     pub fn start(&self) -> Result<i64, AuthError> {
         Ok((number(&self.page, 1)? - 1) * self.size()?)
     }
+
+    /// Whether the oldest come first.
+    pub fn ascending(&self) -> Result<bool, AuthError> {
+        let Some(sort) = &self.sort else { return Ok(false) };
+        let (field, way) = sort.split_once(' ').unwrap_or((sort, "desc"));
+        let problem = match way.to_ascii_lowercase().as_str() {
+            _ if field != "created_at" => format!("bad field for sort '{field}'"),
+            "asc" => return Ok(true),
+            "desc" => return Ok(false),
+            _ => format!("bad direction for sort '{way}', only 'asc' and 'desc' allowed"),
+        };
+        Err(AuthError::invalid(format!("Bad Sort Parameters: {problem}")))
+    }
 }
 
 /// `body` with the numbers of the pages there are, which auth-js reads out of its headers.
@@ -41,7 +55,8 @@ pub fn paged(path: &str, asked: &Page, total: i64, body: Value) -> Result<Respon
     let (page, per_page) = (number(&asked.page, 1)?, asked.size()?);
     let last = ((total + per_page - 1) / per_page).max(1);
     let mut kept = url::form_urlencoded::Serializer::new(String::new());
-    for (name, value) in [("filter", &asked.filter), ("query", &asked.query)] {
+    for (name, value) in [("filter", &asked.filter), ("query", &asked.query), ("sort", &asked.sort)]
+    {
         if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
             kept.append_pair(name, value);
         }

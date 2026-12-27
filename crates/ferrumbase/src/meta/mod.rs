@@ -198,10 +198,12 @@ impl Meta {
     }
 }
 
-/// Another database than this server's is not its to describe.
+/// Another database than this server's is not its to describe, nor under another name than its own.
 async fn here(request: Request, next: axum::middleware::Next) -> Response {
-    if request.headers().contains_key("x-connection-encrypted") {
-        return Refusal::unsupported("x-connection-encrypted").into_response();
+    for header in ["x-connection-encrypted", "x-pg-application-name"] {
+        if request.headers().contains_key(header) {
+            return Refusal::unsupported(header).into_response();
+        }
     }
     next.run(request).await
 }
@@ -237,7 +239,6 @@ async fn list(
     query: Result<Query<Asked>, QueryRejection>,
 ) -> Answer {
     let (kind, Query(asked)) = (kind(&path)?, query?);
-    let positive = |number: Option<i64>| number.filter(|number| *number > 0);
     let mut sql = rows(kind, asked.include_columns.or(kind.columned) == Some(true), kind.scope).0;
     sql.push_str(" limit $5 offset $6");
     let rows: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
@@ -245,8 +246,8 @@ async fn list(
         .bind(names(asked.excluded_schemas.as_ref()))
         .bind(asked.include_system_schemas || asked.include_default_roles)
         .bind(asked.include_array_types)
-        .bind(positive(asked.limit))
-        .bind(positive(asked.offset))
+        .bind(asked.limit)
+        .bind(asked.offset)
         .fetch_all(&mut *meta.read().await?)
         .await?;
     Ok(written(format!("[{}]", rows.join(","))))

@@ -806,7 +806,11 @@ pub async fn update_self(
     let email = given("email").map(|_| address(&body["email"])).transpose()?;
     let email = email.filter(|email| *email != user.email);
     let challenge = Challenge::read(&body)?;
-    let password = given("password");
+    let password = body["password"].as_str();
+    if body["app_metadata"].is_object() {
+        let message = "Updating app_metadata requires admin privileges";
+        return Err(AuthError::new(StatusCode::FORBIDDEN, "not_admin", message));
+    }
     if email.is_some() && phone.is_some() {
         let message = "Only an email address or phone number should be changed at a time";
         return Err(AuthError::invalid(message));

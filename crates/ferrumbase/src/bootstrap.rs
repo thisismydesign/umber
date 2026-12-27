@@ -28,6 +28,9 @@ const EXTENSIONS: [(&str, Option<&str>, &str); 5] = [
 /// Other extensions whose work this server does itself, or what it makes in their place.
 const ANSWERED: &[&str] = &["pg_graphql", "pgjwt"];
 
+/// Those that hold nothing and answer nobody, so that it makes no difference whether they are dropped.
+const IDLE: [&str; 2] = ["pg_net", "pgjwt"];
+
 const PGJWT: &str = include_str!("../sql/pgjwt.sql");
 
 /// What the server runs jobs as.
@@ -41,6 +44,16 @@ pub enum MigrateError {
     Read { path: PathBuf, source: std::io::Error },
     #[error("migration {name}{}: {}", line.map(|line| format!(", line {line}")).unwrap_or_default(), told(source))]
     Migration { name: String, line: Option<usize>, source: sqlx::Error },
+    #[error(
+        "migration {name}, line {line}: dropping {extension} is not supported by Ferrumbase, which does its work{}",
+        match *extension {
+            "pg_graphql" => "",
+            "pg_cron" => "; `drop schema cron cascade` takes its jobs away",
+            "pgmq" => "; `drop schema pgmq cascade` takes its queues away",
+            _ => "; `drop schema vault cascade` takes its secrets away",
+        }
+    )]
+    Drop { name: String, line: usize, extension: &'static str },
 }
 
 /// Creates the roles, schemas and helpers, and gives the service roles the password in `service_url`.
@@ -141,7 +154,7 @@ async fn missing(connection: &mut PgConnection) -> Result<Vec<&'static str>, sql
 #[derive(Debug, PartialEq, Eq)]
 pub struct Applied {
     pub name: String,
-    /// Extensions it was not to create, since PostgreSQL does not have them and this server answers for them.
+    /// Extensions it was not to create or drop, since PostgreSQL does not have them and this server answers for them.
     pub without: Vec<&'static str>,
 }
 
@@ -173,7 +186,10 @@ pub async fn migrate_with(
         let sql =
             std::fs::read_to_string(&path).map_err(|source| MigrateError::Read { path, source })?;
         let file = format!("{version}_{name}");
-        let (run, without) = without_extensions(&sql, &missing);
+        let (run, without) = without_extensions(&sql, &missing).map_err(|(at, extension)| {
+            let line = sql[..at].matches('\n').count() + 1;
+            MigrateError::Drop { name: file.clone(), line, extension }
+        })?;
         let mut done = 0;
         apply(&mut connection, keys, [&version, &name, &sql], &run, &mut done).await.map_err(
             |source| MigrateError::Migration {
@@ -266,7 +282,7 @@ fn statements(sql: &str, code: bool) -> Vec<Statement<'_>> {
                 }
                 _ => {}
             }
-            if words.len() < 6 {
+            if words.len() < 24 {
                 words.push(word);
             }
             last = word_;
@@ -292,8 +308,12 @@ fn is(wanted: &str) -> impl Fn(&&str) -> bool {
     move |word| word.eq_ignore_ascii_case(wanted)
 }
 
-/// `sql` without the statements about extensions in `missing`, and which those are.
-fn without_extensions<'a>(sql: &str, missing: &[&'a str]) -> (String, Vec<&'a str>) {
+/// `sql` without the statements about extensions in `missing`, and which those are; or where one is dropped that
+/// would go on working.
+fn without_extensions<'a>(
+    sql: &str,
+    missing: &[&'a str],
+) -> Result<(String, Vec<&'a str>), (usize, &'a str)> {
     let (mut run, mut without) = (sql.to_owned(), vec![]);
     let mut todo: Vec<_> =
         statements(sql, false).into_iter().map(|statement| (0, statement)).rev().collect();
@@ -308,6 +328,21 @@ fn without_extensions<'a>(sql: &str, missing: &[&'a str]) -> (String, Vec<&'a st
             ["create", "extension", "if", "not", "exists", name, ..]
             | ["create" | "alter", "extension", name, ..]
             | ["comment", "on", "extension", name, ..] => name,
+            // PostgreSQL passes over them, and may have to drop others.
+            ["drop", "extension", "if", "exists", ref names @ ..] => {
+                for name in missing {
+                    if !names.iter().any(|each| each.trim_matches('"') == *name) {
+                        continue;
+                    }
+                    if !IDLE.contains(name) {
+                        return Err((at.start + offset, name));
+                    }
+                    if !without.contains(name) {
+                        without.push(*name);
+                    }
+                }
+                continue;
+            }
             _ => continue,
         };
         if let Some(name) = missing.iter().find(|each| **each == name.trim_matches('"')) {
@@ -321,7 +356,7 @@ fn without_extensions<'a>(sql: &str, missing: &[&'a str]) -> (String, Vec<&'a st
             }
         }
     }
-    (run, without)
+    Ok((run, without))
 }
 
 /// Where in `sql` PostgreSQL stopped, having done as many of its statements.
@@ -399,7 +434,7 @@ fn token(sql: &str) -> usize {
     }
 }
 
-/// Version, name and path of each migration; other files are left alone, as the CLI does.
+/// Version, name and path of each migration. Other files are left out, in the CLI's words.
 fn migration_files(directory: &Path) -> std::io::Result<Vec<(String, String, PathBuf)>> {
     let mut files = vec![];
     for entry in std::fs::read_dir(directory)? {
@@ -408,10 +443,14 @@ fn migration_files(directory: &Path) -> std::io::Result<Vec<(String, String, Pat
         let parts = file
             .strip_suffix(".sql")
             .and_then(|stem| stem.split_once('_'))
-            .filter(|(version, _)| version.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|(version, _)| {
+                !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
+            })
             .map(|(version, name)| (version.to_owned(), name.to_owned()));
         if let Some((version, name)) = parts {
             files.push((version, name, path));
+        } else {
+            tracing::warn!("Skipping migration {file}: not named <timestamp>_name.sql");
         }
     }
     Ok(files)
@@ -463,7 +502,7 @@ mod tests {
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407)
                 >> 1;
-            let (run, _) = without_extensions(&sql, &["pg_cron"]);
+            let (run, _) = without_extensions(&sql, &["pg_cron"]).unwrap();
             assert_eq!(run.len(), sql.len(), "{sql}");
         }
     }

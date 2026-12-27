@@ -510,6 +510,10 @@ fn create_db_plan(
                     .transpose()?,
             }
             .map(ReadPlanTree::leaf);
+            // A bare `record` has columns that nobody knows.
+            if read.is_none() && !routine.returns_composite {
+                refuse_columns(request, &qi.name)?;
+            }
 
             Ok(DbActionPlan::Call {
                 call: call_plan,
@@ -522,6 +526,54 @@ fn create_db_plan(
             unreachable!("SchemaRead should be handled in create_action_plan")
         }
     }
+}
+
+/// Ferrumbase: a value has no columns to select, ask about or order by; naming
+/// one was passed over, and every value came.
+fn refuse_columns(request: &ApiRequest, function: &str) -> Result<()> {
+    use crate::api_request::{LogicTree, OrderTerm, SelectItem};
+
+    fn first(tree: &LogicTree) -> Option<&str> {
+        match tree {
+            LogicTree::Expr { children, .. } => children.iter().find_map(first),
+            LogicTree::Stmt(filter) => Some(&filter.field.name),
+        }
+    }
+    let query = &request.query_params;
+    let selected = query.select.iter().find_map(|item| match item {
+        SelectItem::Field { field, .. } => Some(field.name.as_str()).filter(|name| *name != "*"),
+        SelectItem::Relation { relation, .. } | SelectItem::SpreadRelation { relation, .. } => {
+            Some(relation.as_str())
+        }
+    });
+    let filtered = query.filters_root.iter().map(|filter| filter.field.name.as_str());
+    let trees = query.logic.iter().filter(|(path, _)| path.is_empty());
+    let ordered = query.order.iter().filter(|(path, _)| path.is_empty());
+    let named = selected
+        .or_else(|| filtered.chain(trees.filter_map(|(_, tree)| first(tree))).next())
+        .or_else(|| {
+            ordered.flat_map(|(_, terms)| terms).map(|term| match term {
+                OrderTerm::Field { field, .. } | OrderTerm::Relation { field, .. } => {
+                    field.name.as_str()
+                }
+            }).next()
+        });
+    let Some(column) = named else { return Ok(()) };
+    Err(refusal("42703", format!("column {function}.{column} does not exist")))
+}
+
+/// Ferrumbase: as the database would say it.
+pub fn refusal(code: &str, message: String) -> crate::error::Error {
+    let error = crate::error::DatabaseError {
+        code: code.into(),
+        message: message.clone(),
+        details: None,
+        hint: None,
+        constraint: None,
+        table: None,
+        column: None,
+    };
+    crate::db::DbError::database(message, error).into()
 }
 
 /// The columns of a function that declares its own, as a table to read them

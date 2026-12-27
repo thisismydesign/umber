@@ -41,7 +41,7 @@ struct Promise {
     refusal: &'static str,
 }
 
-enum Kind {
+pub enum Kind {
     Sha256(Sha256),
     Sha1(Sha1),
     Md5(Md5),
@@ -69,7 +69,12 @@ static CRC32C: [u64; 256] = table(0x82f6_3b78);
 static CRC64: [u64; 256] = table(0x9a6c_9329_ac4b_c9b5);
 
 impl Kind {
-    fn of(header: &str) -> Option<Self> {
+    /// By the word clients have for it, such as `CRC32`.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::of(&format!("x-amz-checksum-{}", name.to_ascii_lowercase()))
+    }
+
+    pub fn of(header: &str) -> Option<Self> {
         Some(match header {
             "x-amz-checksum-crc32" => Self::Crc(&CRC32, 0xffff_ffff, 4),
             "x-amz-checksum-crc32c" => Self::Crc(&CRC32C, 0xffff_ffff, 4),
@@ -81,7 +86,7 @@ impl Kind {
         })
     }
 
-    fn update(&mut self, bytes: &[u8]) {
+    pub fn update(&mut self, bytes: &[u8]) {
         match self {
             Self::Sha256(hash) => hash.update(bytes),
             Self::Sha1(hash) => hash.update(bytes),
@@ -94,7 +99,7 @@ impl Kind {
         }
     }
 
-    fn finish(self) -> Vec<u8> {
+    pub fn finish(self) -> Vec<u8> {
         match self {
             Self::Sha256(hash) => hash.finalize().to_vec(),
             Self::Sha1(hash) => hash.finalize().to_vec(),
@@ -102,6 +107,11 @@ impl Kind {
             Self::Crc(_, value, width) => (!value).to_be_bytes()[8 - width..].to_vec(),
         }
     }
+}
+
+/// Whether it is the checksum of an empty body.
+pub fn is_of_nothing(header: &str, sum: &str) -> bool {
+    Kind::of(header).is_some_and(|kind| STANDARD.encode(kind.finish()) == sum)
 }
 
 /// How the pieces are signed, if they are.

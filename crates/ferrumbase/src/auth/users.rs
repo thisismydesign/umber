@@ -712,6 +712,7 @@ pub async fn create(
     _: Admin,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
+    super::check_audience(body["aud"].as_str())?;
     let (email, phone) = contacts(&body)?;
     if email.is_none() && phone.is_none() {
         return Err(AuthError::invalid("Cannot create a user without either an email or phone"));
@@ -729,6 +730,10 @@ pub async fn create(
         duration => ban(duration)?,
     };
     let hash = match (body["password"].as_str(), body["password_hash"].as_str()) {
+        (Some(_), Some(hash)) if !hash.is_empty() => {
+            let message = "Only a password or a password hash should be provided";
+            return Err(AuthError::invalid(message));
+        }
         (Some(password), _) if !password.is_empty() => {
             auth.passwords.check(password).await?;
             Some(auth.passwords.hash(password).await)
@@ -816,7 +821,7 @@ pub async fn update(
         Value::Null => None,
         duration => Some(ban(duration)?),
     };
-    let hash = match body["password"].as_str().filter(|password| !password.is_empty()) {
+    let hash = match body["password"].as_str() {
         Some(password) => {
             auth.passwords.check(password).await?;
             Some(auth.passwords.hash(password).await)
@@ -909,20 +914,25 @@ pub async fn list(
     Query(query): Query<Page>,
 ) -> Result<Response, AuthError> {
     let filter = query.filter.as_deref().unwrap_or_default();
+    let ascending = query.ascending()?;
     let mut tx = auth.pool.begin().await?;
     let total: i64 = sqlx::query_scalar(
-        "select count(*) from auth.users where strpos(lower(coalesce(email, '')), lower($1)) > 0 or $1 = ''",
+        "select count(*) from auth.users
+         where strpos(lower(concat_ws(e'\n', email, raw_user_meta_data ->> 'full_name')), lower($1)) > 0
+           or $1 = ''",
     )
     .bind(filter)
     .fetch_one(&mut *tx)
     .await?;
     let users: Vec<User> = sqlx::query_as(select!(
-        "where strpos(lower(coalesce(email, '')), lower($1)) > 0 or $1 = ''
-         order by created_at desc, id limit $2 offset $3"
+        "where strpos(lower(concat_ws(e'\n', email, raw_user_meta_data ->> 'full_name')), lower($1)) > 0
+           or $1 = ''
+         order by case when $4 then created_at end, created_at desc, id limit $2 offset $3"
     ))
     .bind(filter)
     .bind(query.size()?)
     .bind(query.start()?)
+    .bind(ascending)
     .fetch_all(&mut *tx)
     .await?;
     paged("users", &query, total, json!({ "users": users, "aud": "authenticated" }))

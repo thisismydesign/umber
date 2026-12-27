@@ -64,9 +64,18 @@ create table public.wider (
     references public.wide (a_column_whose_name_takes_nearly_all_the_room_there_is_for_it_1, a_column_whose_name_takes_nearly_all_the_room_there_is_for_it_2)
 );
 
+-- Names that could be taken for the server's own, and settings a function brings along.
+create table public.veiled (_id integer primary key, _note text);
+create function public.unveiled() returns setof public.veiled language sql stable as $$ select * from public.veiled $$;
+create function public.count_to(n integer) returns setof integer language sql stable as $$ select generate_series(1, n) $$;
+create function public.its_settings() returns text[] language sql volatile
+set statement_timeout = '7s' set default_transaction_isolation = 'serializable'
+as $$ select array[current_setting('statement_timeout'), current_setting('transaction_isolation')] $$;
+
 grant select, insert, update, delete on all tables in schema public to anon, authenticated, service_role;
 insert into public.tree values (1, null, 'root', 10, 1), (2, 1, 'a$1', 1, 10), (3, 1, 'b', 3, 2), (4, 2, 'c', null, null);
 insert into public.leaf values (1, 1, 'x'), (2, 1, 'y'), (3, 3, null), (4, null, 'z');
+insert into public.veiled values (1, 'a'), (2, 'b'), (3, null);
 insert into public.wide values (1, 1, 2), (2, 2, 1);
 insert into public.wider values (1, 1, 2), (2, 2, 1), (3, null, 1);
 insert into public."Order" values

@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
+use uuid::Uuid;
 
 use super::database::{BROADCAST, Unavailable};
 use super::frames::{Content, Payload};
@@ -65,15 +66,16 @@ impl Realtime {
 type Address = Option<axum::Extension<ClientAddr>>;
 
 #[derive(Deserialize)]
-pub struct Privacy {
+pub struct Asked {
     private: Option<String>,
+    persist: Option<String>,
 }
 
 /// The body is the payload: JSON, or bytes as they are.
 pub async fn one(
     State(realtime): Shared,
     Path((topic, event)): Path<(String, String)>,
-    Query(query): Query<Privacy>,
+    Query(query): Query<Asked>,
     address: Address,
     headers: HeaderMap,
     body: Bytes,
@@ -84,6 +86,14 @@ pub async fn one(
     }
     if event.len() > usize::from(u8::MAX) {
         return Err(invalid(json!({ "event": ["should be at most 255 byte(s)"] })));
+    }
+    let is_private = query.private.as_deref() == Some("true");
+    if query.persist.as_deref() == Some("true") {
+        if !is_private {
+            return Err(invalid(json!({ "persist": ["can only be used on private channels"] })));
+        }
+        let message = "Keeping a broadcast (persist) is not supported by Ferrumbase";
+        return Err(refuse(StatusCode::NOT_IMPLEMENTED, message));
     }
     let kind = headers.get(header::CONTENT_TYPE).map_or(&b""[..], |kind| kind.as_bytes());
     let json;
@@ -104,7 +114,7 @@ pub async fn one(
         let body = Json(json!({ "error": message }));
         return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, body).into_response());
     };
-    let topic = Topic { private: query.private.as_deref() == Some("true"), name: topic };
+    let topic = Topic { private: is_private, name: topic };
     if topic.private && !realtime.lets(&caller, &topic.name).await? {
         return Err(refuse(StatusCode::FORBIDDEN, "Unauthorized"));
     }
@@ -112,7 +122,7 @@ pub async fn one(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// `{"messages": [{"topic", "event", "payload", "private"}, …]}`: all of them, or none if one will not do.
+/// `{"messages": [{"topic", "event", "payload", "private", "id"}, …]}`: all of them, or none if one will not do.
 pub async fn many(
     State(realtime): Shared,
     address: Address,
@@ -154,7 +164,10 @@ pub async fn many(
             continue;
         }
         let (event, payload) = (&message["event"], &message["payload"]);
-        let whole = json!({ "type": "broadcast", "event": event, "payload": payload });
+        let mut whole = json!({ "type": "broadcast", "event": event, "payload": payload });
+        if let Value::String(id) = &message["id"] {
+            whole["meta"] = json!({ "id": id });
+        }
         realtime.hub.broadcast(&topic, None, &Payload::Json(&whole.to_string()));
     }
     Ok(StatusCode::ACCEPTED)
@@ -187,6 +200,10 @@ fn problems(message: &Value, max_size: usize) -> Map<String, Value> {
     check("payload", Value::is_object);
     if message["payload"].to_string().len() > max_size {
         problems.insert("payload".into(), json!([TOO_LONG]));
+    }
+    let id = &message["id"];
+    if !id.is_null() && !id.as_str().is_some_and(|id| Uuid::try_parse(id).is_ok()) {
+        problems.insert("id".into(), json!(["is invalid"]));
     }
     if is_private(message).is_none() {
         problems.insert("private".into(), json!(["is invalid"]));

@@ -21,7 +21,7 @@ use axum::body::Body as HttpBody;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post, put};
 use futures_util::StreamExt;
@@ -89,6 +89,10 @@ impl Storage {
             .route("/bucket", get(buckets::list).post(buckets::create))
             .route("/bucket/{id}", get(buckets::get).put(buckets::update).delete(buckets::delete))
             .route("/bucket/{id}/empty", post(buckets::empty))
+            .route(
+                "/bucket/{id}/lifecycle",
+                any(async || StorageError::unsupported("Removing objects by age")),
+            )
             .route("/object/list/{bucket}", post(objects::list))
             .route("/object/list-v2/{bucket}", post(listing::list))
             .route("/object/copy", post(objects::copy))
@@ -104,6 +108,7 @@ impl Storage {
             .route("/object/public/{bucket}/{*name}", get(objects::read_public))
             .route("/object/authenticated/{bucket}/{*name}", get(objects::read))
             .route("/object/info/{bucket}/{*name}", get(objects::info))
+            .route("/object/info/public/{bucket}/{*name}", get(objects::info_public))
             .route("/object/info/authenticated/{bucket}/{*name}", get(objects::info))
             .route("/object/{bucket}", axum::routing::delete(objects::remove))
             .route(
@@ -117,6 +122,8 @@ impl Storage {
             .route("/render/image/public/{bucket}/{*name}", get(render::public))
             .route("/render/image/authenticated/{bucket}/{*name}", get(render::authenticated))
             .route("/render/image/sign/{bucket}/{*name}", get(render::signed))
+            // S3 has its own word for it.
+            .route_layer(from_fn(only_the_current))
             .route("/version", get(async || VERSION))
             .route("/s3", any(s3::root))
             .route("/s3/", any(s3::root))
@@ -202,6 +209,82 @@ fn required<'a>(body: &'a Value, field: &str) -> Result<&'a str, StorageError> {
     body[field]
         .as_str()
         .ok_or_else(|| StorageError::invalid(format!("body must have required property '{field}'")))
+}
+
+// A field that is there with another type is refused: passed over, it would leave a bucket public. Text for a switch or
+// a number is read as Supabase reads it.
+
+fn text<'a>(body: &'a Value, field: &str) -> Result<Option<&'a str>, StorageError> {
+    match &body[field] {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text)),
+        _ => Err(StorageError::invalid(format!("body/{field} must be string"))),
+    }
+}
+
+fn switch(body: &Value, field: &str) -> Result<Option<bool>, StorageError> {
+    Ok(Some(match body.get(field) {
+        None => return Ok(None),
+        Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(Value::String(text)) if text == "true" => true,
+        Some(Value::String(text)) if text == "false" => false,
+        Some(_) => return Err(StorageError::invalid(format!("body/{field} must be boolean"))),
+    }))
+}
+
+/// A whole number that is at least so much.
+fn number(body: &Value, field: &str, least: i64) -> Result<Option<i64>, StorageError> {
+    let number = match &body[field] {
+        Value::Null => return Ok(None),
+        Value::String(text) => text.parse().ok(),
+        number => number.as_i64(),
+    };
+    match number {
+        Some(number) if number >= least => Ok(Some(number)),
+        Some(_) => Err(StorageError::invalid(format!("body/{field} must be >= {least}"))),
+        None => Err(StorageError::invalid(format!("body/{field} must be integer"))),
+    }
+}
+
+/// Texts, each for itself.
+fn texts<'a>(body: &'a Value, field: &str) -> Result<Vec<&'a str>, StorageError> {
+    let all = body[field].as_array();
+    let all =
+        all.ok_or_else(|| StorageError::invalid(format!("body/{field} must be array")))?.iter();
+    all.enumerate()
+        .map(|(index, one)| match one {
+            Value::String(text) => Ok(text.as_str()),
+            one if one.get("versionId").is_some() => Err(versions()),
+            _ => Err(StorageError::invalid(format!("body/{field}/{index} must be string"))),
+        })
+        .collect()
+}
+
+fn versions() -> StorageError {
+    StorageError::unsupported("Keeping versions of an object")
+}
+
+/// Another version than the current one is never there, and what is done to it MUST NOT be done to that.
+async fn only_the_current(request: Request, next: Next) -> Response {
+    let query = request.uri().query().unwrap_or_default();
+    if url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == "versionId") {
+        return versions().into_response();
+    }
+    next.run(request).await
+}
+
+/// The same of a listing, which is of what is there now.
+fn list_only_the_current(body: &Value) -> Result<(), StorageError> {
+    if switch(body, "exactMatch")? == Some(true) {
+        return Err(StorageError::unsupported("Listing with exactMatch"));
+    }
+    for filter in ["noncurrentVersions", "deleteMarkers"] {
+        if text(body, filter)?.is_some_and(|filter| filter != "exclude") {
+            return Err(versions());
+        }
+    }
+    Ok(())
 }
 
 /// Reads what is left of a refused request's body. Closing the connection on a client that is still sending would

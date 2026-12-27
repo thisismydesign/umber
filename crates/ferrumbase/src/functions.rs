@@ -27,7 +27,7 @@ pub enum Access {
     /// Anyone; the handler checks its own credentials, such as an agent's key.
     Public,
     /// Callers with a token of this project's or an API key, as Supabase's `verify_jwt` has it. Handlers find out whose
-    /// from `Extension<Caller>`; that of a key has no user.
+    /// from `Extension<Caller>`; that of a key has no user, and anybody may have the publishable one.
     Session,
 }
 

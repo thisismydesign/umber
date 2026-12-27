@@ -2,10 +2,9 @@
 
 use std::sync::Arc;
 
-use axum::extract::Request;
-use axum::http::{HeaderName, Method, StatusCode, header};
+use axum::Json;
+use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, http::HeaderMap};
 use serde_json::{Value, json};
 
 use crate::db::Caller;
@@ -28,16 +27,8 @@ impl Gate {
         Self { jwt, keys }
     }
 
-    /// Whose request it is. `OPTIONS` needs no credentials, since a browser sends none with it.
-    pub fn admit(&self, request: &Request) -> Result<Caller, Refusal> {
-        match self.caller(request.headers()) {
-            Err(_) if request.method() == Method::OPTIONS => Ok(Caller::anon()),
-            caller => caller,
-        }
-    }
-
     /// Whom a token of this project's names, or an API key where there is no token.
-    fn caller(&self, headers: &HeaderMap) -> Result<Caller, Refusal> {
+    pub fn admit(&self, headers: &HeaderMap) -> Result<Caller, Refusal> {
         let text = |name: HeaderName| headers.get(name).and_then(|value| value.to_str().ok());
         let (session, key) = (text(header::AUTHORIZATION), text(HeaderName::from_static("apikey")));
         match (session.filter(|session| !session.starts_with("Bearer sb_")), key) {

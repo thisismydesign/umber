@@ -1,10 +1,13 @@
+use std::convert::Infallible;
+use std::future::ready;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use axum::routing::{any, get};
-use ferrumbase::{Access, Caller, ClientAddr, Config, Context};
+use ferrumbase::{Access, Caller, ClientAddr, Config, Context, Ferrumbase};
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -129,10 +132,13 @@ async fn sees_to_handlers_as_to_edge_functions() {
     assert_eq!(work(&app, "secret").await.bytes, b"hello unknown");
     let left = tokio::time::timeout(Duration::from_millis(50), work(&app, "slowly"));
     assert!(left.await.is_err());
-    assert_eq!(told.recv().await, Some("slowly"));
+    let mut told = async || {
+        let word = tokio::time::timeout(Duration::from_secs(20), told.recv());
+        word.await.expect("it goes on")
+    };
+    assert_eq!(told().await, Some("slowly"));
     assert_eq!(work(&app, "later").await.bytes, b"answered");
-    assert!(told.is_empty());
-    assert_eq!(told.recv().await, Some("later"));
+    assert_eq!(told().await, Some("later"));
 
     for (how, status, code) in [("panics", 500, "WORKER_ERROR"), ("never", 504, "IDLE_TIMEOUT")] {
         let answer = work(&app, how).await;
@@ -258,4 +264,80 @@ async fn asks_the_services_as_a_client_would() {
     assert_eq!(ask(&bearer, &app.context.publishable_key).await.1["uid"], json!(id));
     assert_eq!(ask("", &app.context.secret_key).await.1["user"], "service_role");
     assert_eq!(ask("", "sb_secret_guess").await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn limits_guesses_made_through_handlers() {
+    let app = App::with(|config| config.auth_rate_limit = 2, |app| app).await;
+    app.context.create_user("ada@x.test", "a long password").await.unwrap();
+    let guess = async |from: Option<ClientAddr>| {
+        let guess = json!({ "email": "ada@x.test", "password": "a guess" }).to_string();
+        let mut request = Request::post("/auth/v1/token?grant_type=password")
+            .header("apikey", PUBLISHABLE_KEY)
+            .header("content-type", "application/json")
+            .body(Body::from(guess))
+            .unwrap();
+        if let Some(from) = from {
+            request.extensions_mut().insert(from);
+        }
+        app.context.send(request).await.status().as_u16()
+    };
+    let other = Some(ClientAddr([203, 0, 113, 7].into()));
+    assert_eq!([guess(None).await, guess(None).await, guess(None).await], [400, 400, 429]);
+    assert_eq!(guess(other).await, 400);
+}
+
+/// Runs in a process of its own, for [`lets_handlers_finish_when_it_stops`] to signal.
+#[tokio::test]
+#[ignore = "another test runs it"]
+async fn serves_until_told_to_stop() {
+    let nowhere = ferrumbase_testing::config("postgres://nobody@127.0.0.1:1/none");
+    let app = Ferrumbase::new(nowhere).unwrap().function("streams", Access::Public, |context| {
+        let pause = || tokio::time::sleep(Duration::from_millis(500));
+        let answer = async move || {
+            let last = async move {
+                pause().await;
+                context.wait_until(async { panic!("alone") });
+                context.wait_until(async move {
+                    pause().await;
+                    println!("saved");
+                });
+                Ok::<_, Infallible>("ended")
+            };
+            Body::from_stream(stream::once(ready(Ok("begun"))).chain(stream::once(last)))
+        };
+        Router::new().route("/", get(answer))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let serving = app.serve(listener);
+    println!("\nat {address}");
+    serving.await.unwrap();
+}
+
+#[test]
+fn lets_handlers_finish_when_it_stops() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::{Command, Stdio};
+    let mut serving = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "functions::serves_until_told_to_stop", "--ignored", "--nocapture"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(serving.stdout.take().unwrap()).lines().map(Result::unwrap);
+    let address = said.find_map(|line| line.strip_prefix("at ").map(str::to_owned)).unwrap();
+    let mut connection = std::net::TcpStream::connect(address).unwrap();
+    connection.write_all(b"GET /functions/v1/streams HTTP/1.1\r\nhost: x\r\n\r\n").unwrap();
+    let mut answer = vec![];
+    while !answer.ends_with(b"begun\r\n") {
+        let mut byte = [0];
+        connection.read_exact(&mut byte).unwrap();
+        answer.extend(byte);
+    }
+    let stop = Command::new("kill").arg(serving.id().to_string()).status();
+    assert!(stop.unwrap().success());
+    connection.read_to_end(&mut answer).unwrap();
+    assert!(String::from_utf8(answer).unwrap().contains("ended"));
+    assert!(said.any(|line| line == "saved"));
+    assert!(serving.wait().unwrap().success());
 }

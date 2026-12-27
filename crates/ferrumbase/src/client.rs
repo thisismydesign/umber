@@ -4,6 +4,7 @@
 //! backend answers them.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -21,6 +22,7 @@ use uuid::Uuid;
 use crate::auth::Auth;
 use crate::db::{self, Caller};
 use crate::functions::Work;
+use crate::gateway::ClientAddr;
 
 /// Passed to an application when it registers its handlers.
 #[derive(Clone)]
@@ -93,7 +95,15 @@ impl Context {
 
     /// Asks a service what a client would, such as `/rest/v1/…`, without leaving the process. The request brings its
     /// own `apikey`, and `Authorization` to act for a user.
-    pub async fn send(&self, request: Request<Body>) -> Response {
+    ///
+    /// Limits per address hold for this machine's, unless the request has the [`ClientAddr`] of whoever it is made for
+    /// among its extensions.
+    pub async fn send(&self, mut request: Request<Body>) -> Response {
+        request.extensions_mut().get_or_insert(ClientAddr(Ipv4Addr::LOCALHOST.into()));
+        self.ask(request).await
+    }
+
+    async fn ask(&self, request: Request<Body>) -> Response {
         self.services.clone().oneshot(request).await.unwrap_or_else(|never| match never {})
     }
 
@@ -197,7 +207,7 @@ impl Context {
             None => Body::empty(),
         };
         let request = request.body(body).map_err(ServiceError::internal)?;
-        let (parts, body) = self.send(request).await.into_parts();
+        let (parts, body) = self.ask(request).await.into_parts();
         let body = body.collect().await.map_err(ServiceError::internal)?.to_bytes();
         if !parts.status.is_success() {
             return Err(ServiceError::from_answer(parts.status, &body));

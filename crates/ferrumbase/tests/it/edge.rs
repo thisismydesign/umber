@@ -122,8 +122,11 @@ async fn asks_for_a_token_or_a_key() {
         app.function("rust", Access::Session, |_| Router::new().route("/", any(async || "hi")))
     };
     let app = App::with(|config| config.edge_functions = Some(edge), native).await;
-    for name in ["deno", "rust"] {
-        asks_for_credentials(&app, &format!("/functions/v1/{name}")).await;
+    // Only on Deno does a function answer browsers itself.
+    for (name, options) in [("deno", StatusCode::OK), ("rust", StatusCode::UNAUTHORIZED)] {
+        let path = format!("/functions/v1/{name}");
+        asks_for_credentials(&app, &path).await;
+        assert_eq!(app.call("OPTIONS", &path).send().await.status, options);
     }
 }
 
@@ -143,7 +146,6 @@ async fn asks_for_credentials(app: &App, path: &str) {
     assert_eq!(key(SECRET_KEY).await.0, 200);
     let neither = app.call("GET", path).send().await;
     assert_eq!(refusal(&neither), (401, "UNAUTHORIZED_NO_AUTH_HEADER".into()));
-    assert_eq!(app.call("OPTIONS", path).send().await.status, StatusCode::OK);
 }
 
 #[tokio::test]

@@ -2,14 +2,18 @@
 //! time, and to their end when the server stops.
 
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
+use futures_util::FutureExt;
+use http_body_util::BodyExt;
 use tokio::time::{timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -42,7 +46,24 @@ struct Mounted {
 
 impl Work {
     pub fn begin(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let work = async {
+            if AssertUnwindSafe(work).catch_unwind().await.is_err() {
+                tracing::error!("work in the background failed");
+            }
+        };
         self.tasks.spawn(work.in_current_span());
+    }
+
+    /// Counts an answer as under way until it is out whole.
+    fn hold(&self, answer: Response) -> Response {
+        let under_way = self.tasks.token();
+        // Through this since it leaves the length of the body known.
+        answer.map(|body| {
+            Body::new(body.map_err(move |error| {
+                let _ = &under_way;
+                error
+            }))
+        })
     }
 
     /// Lets all of it finish, up to `deadline`. Nobody may call any more.
@@ -85,7 +106,7 @@ impl Native {
 
 async fn answer(State(mounted): State<Arc<Mounted>>, mut request: Request, next: Next) -> Response {
     if mounted.access == Access::Session {
-        match mounted.gate.admit(&request) {
+        match mounted.gate.admit(request.headers()) {
             Ok(caller) => request.extensions_mut().insert(caller),
             Err(refusal) => return refusal.into_response(),
         };
@@ -98,7 +119,7 @@ async fn answer(State(mounted): State<Arc<Mounted>>, mut request: Request, next:
     // A caller who gives up does not stop a function half way.
     let answering = timeout(mounted.timeout, next.run(request)).instrument(span);
     match mounted.work.tasks.spawn(answering).await {
-        Ok(Ok(answer)) => answer,
+        Ok(Ok(answer)) => mounted.work.hold(answer),
         Ok(Err(_)) => {
             tracing::error!(function, "function stopped: it did not answer in time");
             let message = "Function did not answer in time";
@@ -114,7 +135,6 @@ async fn answer(State(mounted): State<Arc<Mounted>>, mut request: Request, next:
 
 #[cfg(test)]
 mod tests {
-    use axum::body::Body;
     use axum::routing::get;
     use tower::ServiceExt;
 

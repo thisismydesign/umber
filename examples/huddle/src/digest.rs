@@ -1,4 +1,4 @@
-//! What `supabase/functions/digest` does on Deno, in Rust: the same question, the same answer.
+//! What `supabase/functions/digest` does on Deno, in Rust.
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::State;

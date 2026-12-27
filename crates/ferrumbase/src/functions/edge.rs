@@ -11,7 +11,7 @@ use std::sync::{Arc, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::extract::Request;
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -126,7 +126,8 @@ impl Edge {
     pub async fn answer(&self, name: &str, request: Request) -> Option<Response> {
         let worker = self.workers.get(name)?;
         if worker.function.verify_jwt
-            && let Err(refusal) = self.gate.admit(&request)
+            && request.method() != Method::OPTIONS
+            && let Err(refusal) = self.gate.admit(request.headers())
         {
             return Some(refusal.into_response());
         }

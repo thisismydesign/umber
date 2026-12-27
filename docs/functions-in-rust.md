@@ -25,7 +25,7 @@ ferrumbase = { git = "https://github.com/thisismydesign/ferrumbase" }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 tracing = "0.1"
-tracing-subscriber = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Cargo does not take these over from a dependency, and without them REST answers wrongly in places.
 [patch.crates-io]
@@ -39,10 +39,13 @@ postrust-sql = { git = "https://github.com/thisismydesign/ferrumbase" }
 use axum::{Extension, Json, Router, extract::State, http::StatusCode, routing::post};
 use ferrumbase::{Access, Caller, Config, Context, Ferrumbase, sqlx};
 use serde_json::{Value, json};
+use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,postrust_core=warn,sqlx=warn"));
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let app = Ferrumbase::new(Config::from_env()?)?
         // Beside those in FERRUMBASE_FUNCTIONS_DIR, and before one of the same name.
         .function("hello", Access::Session, |context| {
@@ -81,10 +84,12 @@ It SHOULD be started with `MALLOC_TRIM_THRESHOLD_=131072`; see [what it needs](d
 | `verify_jwt = true`, the default | `Access::Session`, with the same refusals; who calls is in `Extension<Caller>`. The publishable key is enough, as on Deno: where somebody has to be signed in, check `caller.user_id()` |
 | `verify_jwt = false` | `Access::Public` |
 | `Deno.env.get("MINE")` | `context.secret("MINE")`, from `FERRUMBASE_FUNCTIONS_ENV_FILE`. Where `FERRUMBASE_FUNCTIONS_DIR` is set, also from `[edge_runtime.secrets]`, and from the directory's `.env` if no other file is named |
-| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEYS`, `SUPABASE_SECRET_KEYS` | `context.public_url`, `publishable_key`, `secret_key` |
+| `SUPABASE_URL` | `context.public_url` |
+| `SUPABASE_PUBLISHABLE_KEYS`, `SUPABASE_ANON_KEY` | `context.publishable_key` |
+| `SUPABASE_SECRET_KEYS`, `SUPABASE_SERVICE_ROLE_KEY` | `context.secret_key` |
 | `SUPABASE_DB_URL` | `context.begin(&Caller::service())`, on the server's own connections |
-| `createClient` with the caller's token, for data | `context.begin(&caller)` and SQL |
-| `createClient` for anything else | `context.send(request)` asks `/auth/v1`, `/rest/v1`, `/storage/v1` and the others, but no function, without a network. Its limits per address count this machine, unless the request has the caller's `ClientAddr` among its extensions; `create_user`, `mint_session`, `sign_object` and more for what is common |
+| `createClient` with the caller's token, for data | `context.begin(&caller)` and SQL, in a transaction: nothing is kept without `commit()` |
+| `createClient` for anything else | `context.send(request)` asks `/auth/v1`, `/rest/v1`, `/storage/v1` and the others, but no function, without a network. The request brings its `apikey`, and `Authorization` to act for a user. Its limits per address count this machine, unless the request has the caller's `ClientAddr` among its extensions; `create_user`, `mint_session`, `sign_object` and more for what is common |
 | `EdgeRuntime.waitUntil(promise)` | `context.wait_until(future)` |
 | `fetch` | A client from crates.io, such as `reqwest` |
 | `console.log` | `tracing::info!`, which names the function, but for what runs in a thread or task that the handler started itself |
@@ -93,9 +98,10 @@ As on Deno, a function goes on when its caller leaves, has `FERRUMBASE_FUNCTIONS
 
 What to watch for:
 
+- A transaction holds one of `FERRUMBASE_MAX_CONNECTIONS`, which all requests share. It MUST NOT stay open while the function waits for something else, such as another site.
 - Code that computes or blocks for long MUST go to `tokio::task::spawn_blocking`: other requests share its thread, and nothing stops it after five seconds. Nothing stops it there either, and the process does not end before it, so it MUST end by itself.
 - axum takes bodies of up to 2 MB as `Json`, `Bytes` or `String`; `DefaultBodyLimit` changes that. `Json` also wants the content type to be named, which `request.json()` does not.
-- Work in the background has no limit of 400 seconds. It ends with the server, which waits for it for nine tenths of `FERRUMBASE_SHUTDOWN_GRACE`, and there is no `beforeunload`.
+- Work in the background has no limit of 400 seconds. It ends with the server, which waits for it as long as `FERRUMBASE_SHUTDOWN_GRACE` allows, and there is no `beforeunload`.
 - A WebSocket ends without a word when the server stops, and nothing waits for what its task does but for `wait_until`.
 - A request that does not arrive whole in time gets the function's `504`, not `408`.
 - A state in the `Router` lasts as long as the server, and all requests share it.

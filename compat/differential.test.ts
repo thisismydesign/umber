@@ -757,6 +757,38 @@ compare(
   ],
   () => careful,
 );
+compare(
+  "passes over nothing",
+  [
+    "/veiled?_id=eq.2",
+    {
+      path: "/veiled?_nope=eq.2",
+      wording: "names the column without its table",
+    },
+    "/rpc/unveiled?_id=eq.2",
+    "/rpc/unveiled?_id=gt.1&select=_note&order=_id.desc",
+    "/veiled?select=_id&select=_note&order=_id",
+    "/veiled?order=_note.desc&order=_id",
+    "/veiled?order=_id&limit=1&limit=2",
+    "/veiled?order=_id&limit=2&limit=1",
+    "/veiled?order=_id&offset=1&offset=2",
+    { path: "/veiled?columns=_id&columns=_id,_note", body: { _id: 10, _note: "x" } },
+    {
+      path: "/veiled?on_conflict=_id&on_conflict=_note",
+      body: { _id: 10 },
+      headers: { Prefer: "resolution=merge-duplicates" },
+    },
+    "/rpc/count_to?n=5&limit=2&offset=1",
+    { path: "/rpc/its_settings", body: {} },
+    ...["text/plain", "application/x-other"].map((type) => ({
+      path: "/veiled",
+      headers: { "Content-Type": type },
+      body: '{"_id": 9}',
+    })),
+    "/veiled?order=_id",
+  ],
+  () => careful,
+);
 test("asks about columns and embedded resources of a function's rows, which PostgREST cannot", async () => {
   const path = `/rpc/of_mood?wanted=happy&select=id,${HELPED}(name)&or=(id.eq.2,deputy.not.is.null)`;
   assert.deepEqual((await ask(ours, { path })).body, [{ id: 1, deputy: { name: "Same" } }]);

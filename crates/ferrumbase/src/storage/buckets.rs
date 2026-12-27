@@ -126,7 +126,8 @@ pub async fn create(
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
     let name = super::required(&body, "name")?;
-    let id = body["id"].as_str().unwrap_or(name);
+    let id = super::text(&body, "id")?.unwrap_or(name);
+    plain(&body)?;
     check_bucket_name(id)?;
     let mut tx = storage.begin(&caller, "storage.bucket.create").await?;
     sqlx::query(
@@ -136,9 +137,9 @@ pub async fn create(
     .bind(id)
     .bind(name)
     .bind(caller.user_id())
-    .bind(body["public"].as_bool().unwrap_or(false))
+    .bind(super::switch(&body, "public")?.unwrap_or(false))
     .bind(size(&body["file_size_limit"])?)
-    .bind(strings(&body["allowed_mime_types"]))
+    .bind(mime_types(&body)?)
     .execute(&mut *tx)
     .await
     .map_err(|e| match StorageError::from(e) {
@@ -156,6 +157,7 @@ pub async fn update(
     body: Body,
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
+    plain(&body)?;
     let mut tx = storage.begin(&caller, "storage.bucket.update").await?;
     // A field left out keeps its value; one sent as null is cleared.
     let updated = sqlx::query(
@@ -167,11 +169,11 @@ pub async fn update(
          where id = $1",
     )
     .bind(id)
-    .bind(body["public"].as_bool())
+    .bind(super::switch(&body, "public")?)
     .bind(body.get("file_size_limit").is_some())
     .bind(size(&body["file_size_limit"])?)
     .bind(body.get("allowed_mime_types").is_some())
-    .bind(strings(&body["allowed_mime_types"]))
+    .bind(mime_types(&body)?)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() == 0 {
@@ -221,9 +223,24 @@ pub async fn empty(
     Ok(message("Successfully emptied"))
 }
 
-fn strings(value: &Value) -> Option<Vec<String>> {
-    let items = value.as_array()?.iter();
-    Some(items.filter_map(|item| item.as_str().map(str::to_owned)).collect())
+/// That a bucket is asked for of the one kind there is.
+fn plain(body: &Value) -> Result<(), StorageError> {
+    if body.get("lifecycle_configuration").is_some() {
+        return Err(StorageError::unsupported("Removing objects by age"));
+    }
+    match super::text(body, "type")? {
+        None | Some("STANDARD") => {}
+        Some(_) => return Err(StorageError::unsupported("A bucket of another type than STANDARD")),
+    }
+    match super::text(body, "versioning_status")? {
+        None | Some("DISABLED" | "SUSPENDED") => Ok(()),
+        Some(_) => Err(super::versions()),
+    }
+}
+
+fn mime_types(body: &Value) -> Result<Option<Vec<&str>>, StorageError> {
+    let given = !body["allowed_mime_types"].is_null();
+    given.then(|| super::texts(body, "allowed_mime_types")).transpose()
 }
 
 /// Bytes, as a number or as text such as `"5MB"`; units are decimal, as Supabase reads them.

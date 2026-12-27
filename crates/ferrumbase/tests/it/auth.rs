@@ -374,6 +374,10 @@ async fn makes_links_for_people_new_and_known() {
     let new = make(new).await.json();
     assert_eq!(new["user_metadata"]["n"], 1);
     assert_eq!(app.sign_in("bob@x.test").await["error_code"], "email_not_confirmed");
+    let again = json!({ "type": "signup", "email": "bob@x.test", "password": PASSWORD, "data": { "m": 2 } });
+    let new = make(again).await.json();
+    assert_eq!(new["user_metadata"]["m"], 2);
+    assert_eq!(new["user_metadata"]["n"], 1);
     let code = json!({ "type": "signup", "email": "bob@x.test", "token": new["email_otp"] });
     assert_eq!(app.auth("/verify", code).await.status, StatusCode::OK);
     assert!(app.sign_in("bob@x.test").await["access_token"].is_string());
@@ -628,4 +632,61 @@ async fn limits_a_whole_site_too() {
     }
     assert_eq!(ask("2001:db8:1:99::1".into()).await, 429);
     assert_eq!(ask("2001:db8:2:99::1".into()).await, 403);
+}
+
+#[tokio::test]
+async fn refuses_what_it_would_have_to_pass_over() {
+    let app = App::start().await;
+    let ada = app.new_user("ada@x.test").await;
+    let ada = format!("/users/{}", text(&ada["id"]));
+    let bad = refused(400, "validation_failed");
+    let both = json!({ "email": "a@x.test", "password": PASSWORD, "password_hash": "$2a$x" });
+    let elsewhere = json!({ "email": "a@x.test", "aud": "other" });
+    for (method, path, body, expected) in [
+        ("POST", "/users", both, bad.clone()),
+        ("POST", "/users", elsewhere, refused(501, "not_supported")),
+        ("POST", "/users", json!([1]), refused(400, "bad_json")),
+        ("PUT", &ada, json!({ "password": "" }), refused(422, "weak_password")),
+        ("PUT", &ada, json!({ "email_confirm": "true" }), refused(400, "bad_json")),
+        ("PUT", &ada, json!({ "user_metadata": "x" }), refused(400, "bad_json")),
+        // It once removed for good.
+        ("DELETE", &ada, json!({ "should_soft_delete": "true" }), refused(400, "bad_json")),
+        ("GET", &ada, Value::Null, refused(200, "")),
+        ("GET", "/users?sort=email", json!({}), bad.clone()),
+        ("GET", "/users?sort=created_at%20up", json!({}), bad),
+    ] {
+        let answer = app.admin(method, path, body.clone()).await;
+        assert_eq!(refusal(&answer), expected, "{method} {path} {body}");
+    }
+    let session = app.sign_in("ada@x.test").await;
+    let token = text(&session["access_token"]);
+    let own = json!({ "app_metadata": { "role": "admin" } });
+    assert_eq!(refusal(&app.me("PUT", token, own).await), refused(403, "not_admin"));
+    let empty = app.me("PUT", token, json!({ "password": "" })).await;
+    assert_eq!(refusal(&empty), refused(422, "weak_password"));
+    for (audience, status) in [("authenticated", 200), ("other", 501)] {
+        let call = app.call("GET", "/auth/v1/user").token(token).header("x-jwt-aud", audience);
+        assert_eq!(call.send().await.status, status);
+    }
+}
+
+#[tokio::test]
+async fn sorts_users_and_finds_them_by_name() {
+    let app = App::start().await;
+    for (name, full) in [("a", "Ada L"), ("b", "Bo")] {
+        let body =
+            json!({ "email": format!("{name}@x.test"), "user_metadata": { "full_name": full } });
+        app.admin("POST", "/users", body).await;
+    }
+    for (query, first, count) in [
+        ("sort=created_at%20ASC", "a@x.test", 2),
+        ("sort=created_at%20desc", "b@x.test", 2),
+        ("sort=created_at", "b@x.test", 2),
+        ("filter=ada", "a@x.test", 1),
+    ] {
+        let answer = app.admin("GET", &format!("/users?{query}"), json!({})).await;
+        let users = answer.json()["users"].as_array().unwrap().clone();
+        assert_eq!((text(&users[0]["email"]), users.len()), (first, count), "{query}");
+        assert!(answer.header("link").contains(&query.replace("%20", "+")[..4]), "{query}");
+    }
 }

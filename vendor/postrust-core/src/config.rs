@@ -1027,6 +1027,9 @@ pub struct RoleSettings {
     pub isolation_level: Option<IsolationLevel>,
     /// Statement timeout in milliseconds
     pub statement_timeout: Option<u64>,
+    /// Ferrumbase: what else the role sets, by name.
+    #[serde(default)]
+    pub settings: Vec<(String, String)>,
 }
 
 /// Transaction isolation levels.

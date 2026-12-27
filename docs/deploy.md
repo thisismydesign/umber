@@ -75,6 +75,8 @@ WantedBy=multi-user.target
 
 ## Variables
 
+A `FERRUMBASE_…` variable that the server does not know, or that does nothing without another that is not set, stops it at start. Empty ones do not count.
+
 | Variable | Default | |
 | --- | --- | --- |
 | `DATABASE_URL` | required | Logs in as `authenticator`. `migrate` gives the service roles this password |
@@ -85,11 +87,11 @@ WantedBy=multi-user.target
 | `FERRUMBASE_LISTEN` | `127.0.0.1:8000` | |
 | `FERRUMBASE_PUBLIC_URL` | `http://127.0.0.1:8000` | Where clients reach the server |
 | `FERRUMBASE_SITE_URL` | `http://localhost:3000` | The web app |
-| `FERRUMBASE_REDIRECT_URLS` | | Other addresses auth links may return to; a trailing `*` matches the rest |
-| `FERRUMBASE_AUTH_URL`, `FERRUMBASE_REST_URL` | | GoTrue and PostgREST, when they answer instead of this process |
+| `FERRUMBASE_REDIRECT_URLS` | | Other addresses auth links may return to; a trailing `*`, after the host's slash, matches the rest. One anywhere else stops the server |
+| `FERRUMBASE_AUTH_URL`, `FERRUMBASE_REST_URL` | | GoTrue and PostgREST, when they answer instead of this process. The variables here for Auth, or for REST, are then without effect: theirs count |
 | `FERRUMBASE_FUNCTIONS` | | `name=http://127.0.0.1:9000,…`: functions served by other processes |
 | `FERRUMBASE_FUNCTIONS_DIR` | | A `supabase/functions` directory for Deno to run |
-| `FERRUMBASE_FUNCTIONS_ENV_FILE` | its `.env` | Secrets for those functions, `NAME=value` |
+| `FERRUMBASE_FUNCTIONS_ENV_FILE` | its `.env` | Secrets for those functions, `NAME=value`, in place of the `.env` files there: one for all, and in a function's own directory one for it alone |
 | `FERRUMBASE_DENO` | `deno` | The program itself, not a version manager's stand-in |
 | `FERRUMBASE_FUNCTIONS_TIMEOUT` | `150` | Seconds a function may take to begin its answer |
 | `FERRUMBASE_FUNCTIONS_IDLE` | `60` | Seconds a function nobody calls keeps its process |

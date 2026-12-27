@@ -1,5 +1,7 @@
 # Compatibility
 
+Every request for something this server does not do fails and says so, as does a setting. What Supabase itself passes over may be passed over here too. Where this server does a thing in another way, [Differences](#differences) tells.
+
 Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19, Realtime 2.147.1, pg_graphql 1.6.2, postgres-meta 0.100.0. `compat/` holds the tests.
 
 ## Auth
@@ -31,6 +33,7 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `FERRUMBASE_JWT_KEYS` |
 | Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `send_sms`, `before_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
 | Hook `after_user_created` | refused at start |
+| Another audience than `authenticated` (`X-JWT-AUD`, `aud`) | `501` |
 | Other providers, changing them while the server runs (`admin.customProviders`), an invitation accepted with one, an administrator changing a second factor | refused |
 | Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `FERRUMBASE_SMS_PROVIDER`, else refused |
 | Other applications that sign people in with this server, once they agree: OAuth 2.1 with PKCE, OpenID Connect, discovery, refresh, userinfo; `auth.oauth.*`, `auth.admin.oauth.*`, and applications that enter themselves; `client_id` in their tokens | off unless `FERRUMBASE_OAUTH_SERVER_ENABLED`; see [Deploy](deploy.md#other-applications) |
@@ -49,7 +52,9 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | PostgREST's error codes and statuses; PostgreSQL's errors in its own words | yes |
 | OpenAPI 2 description, equal to PostgREST's | yes |
 | Schema reload when the schema changes, or on `notify pgrst` | yes |
-| Aggregates | refused, as Supabase's default has it |
+| Aggregates | refused, as Supabase's default has it, unless `pgrst.db_aggregates_enabled` is on |
+| `alter role authenticator set pgrst.…`: `db_pre_request`, `db_max_rows`, `db_aggregates_enabled`, `db_extra_search_path` | yes; `db_pre_request` goes before GraphQL and the description too. With any other REST answers `501`, naming it |
+| What a role has set (`alter role … set`), and a function's own time limit and isolation | yes |
 
 ## GraphQL
 
@@ -79,7 +84,7 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 | SQL with parameters and time limits, at `/pg/query` | yes |
 | `/pg/generators/typescript` | yes |
 | `/pg/query/format`, `parse` and `deparse`; types for Go, Swift, Python and Dart | `501` |
-| `X-Connection-Encrypted`, which names another database | `501` |
+| `X-Connection-Encrypted`, which names another database, and `X-Pg-Application-Name` | `501` |
 
 ## Dashboard
 
@@ -99,8 +104,8 @@ A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, inst
 | Resumable uploads, as `tus-js-client` and Uppy send them, with a session, a key or a signed upload link | yes |
 | `listV2`: pages by cursor, folders, order | yes |
 | S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts | yes |
-| S3's versions, tags, ACLs, encryption, lifecycles, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts | `501` |
-| AVIF output, `gravity`, resumable uploads of unknown length or put together from parts, `exactMatch` in `listV2`, versioning, analytics and vector buckets, `purgeCache` | `501` |
+| S3's versions, tags, ACLs, encryption, lifecycles, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts, checksums other than MD5 in `Content-MD5`, CRC32, CRC32C, CRC64NVME, SHA1 and SHA256 | `501` |
+| AVIF output, `gravity`, resumable uploads of unknown length or put together from parts, `exactMatch`, versions (`versionId`, `versioningStatus`, `noncurrentVersions`), lifecycles, analytics and vector buckets, `purgeCache`, `x-robots-tag` other than `none` | `501` |
 
 ## Realtime
 
@@ -108,6 +113,7 @@ A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, inst
 | --- | --- |
 | Channels over WebSocket, both of the client's protocols; heartbeat, new access tokens, expiry | yes |
 | Broadcast, JSON and binary, to the others or to everyone, acknowledged or not; over HTTP, one or several | yes |
+| Keeping a broadcast that is sent over HTTP (`persist`) | `501` |
 | Presence: state, changes, several devices under a key | yes |
 | Private channels: policies on `realtime.messages`, `realtime.topic()`, per extension, asked at join and for each new token | yes |
 | Broadcasts from the database: `realtime.send`, `send_binary`, `broadcast_changes`; replay; `replication_ready` | yes |
@@ -121,9 +127,9 @@ A `supabase/functions` directory runs as it is, on a Deno beside this server; Ed
 | --- | --- |
 | `Deno.serve`, `serve` of the standard library, `export default { fetch }`, `node:http` and what builds on it, such as Express | yes |
 | Any other way to listen, such as `node:net`, on every address | refused |
-| `config.toml`: `enabled`, `verify_jwt`, `import_map`, `entrypoint`, `static_files`, `[edge_runtime.secrets]`; other keys of a function are refused | yes |
+| `config.toml`: `enabled`, `verify_jwt`, `import_map`, `entrypoint`, `static_files`; `[edge_runtime]`: `enabled`, `secrets`. Other keys of either are refused, as are `policy = "oneshot"`, Deno 1, `encrypted:` secrets, and an `import_map.json` or `package.json` of a function's own that nothing names | yes |
 | `deno.json`, `deno.lock`, `import_map.json`, `_shared`; imports from npm, JSR and URLs | yes |
-| The variables Supabase sets, and secrets from an env file | yes |
+| The variables Supabase sets, and secrets from an env file, for all or in a function's own directory | yes |
 | Streaming, WebSockets, `EdgeRuntime.waitUntil`, `beforeunload` | yes |
 | `Supabase.ai` | refused |
 
@@ -141,8 +147,9 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 | `supabase_vault`: `vault.create_secret`, `update_secret`, `decrypted_secrets` | with `FERRUMBASE_ENCRYPTION_KEYS`, else refused |
 | `pgjwt`: `sign`, `verify` and the rest, in the schema `extensions` | yes |
 | `create extension`, `alter extension` and `comment on extension` for these in a migration, also within a `do $$` block, where PostgreSQL does not have them | left out, and `migrate` says so; not what `execute` is given as a text. `pg_extension` does not list them |
+| `drop extension if exists` for these | `migrate` stops at `pg_cron`, `pgmq`, `supabase_vault` and `pg_graphql`, which would go on working, and names what does the same. `pg_net` and `pgjwt` do nothing by themselves; it says that they stay |
 | Extensions that Supabase's PostgreSQL has and others do not, such as `vector` and `postgis` | with a PostgreSQL that has them; see [Deploy](deploy.md#extensions) |
-| `@reboot`, jobs in another database, partitioned queues | refused |
+| `@reboot`, jobs in another database or on another server, partitioned queues | refused |
 | `net.worker_restart`, `net.wait_until_running`, `net.check_worker_is_up`: there is no worker in the database | not there |
 
 ## Differences
@@ -158,6 +165,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - A finished resumable upload is remembered for an hour, less if the caller finishes over a hundred, and `HEAD` no longer tells its metadata. Asked for again it answers success, where Supabase says `409` without `x-upsert`.
 - An object that was uploaded resumably has an `ETag` of its version, not a digest.
 - S3 is off until a key pair is set. Requests that ask for something not done here, such as a `Content-Disposition` to keep, are refused with `501`. Supabase passes over most: it writes over an object in spite of `If-None-Match: *`, and answers `GetBucketAcl` with a listing.
+- S3 checks the checksums it is sent and keeps none, so `ChecksumMode` and `ChecksumAlgorithm`, which clients send by themselves, bring none in the answer.
 - An S3 session is signed with a publishable key, where Supabase takes the older `anon` key, and with any access key ID, where Supabase wants the project's reference. An unknown key ID is `InvalidAccessKeyId`, not `AccessDenied`.
 - An S3 request must sign its `Host` and all its `x-amz-` headers, and be made within 15 minutes of the server's clock.
 - An S3 client that says nothing for a minute is cut off, and what is said of an object there may come to 8 KiB, as may the metadata of a resumable upload. Of an object that has more, S3 tells what fits and counts the rest in `x-amz-missing-meta`.
@@ -194,17 +202,17 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - A function that returns one value runs, then answers `406` when asked for CSV; PostgREST answers the value.
 - An upsert takes the right to read the primary key, also when `on_conflict` names other columns.
 - A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).
-- Of a function's rows, a filter on a column whose name begins with `_` is taken for an argument and does not filter.
 - `in` works on a column that holds a list, and quotes within a quoted value of `or` need no backslash; PostgREST refuses both.
 - Changing or removing rows with `limit` or `offset` cuts what is answered, not what is changed. A tree over an embedded resource (`kids.or=…`) chooses among what is embedded; on a write PostgREST asks it of the rows written, and changes fewer. A computed column neither filters a write nor comes within an embedded resource.
 - Names in quotes that hold a comma, a point, a bracket or a quote are refused in `order`.
 - A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
 - `or` over an embedded resource and a column together also works on the rows of a function, where PostgREST fails.
 - `is.null` on an embedded resource of which only `count` is selected finds the rows that have none; PostgREST finds that a count is always there.
-- A value with a NUL in it is refused, and in a name it is a `503`; PostgREST cuts it off there. Columns whose names begin with `pgrst_` are not answered beside an embedded resource. A write with an empty `select=` answers whole rows, PostgREST the key.
+- A value with a NUL in it is refused, and in a name it is a `503`; PostgREST cuts it off there. Columns named `pgrst_join_…`, `pgrst_where_…`, `pgrst_order_…`, `pgrst_spread_…`, `pgrst_location_…`, `pgrst_parent_row` or `pgrst_inserted` are refused beside an embedded resource and in what a write returns. A write with an empty `select=` answers whole rows, PostgREST the key.
 - `!inner` with a page of its own keeps the rows whose page is empty.
 - JSON within CSV is written without spaces.
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token. Status and code agree.
+- `response.headers` and `response.status` count for nothing in what GraphQL calls, and a role's `default_transaction_isolation` only for REST.
 - GraphQL shows the schemas in `FERRUMBASE_SCHEMAS`, not those on a search path.
 - A GraphQL request is refused when it asks for too much: 10,000 fields, 500 collections and records, 1.6 MB of SQL, or so much of each as adds up to that, also by repeating fragments and variables. So is one with a query of more than 200 kB, more than 100,000 values, or 65,535 in one change, fragments that lead to others 100 times over, or an answer of more than 32 MB. Depth ends at 32 on both.
 - Where a role may not read a table's primary key, GraphQL offers no `nodeId`, and refuses cursors. pg_graphql fails.
@@ -217,6 +225,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - `graphql_public.graphql` within SQL answers with an error that says where GraphQL is: at `/graphql/v1`.
 - Types are those the CLI writes, also at `/pg/generators/typescript`: not formatted, and with columns of views that cannot be null as such, which postgres-meta 0.100.0 does not do. Names beyond ASCII may come in another order.
 - Without a login of its own `/pg` leaves out schemas, tables and columns that `service_role` may not use. It still tells of functions with their source, views, policies and indexes, since PostgreSQL's catalog is open to every role.
+- `limit=0` gives an empty list at `/pg`; postgres-meta gives some lists whole, tables among them.
 - `/pg/indexes` has every index with its own definition; postgres-meta leaves most out and mixes up those of one name. Triggers on `TRUNCATE` are there too. A foreign table that does not exist is `404`.
 - A change through `/pg` and the answer to it are one transaction. Names with quotes and spaces work everywhere, where postgres-meta fails on some, and an identity column stays as it was unless told otherwise.
 - An answer of `/pg/query` ends at 32 MB, though a single row is read whole before that is known; postgres-meta's ends at 2 GB. Times are said in UTC.
@@ -229,6 +238,8 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - Mail templates come from files, not URLs, and know `if`, `else`, `eq`, `ne`, `and`, `or` and `not`. Anything else, an unknown name, a condition in a comment, or a value inside a script, a style or an unquoted attribute stops the server at start. GoTrue sends its default, leaves the name empty, or escapes for the script.
 - Values in a mail's subject are written as they are; GoTrue escapes them as HTML. A list or an object in a mail is written as JSON.
 - The hourly limit on mail also holds when addresses confirm themselves. Signing up as someone unconfirmed is then refused; GoTrue opens a session without checking the password.
+- A field of another type than Auth knows it by is `400`, `bad_json`, as in GoTrue, and in Storage `InvalidRequest`. The JSON of a refusal has its older shape (`error_code`) whatever `X-Supabase-Api-Version` asks for; auth-js reads both.
+- `current_password` in `updateUser` is not checked, as in GoTrue unless its settings say so.
 - `/magiclink`, which clients no longer call, answers as `/otp` does.
 - Changing a password or an address, by its owner or an administrator, ends a change of address that was asked for before, and a PKCE code that nobody traded yet; signing out everywhere ends the code too. GoTrue leaves the code, and with a new password the change, so that whoever asked, from a session since ended, may still get the account.
 - A change of address takes both agreements also when addresses confirm themselves, unless `FERRUMBASE_MAIL_DOUBLE_CONFIRM` is off; GoTrue then takes either one.
@@ -298,7 +309,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
   - A type in a schema of which `service_role` has no `usage` is told as text. When a table with row security is in such a schema, or its key of such a type, clients are told of each change that they may have missed one.
   - As in the reference: policies are asked about the row as it is by then, so a row that is gone again is told to nobody, and an earlier state of one that has become visible is told. Every subscriber hears the key of a deleted row; a filter is applied to all that was known of it, so with `replica identity full` somebody can find out by filters what a deleted row held. `truncate` is not told.
 - Policies see `request.headers` empty.
-- `persist` on an HTTP broadcast is ignored, as the reference's default has it.
+- Broadcasts of clients are not kept in `realtime.messages`, also where the reference would (`broadcast.persist`): that takes a setting of its project, off by default. `log_level` on the socket's address changes nothing.
 - An Edge Function has a process, not an isolate: requests share its memory while it runs, and 256 MB of heap.
 - Its files are real. It reads the functions' directory and writes only where `Deno.makeTempFile` does; `/tmp/name` is refused.
 - It may not run programs or load libraries. Supabase words that refusal differently, and stops `Deno.env.set`, which works here.
@@ -310,8 +321,8 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - `request.signal` aborts when the caller leaves while the answer is going out, not also when it is out.
 - Background work may go on for 400 seconds after the last request, or until its place is needed; then come `beforeunload` and five seconds. When the server stops, a function has the time `FERRUMBASE_SHUTDOWN_GRACE` says, in which it still reaches this server, but no other function.
 - `Authorization` counts only as `Bearer <token>`, and a user's token does not count as `apikey`. Unsupported algorithms, future tokens and an empty header are refused with another code of `401`.
-- In the env file, `$NAME` stays as written.
 - A job runs inside a function of its owner's, so it cannot do what a function cannot: `VACUUM`, `CREATE INDEX CONCURRENTLY`, `BEGIN` and `COMMIT`, in a procedure too, `SET ROLE`. It fails and says so in `cron.job_run_details`; a table is vacuumed by PostgreSQL itself. Inside a job `current_user` is the owner, `session_user` is not.
+- `migrate` finds statements about extensions in SQL and in `do $$` blocks, not in what `execute` is given as a text: a `drop extension if exists` there drops nothing, and PostgreSQL says so in a notice only.
 - A migration's job has the rights of who runs `migrate`, a superuser, where Supabase's `postgres` is none.
 - A job that comes due several times while it runs follows once, not as often. At most eight run at a time, 32 with pg_cron.
 - Reading `net._http_response` takes `postgres` or `service_role`; pg_net lets everyone. The names of an answer's headers are in lower case.

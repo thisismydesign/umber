@@ -114,6 +114,13 @@ describe("broadcast", () => {
     assert.equal(sent.status, 202);
     assert.deepEqual([(await next()).payload, (await next()).payload], [{ n: 2 }, { n: 2 }]);
 
+    const id = randomUUID();
+    await http(path, { key: SECRET_KEY, json: { messages: [{ ...message, id }] } });
+    assert.equal((await next()).meta.id, id);
+    const kept = await http(`${path}/${room}/events/e?persist=true`, { json: {} });
+    assert.equal(kept.status, 422);
+    assert.deepEqual(kept.body, { errors: { persist: ["can only be used on private channels"] } });
+
     const refused = await http(path, { json: { messages: [message, { topic: room, event: 4 }] } });
     assert.equal(refused.status, 422);
     const problems = { event: ["is invalid"], payload: ["can't be blank"] };

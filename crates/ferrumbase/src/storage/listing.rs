@@ -160,37 +160,24 @@ pub async fn list(
     body: Body,
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
-    for unknown in ["exactMatch", "noncurrentVersions", "deleteMarkers"] {
-        let harmless = matches!(&body[unknown], Value::Null | Value::Bool(false));
-        if !harmless && body[unknown] != "exclude" {
-            return Err(StorageError::unsupported(&format!("Listing with {unknown}")));
-        }
-    }
-    let limit = match &body["limit"] {
-        Value::Null => PAGE,
-        limit => match limit.as_u64() {
-            Some(limit @ 1..) => limit.min(PAGE as u64) as usize,
-            _ if !limit.is_i64() => {
-                return Err(StorageError::invalid("body/limit must be integer"));
-            }
-            _ => return Err(StorageError::invalid("body/limit must be >= 1")),
-        },
-    };
+    super::list_only_the_current(&body)?;
+    let limit = super::number(&body, "limit", 1)?;
+    let limit = limit.map_or(PAGE, |limit| limit.min(PAGE as i64) as usize);
     let one_of = |name| {
         StorageError::invalid(format!(
             "body/sortBy/{name} must be equal to one of the allowed values"
         ))
     };
-    let from = match body["cursor"].as_str() {
+    let from = match super::text(&body, "cursor")? {
         Some(cursor) => Cursor::read(cursor)?,
         None => Cursor {
-            by: match body["sortBy"]["column"].as_str() {
+            by: match super::text(&body["sortBy"], "column")? {
                 None | Some("name") => Column::Name,
                 Some("created_at") => Column::Created,
                 Some("updated_at") => Column::Updated,
                 Some(_) => return Err(one_of("column")),
             },
-            descending: match body["sortBy"]["order"].as_str() {
+            descending: match super::text(&body["sortBy"], "order")? {
                 None | Some("asc") => false,
                 Some("desc") => true,
                 Some(_) => return Err(one_of("order")),
@@ -198,8 +185,8 @@ pub async fn list(
             ..Cursor::default()
         },
     };
-    let prefix = body["prefix"].as_str().unwrap_or_default();
-    let delimiter = if body["with_delimiter"] == true { "/" } else { "" };
+    let prefix = super::text(&body, "prefix")?.unwrap_or_default();
+    let delimiter = if super::switch(&body, "with_delimiter")? == Some(true) { "/" } else { "" };
     let operation = "storage.object.list_v2";
     let page = storage.page(&caller, operation, &bucket, (prefix, delimiter), from, limit).await?;
     let folder = |entry: &Entry| {

@@ -8,6 +8,8 @@ use tempfile::TempDir;
 
 use ferrumbase_testing::Database;
 
+use crate::factors::Log;
+
 #[tokio::test]
 async fn prepares_a_database_as_often_as_asked() {
     let database = Database::ready().await;
@@ -215,9 +217,18 @@ async fn applies_each_migration_once_and_all_or_nothing() {
     write("1_first.sql", "create table notes (id int); insert into notes values (1);");
     write("README.md", "not a migration");
     write("x_name.sql", "not a migration");
+    write("_name.sql", "not a migration");
 
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
+    let logging = tracing::subscriber::set_default(subscriber);
     let applied = migrate(&database.admin_url, directory.path()).await;
+    drop(logging);
     assert_eq!(names(applied.unwrap()), ["1_first", "2_second"]);
+    for passed_over in ["README.md", "x_name.sql", "_name.sql"] {
+        assert!(log.text().contains(&format!("Skipping migration {passed_over}:")));
+    }
     let again = migrate(&database.admin_url, directory.path()).await;
     assert!(again.unwrap().is_empty());
 
@@ -561,4 +572,41 @@ async fn says_which_file_it_cannot_read() {
     let nowhere = "postgres://nobody@127.0.0.1:1/none";
     let error = bootstrap(nowhere, &database.service_url).await.unwrap_err();
     assert!(error.to_string().starts_with("database: "));
+}
+
+#[tokio::test]
+async fn drops_no_extension_that_would_go_on_working() {
+    let database = Database::ready().await;
+    let apply = async |sql: &str| {
+        let directory = TempDir::new().unwrap();
+        fs::write(directory.path().join("1_drop.sql"), sql).unwrap();
+        migrate(&database.admin_url, directory.path()).await
+    };
+    let begins = "migration 1_drop, line 2: dropping";
+    let theirs = "is not supported by Ferrumbase, which does its work";
+    for (sql, name, more) in [
+        (
+            "\ndrop extension if exists pg_cron",
+            "pg_cron",
+            "; `drop schema cron cascade` takes its jobs away",
+        ),
+        (
+            "select 1;\nDROP EXTENSION IF EXISTS hstore, \"pgmq\" CASCADE;",
+            "pgmq",
+            "; `drop schema pgmq cascade` takes its queues away",
+        ),
+        (
+            "do $$ begin\ndrop extension if exists supabase_vault; end $$",
+            "supabase_vault",
+            "; `drop schema vault cascade` takes its secrets away",
+        ),
+        ("\ndrop extension if exists pg_graphql;", "pg_graphql", ""),
+    ] {
+        let refused = apply(sql).await.unwrap_err().to_string();
+        assert_eq!(refused, format!("{begins} {name} {theirs}{more}"));
+    }
+    // The CLI writes the first into what it finds different.
+    let applied =
+        apply("drop extension if exists \"pg_net\"; drop extension if exists pgjwt, pg_net;").await;
+    assert_eq!(applied.unwrap()[0].without, ["pg_net", "pgjwt"]);
 }

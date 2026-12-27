@@ -22,6 +22,7 @@ use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode
 use postrust_auth::{JwtCache, JwtConfig, JwtKeys};
 use postrust_core::api_request::parse_query_params;
 use postrust_core::api_request::query_params::parse_select;
+use postrust_core::db::DbError;
 use postrust_core::{AppConfig, SchemaCache};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -30,6 +31,7 @@ use tokio::sync::Notify;
 use crate::config::Config;
 use crate::db::{self, Caller};
 use crate::jwt::{Jwt, names_a_secret};
+use crate::seen::Seen;
 use schema::{Schema, Schemas};
 
 pub struct Rest {
@@ -124,8 +126,12 @@ impl Rest {
     }
 
     /// OpenAPI 2, as PostgREST describes itself. The gateway lets only a secret key ask.
-    async fn describe(&self, schema: &Schema) -> Result<Response, sqlx::Error> {
+    async fn describe(&self, schema: &Schema, seen: Seen) -> Result<Response, sqlx::Error> {
         let mut tx = db::begin_as(&self.pool, &Caller::service()).await?;
+        if schema.config.db_pre_request.is_some() {
+            let schemas = &schema.config.db_schemas;
+            seen.prepare(&mut tx, schemas).await?.ask_gate(&mut tx).await?;
+        }
         let description = openapi::describe(&mut tx, schema, &self.public_url).await?;
         let kind = "application/openapi+json; charset=utf-8";
         Ok(([(header::CONTENT_TYPE, kind)], description.to_string()).into_response())
@@ -140,10 +146,19 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
         });
         return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(body)).into_response();
     };
+    if let Some(refused) = &schema.refused {
+        let hint = "Reset it for the role authenticator, then notify pgrst, 'reload config'";
+        let body = json!({ "code": "0A000", "details": null, "hint": hint, "message": refused });
+        return (StatusCode::NOT_IMPLEMENTED, axum::Json(body)).into_response();
+    }
     if request.uri().path() == "/" && matches!(*request.method(), Method::GET | Method::HEAD) {
-        return rest.describe(&schema).await.unwrap_or_else(|error| {
-            tracing::error!(%error, "could not describe the schema");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        let seen = Seen::new(request.method(), request.uri(), request.headers());
+        return rest.describe(&schema, seen).await.unwrap_or_else(|error| {
+            let error = DbError::from(error);
+            if error.as_database().is_none() {
+                tracing::error!(%error, "could not describe the schema");
+            }
+            postrust_engine::error_response(error.into(), true).map(Body::from)
         });
     }
     let mut request = request;
@@ -183,9 +198,9 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
 /// PostgREST has stopped doing so.
 fn unreadable_select(uri: &Uri) -> Option<postrust_core::Error> {
     let query = uri.query().unwrap_or_default();
-    let mut pairs = url::form_urlencoded::parse(query.as_bytes());
-    let (_, select) = pairs.find(|(name, _)| name == "select")?;
-    parse_select(&select).err()
+    let pairs = url::form_urlencoded::parse(query.as_bytes());
+    let mut selects = pairs.filter(|(name, _)| name == "select");
+    selects.find_map(|(_, select)| parse_select(&select).err())
 }
 
 /// Whether a request's filters narrow the rows it is about, rather than what is embedded in them.
@@ -200,15 +215,10 @@ pub fn restricts_rows(uri: &Uri) -> Option<bool> {
 /// The query as the engine can read it, if it is not already.
 ///
 /// It takes the quotes the JavaScript client puts around each name in `columns`, and anybody may in `order`, for part of
-/// the name, and leaves out
-/// a filter on a column whose name begins with `_` without a word, unless that is quoted.
+/// the name.
 fn legible(uri: &Uri) -> Option<Uri> {
-    let query = uri.query().filter(|query| {
-        query.contains("columns=")
-            || query.contains("order=")
-            || query.split('&').any(|pair| pair.starts_with('_'))
-    })?;
-    let calls_function = uri.path().starts_with("/rpc/");
+    let query =
+        uri.query().filter(|query| query.contains("columns=") || query.contains("order="))?;
     let pairs = query.split('&').map(|pair| {
         if let Some(names) = pair.strip_prefix("columns=") {
             return format!("columns={}", without_quotes(names));
@@ -218,11 +228,7 @@ fn legible(uri: &Uri) -> Option<Uri> {
         {
             return format!("{of}={}", without_quotes_in_order(terms));
         }
-        let end = pair.find(['=', '-', '%', '.']).unwrap_or(pair.len());
-        match pair.starts_with('_') && !calls_function {
-            true => format!("%22{}%22{}", &pair[..end], &pair[end..]),
-            false => pair.to_owned(),
-        }
+        pair.to_owned()
     });
     format!("{}?{}", uri.path(), pairs.collect::<Vec<_>>().join("&")).parse().ok()
 }

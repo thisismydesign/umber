@@ -277,9 +277,9 @@ pub async fn copy(
     let contents = storage.files.open(from.0, from.1, source.version()).await?;
     let mut known = source.metadata.clone().unwrap_or_else(|| json!({}));
     let mut description = source.description();
-    if [json!(false), json!("false"), json!(0)].contains(&body["copyMetadata"]) {
+    if super::switch(&body, "copyMetadata")? == Some(false) {
         for name in ["mimetype", "cacheControl", "contentEncoding"] {
-            let Some(given) = body["metadata"][name].as_str() else { continue };
+            let Some(given) = super::text(&body["metadata"], name)? else { continue };
             known[name] = given.into();
             match name {
                 "mimetype" => description.mime = given.into(),
@@ -365,10 +365,13 @@ type Place<'a> = (&'a str, &'a str);
 
 /// Where a copy or move goes from and to.
 fn endpoints(body: &Value) -> Result<(Place<'_>, Place<'_>), StorageError> {
+    if !body["sourceVersionId"].is_null() {
+        return Err(super::versions());
+    }
     let bucket = required(body, "bucketId")?;
     let from = required(body, "sourceKey")?;
     let to = required(body, "destinationKey")?;
-    let to_bucket = body["destinationBucket"].as_str().unwrap_or(bucket);
+    let to_bucket = super::text(body, "destinationBucket")?.unwrap_or(bucket);
     for name in [bucket, to_bucket] {
         check_bucket_name(name)?;
     }
@@ -402,12 +405,7 @@ pub async fn remove(
     body: Body,
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
-    let names: Vec<&str> = body["prefixes"]
-        .as_array()
-        .ok_or_else(|| StorageError::invalid("body must have required property 'prefixes'"))?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
+    let names = super::texts(&body, "prefixes")?;
     let removed = storage.delete(&caller, DELETE, &bucket, &names).await?;
     Ok(Json(removed).into_response())
 }
@@ -469,6 +467,18 @@ pub async fn info(
     caller: Caller,
 ) -> Result<Response, StorageError> {
     let object = storage.find(&caller, "storage.object.info", &bucket, &name).await?;
+    Ok(described(&bucket, &object))
+}
+
+pub async fn info_public(
+    State(storage): Shared,
+    Path((bucket, name)): Located,
+) -> Result<Response, StorageError> {
+    let object = storage.find_public("storage.object.info_public", &bucket, &name).await?;
+    Ok(described(&bucket, &object))
+}
+
+fn described(bucket: &str, object: &Object) -> Response {
     let size = object.metadata.as_ref().map(|metadata| &metadata["size"]);
     let body = json!({
         "id": object.id,
@@ -484,7 +494,7 @@ pub async fn info(
         "last_modified": object.updated_at,
         "created_at": object.created_at,
     });
-    Ok(Json(body).into_response())
+    Json(body).into_response()
 }
 
 pub async fn sign(
@@ -495,6 +505,9 @@ pub async fn sign(
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
     let seconds = expires_in(&body)?;
+    if !body["versionId"].is_null() {
+        return Err(super::versions());
+    }
     let transform = match body.get("transform") {
         None => Transform::default(),
         Some(Value::Object(asked)) => {
@@ -518,12 +531,7 @@ pub async fn sign_many(
     if body.get("transform").is_some_and(|value| !value.is_null()) {
         return Err(StorageError::unsupported("Transforming several images at once"));
     }
-    let paths: Vec<&str> = body["paths"]
-        .as_array()
-        .ok_or_else(|| StorageError::invalid("body must have required property 'paths'"))?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
+    let paths = super::texts(&body, "paths")?;
     let mut tx = storage.begin(&caller, "storage.object.sign_many").await?;
     let readable: Vec<String> = sqlx::query_scalar(
         "select name from storage.objects where bucket_id = $1 and name = any($2)",
@@ -564,13 +572,21 @@ pub async fn list(
     body: Body,
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
+    super::list_only_the_current(&body)?;
     let mut folder = required(&body, "prefix")?.trim_matches('/').to_owned();
     if !folder.is_empty() {
         folder.push('/');
     }
     let sort = &body["sortBy"];
-    let descending = sort["order"].as_str() == Some("desc");
-    let order = match (sort["column"].as_str().unwrap_or("name"), descending) {
+    let descending = match super::text(sort, "order")? {
+        None | Some("" | "asc") => false,
+        Some("desc") => true,
+        Some(_) => {
+            let message = "body/sortBy/order must be equal to one of the allowed values";
+            return Err(StorageError::invalid(message));
+        }
+    };
+    let order = match (super::text(sort, "column")?.unwrap_or("name"), descending) {
         ("name", false) => "lower(name) collate \"C\"",
         ("name", true) => "lower(name) collate \"C\" desc",
         ("updated_at", false) => "id is not null, updated_at, name",
@@ -599,13 +615,16 @@ pub async fn list(
          )
          select to_json(entries) from entries order by {order} limit $4 offset $5"
     );
+    let limit = super::number(&body, "limit", 0)?.unwrap_or(100).min(1500);
+    let offset = super::number(&body, "offset", 0)?.unwrap_or(0);
+    let search = super::text(&body, "search")?.unwrap_or_default();
     let mut tx = storage.begin(&caller, "storage.object.list").await?;
     let entries: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(&bucket)
         .bind(&folder)
-        .bind(body["search"].as_str().unwrap_or_default())
-        .bind(body["limit"].as_i64().unwrap_or(100).clamp(0, 1500))
-        .bind(body["offset"].as_i64().unwrap_or(0).max(0))
+        .bind(search)
+        .bind(limit)
+        .bind(offset)
         .fetch_all(&mut *tx)
         .await?;
     Ok(Json(entries).into_response())
@@ -706,6 +725,7 @@ impl Storage {
         expires: Option<i64>,
         request: Request,
     ) -> Result<Response, StorageError> {
+        super::s3::check_conditions(request.headers(), "", object)?;
         let path = self.files.path(bucket, &object.name, object.version())?;
         let etag = object.etag();
         let unchanged = header(request.headers(), "if-none-match")
@@ -739,6 +759,7 @@ impl Storage {
     /// Takes a request's body as the target's new contents.
     async fn receive(&self, target: &Target<'_>, request: Request) -> Result<Uuid, StorageError> {
         let headers = request.headers();
+        check_robots(headers)?;
         let encoding = headers.get(header::CONTENT_ENCODING).map(|it| it.to_str());
         let encoding = content_encoding(encoding.map_or("", |it| it.unwrap_or("?")))?;
         // Of a form it is a little more than the file's, as Supabase has it.
@@ -771,6 +792,7 @@ impl Storage {
         let mut cache_control = "no-cache".to_owned();
         let mut user_metadata = None;
         let mut encoding = None;
+        let mut mime = String::new();
         while let Some(field) = form.next_field().await.map_err(|e| bad(&e))? {
             match (field.name(), field.file_name()) {
                 (Some("cacheControl"), None) => {
@@ -784,14 +806,20 @@ impl Storage {
                     let value = short_text(field).await?;
                     user_metadata = serde_json::from_str(&value).ok();
                 }
+                (Some("userMetadata"), None) => {
+                    let value = short_text(field).await?;
+                    user_metadata = user_metadata.or_else(|| serde_json::from_str(&value).ok());
+                }
+                (Some("contentType"), None) => mime = short_text(field).await?,
                 (Some("contentEncoding"), None) => {
                     encoding = content_encoding(&short_text(field).await?)?;
                 }
                 (_, None) => {}
                 (_, Some(_)) => {
-                    let mime = field.content_type().unwrap_or("application/octet-stream");
-                    let description =
-                        Description { mime: mime.into(), cache_control, encoding, user_metadata };
+                    if mime.is_empty() {
+                        mime = field.content_type().unwrap_or("application/octet-stream").into();
+                    }
+                    let description = Description { mime, cache_control, encoding, user_metadata };
                     let encoding = description.encoding.as_deref();
                     let shown = shown(&description.mime, length, encoding);
                     let contents = field.map_err(|e| StorageError::invalid(e.to_string()));
@@ -1017,6 +1045,14 @@ async fn short_text(
         }
     }
     Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// All that is served says `none`.
+pub fn check_robots(headers: &HeaderMap) -> Result<(), StorageError> {
+    match headers.get("x-robots-tag").is_none_or(|said| said == "none") {
+        true => Ok(()),
+        false => Err(StorageError::unsupported("An x-robots-tag other than none")),
+    }
 }
 
 pub fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

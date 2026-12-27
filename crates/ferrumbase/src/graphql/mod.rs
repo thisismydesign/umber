@@ -32,6 +32,7 @@ use tokio::sync::{Semaphore, oneshot};
 use crate::config::Config;
 use crate::db::{self, Caller};
 use crate::jwt::{Jwt, JwtError};
+use crate::seen::Seen;
 use catalog::Catalog;
 use compile::{Answer, Change, Param, Work};
 use document::{Document, Operation};
@@ -262,7 +263,9 @@ impl Graphql {
     async fn answer(&self, plan: Plan, caller: &Caller, seen: Seen) -> Result<String, Refusal> {
         let mut tx = db::begin_as(&self.pool, caller).await?;
         let started = Instant::now();
-        let limit = seen.prepare(&mut tx, &self.schemas).await?;
+        let prepared = seen.prepare(&mut tx, &self.schemas).await?;
+        prepared.ask_gate(&mut tx).await?;
+        let limit = prepared.limit;
         let mut data: Vec<(String, String)> = vec![];
         let mut errors = vec![];
         match plan {
@@ -419,56 +422,6 @@ async fn restrain(
     Ok(())
 }
 
-/// What functions and policies may read about the request.
-struct Seen {
-    method: Method,
-    path: String,
-    headers: Value,
-}
-
-impl Seen {
-    fn new(method: Method, uri: &Uri, headers: &HeaderMap) -> Self {
-        let headers = headers.iter().filter_map(|(name, value)| {
-            Some((name.as_str().to_owned(), Value::from(value.to_str().ok()?)))
-        });
-        Self { method, path: uri.path().into(), headers: Value::Object(headers.collect()) }
-    }
-
-    /// Settles names on the exposed schemas, and the time limit on the role's own, which `set role` does not bring.
-    async fn prepare(
-        &self,
-        db: &mut PgConnection,
-        schemas: &[String],
-    ) -> Result<Option<Duration>, sqlx::Error> {
-        let milliseconds: i64 = sqlx::query_scalar(
-            "with role as (
-               select substr(setting, length('statement_timeout=') + 1) as timeout
-               from pg_catalog.pg_roles, unnest(rolconfig) setting
-               where rolname = current_user and setting like 'statement_timeout=%'
-             ), settled as materialized (
-               select pg_catalog.set_config('search_path', $1, true), pg_catalog.set_config('request.method', $2, true),
-                 pg_catalog.set_config('request.path', $3, true), pg_catalog.set_config('request.headers', $4, true),
-                 pg_catalog.set_config('statement_timeout', coalesce((select timeout from role), current_setting('statement_timeout')), true)
-             )
-             select (extract(epoch from current_setting('statement_timeout')::interval) * 1000)::bigint
-             from settled",
-        )
-        .bind(search_path(schemas))
-        .bind(self.method.as_str())
-        .bind(&self.path)
-        .bind(self.headers.to_string())
-        .fetch_one(db)
-        .await?;
-        Ok(u64::try_from(milliseconds).ok().filter(|limit| *limit > 0).map(Duration::from_millis))
-    }
-}
-
-fn search_path(schemas: &[String]) -> String {
-    let quoted = schemas.iter().map(String::as_str).chain(["extensions"]);
-    let quoted = quoted.map(|name| format!("\"{}\"", name.replace('"', "\"\"")));
-    quoted.collect::<Vec<_>>().join(", ")
-}
-
 /// A request's body.
 struct Asked {
     query: Option<String>,
@@ -513,7 +466,7 @@ async fn answer(
             return refuse(StatusCode::UNAUTHORIZED, "PGRST301", message);
         }
     };
-    let seen = Seen::new(method, &uri, &headers);
+    let seen = Seen::new(&method, &uri, &headers);
     let kind = [(header::CONTENT_TYPE, "application/json; charset=utf-8")];
     match graphql.run(body, &caller, seen).await {
         Some(answer) => (kind, answer).into_response(),

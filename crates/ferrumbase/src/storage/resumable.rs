@@ -284,6 +284,7 @@ async fn create(State(storage): Shared, request: Request) -> Result<Response, Re
     if headers.contains_key("upload-concat") {
         return Err(not_implemented("Putting an upload together from several"));
     }
+    super::objects::check_robots(headers)?;
     if headers.contains_key("upload-defer-length") {
         return Err(not_implemented("An upload of unknown length"));
     }

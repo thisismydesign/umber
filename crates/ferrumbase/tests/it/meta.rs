@@ -716,3 +716,14 @@ async fn ends_a_query_as_soon_as_it_can() {
         .run(&format!("alter role {login} nologin; drop owned by {login}; drop role {login}"))
         .await;
 }
+
+#[tokio::test]
+async fn takes_limits_and_headers_at_their_word() {
+    let app = zoo().await;
+    assert_eq!(get(&app, "/tables?limit=0").await, json!([]));
+    assert_eq!(get(&app, "/tables?limit=1&offset=1").await.as_array().map(Vec::len), Some(1));
+    for header in ["x-connection-encrypted", "x-pg-application-name"] {
+        let call = app.call("GET", "/pg/tables").key(SECRET_KEY).header(header, "x");
+        assert_eq!(call.send().await.status, StatusCode::NOT_IMPLEMENTED, "{header}");
+    }
+}

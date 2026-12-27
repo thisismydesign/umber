@@ -1118,6 +1118,14 @@ impl QueryBuilder {
             if tree.root.range.offset > 0 {
                 frag.push(&format!(" OFFSET {}", tree.root.range.offset));
             }
+        } else {
+            // Ferrumbase: plain values have pages too; all of them came.
+            if let Some(limit) = plan.range.limit {
+                frag.push(&format!(" LIMIT {limit}"));
+            }
+            if plan.range.offset > 0 {
+                frag.push(&format!(" OFFSET {}", plan.range.offset));
+            }
         }
 
         Ok(frag)

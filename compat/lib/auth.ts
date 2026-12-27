@@ -136,7 +136,7 @@ function ferrumbase(
     if (sms.template) env.FERRUMBASE_SMS_TEMPLATE = sms.template;
     if (sms.by) {
       env.FERRUMBASE_SMS_PROVIDER = sms.by;
-      env.FERRUMBASE_SMS_ACCOUNT = SMS.account;
+      if (!["messagebird", "textlocal"].includes(sms.by)) env.FERRUMBASE_SMS_ACCOUNT = SMS.account;
       env.FERRUMBASE_SMS_SECRET = SMS.secret;
       env.FERRUMBASE_SMS_FROM = SMS.from;
       env.FERRUMBASE_SMS_URL = at.sms!.url;

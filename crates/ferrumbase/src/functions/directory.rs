@@ -156,9 +156,9 @@ impl EdgeFunctions {
             let mut function = settings
                 .function(&name, project, &directory)
                 .map_err(|problem| misread(&format!("functions.{name}: {problem}")))?;
-            if env_file.is_none() {
-                function.secrets = read_secrets(None, &directory.join(&name).join(".env"))?;
-                leave_out_ours(&mut function.secrets);
+            let own = directory.join(&name).join(".env");
+            if env_file.is_none() && own.exists() {
+                function.secrets = read_secrets(&own)?;
             }
             functions.insert(name, function);
         }
@@ -180,8 +180,11 @@ impl EdgeFunctions {
             }
             secrets.insert(name.to_uppercase(), value);
         }
-        secrets.extend(read_secrets(env_file, &directory.join(".env"))?);
         leave_out_ours(&mut secrets);
+        let shared = directory.join(".env");
+        if let Some(path) = env_file.or(shared.exists().then_some(&*shared)) {
+            secrets.extend(read_secrets(path)?);
+        }
         Ok(Self {
             deno: deno.into(),
             directory,
@@ -281,19 +284,14 @@ fn leave_out_ours(secrets: &mut BTreeMap<String, String>) {
     });
 }
 
-fn read_secrets(
-    given: Option<&Path>,
-    default: &Path,
-) -> Result<BTreeMap<String, String>, ConfigError> {
-    let path = match given {
-        Some(path) => path,
-        None if default.exists() => default,
-        None => return Ok(BTreeMap::new()),
-    };
+pub fn read_secrets(path: &Path) -> Result<BTreeMap<String, String>, ConfigError> {
     let wrong = |problem: String| ConfigError::Invalid(SECRETS, problem);
     let text = std::fs::read_to_string(path).map_err(|e| wrong(e.to_string()))?;
     // Not the line itself, which may hold a secret.
-    parse_secrets(&text).map_err(|line| wrong(format!("line {line} is not NAME=value")))
+    let secrets = parse_secrets(&text);
+    let mut secrets = secrets.map_err(|line| wrong(format!("line {line} is not NAME=value")))?;
+    leave_out_ours(&mut secrets);
+    Ok(secrets)
 }
 
 /// `NAME=value` lines, as the CLI reads them: comments, `export`, `$NAME` for one before, and quotes, inside which a

@@ -344,7 +344,7 @@ async fn tells_a_calendar_what_is_due() {
 #[tokio::test]
 async fn serves_its_page_beside_the_api() {
     let backend = Ferrumbase::new(config("postgres://nobody@127.0.0.1:1/none")).unwrap();
-    let site = huddle::extend(backend, Offers { digest: true, ..Offers::default() }).router();
+    let site = huddle::extend(backend, Offers { deno: true, ..Offers::default() }).router();
     let ask = async |path: &str| {
         let request = Request::get(path).body(Body::empty()).unwrap();
         String::from_utf8(answer(site.clone(), request).await.bytes).unwrap()
@@ -436,6 +436,47 @@ async fn removes_the_photos_of_tasks_that_are_gone() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("the photo is still there");
+}
+
+#[tokio::test]
+async fn sums_a_list_up_for_its_members_only() {
+    let app = huddle().await;
+    let ((ada_id, ada), (_, bo)) = (app.user().await, app.user().await);
+    let list = new_list(&app, &ada).await;
+    let ask = async |token: &str, body: Value| {
+        // As `fetch` sends text, without a word on what it is.
+        let call = app.call("POST", "/functions/v1/digest").token(token);
+        let answer = call.body(body.to_string()).send().await;
+        (answer.status.as_u16(), String::from_utf8(answer.bytes).unwrap())
+    };
+    let which = json!({ "list": list["id"] });
+    assert_eq!(ask(&ada, which.clone()).await, (200, "Trip; to Rome: nothing to do".into()));
+    for (title, due, assignee, done) in [
+        ("Pack", None, None, false),
+        ("Book a train", Some("2999-01-01"), Some(&ada_id), false),
+        ("Renew the passport", Some("2020-01-01"), None, false),
+        ("Dream", None, None, true),
+    ] {
+        let task =
+            json!({ "list_id": list["id"], "title": title, "due": due, "assignee": assignee });
+        assert_eq!(reach(&app, &ada, "POST", "tasks", task).await, 1);
+        let path = format!("tasks?title=eq.{}", title.replace(' ', "%20"));
+        assert_eq!(reach(&app, &ada, "PATCH", &path, json!({ "done": done })).await, 1);
+    }
+    app.database
+        .run(&format!("update public.profiles set name = 'Ada' where id = '{ada_id}'"))
+        .await;
+    let digest = "Trip; to Rome: 3 to do\nLate:\n- Renew the passport, 2020-01-01\n\
+                  Nobody's yet:\n- Pack\nNext:\n- Book a train, 2999-01-01, Ada";
+    assert_eq!(ask(&ada, which.clone()).await, (200, digest.into()));
+
+    let nothing = (404, json!({ "message": "No such list" }).to_string());
+    assert_eq!(ask(&bo, which.clone()).await, nothing);
+    assert_eq!(ask(&bo, json!({ "list": "x" })).await.0, 400);
+    let stranger = sign(json!({ "role": "nobody" }));
+    assert!(ask(&stranger, which.clone()).await.0 >= 400);
+    let keyed = app.call("POST", "/functions/v1/digest").key(PUBLISHABLE_KEY);
+    assert_ne!(keyed.body(which.to_string()).send().await.status, StatusCode::OK);
 }
 
 /// Nothing but read, though a person whom it acts for may do all of it.

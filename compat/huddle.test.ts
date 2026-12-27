@@ -655,8 +655,12 @@ test("lets somebody in by mail alone", async () => {
     await cy.getByRole("heading", { name: "Groceries" }).waitFor();
     // Named as at sign-up, so the account is the same.
     await cy.locator('.people .avatar[title="Cy"]').waitFor();
-    // This server was given no Edge Functions.
-    assert.equal(await cy.getByRole("button", { name: "Digest" }).count(), 0);
+    // This server has no Deno, so the digest is the one in Rust.
+    await cy.getByLabel("New task").fill("Milk");
+    await cy.getByRole("button", { name: "Add", exact: true }).click();
+    await task(cy, "Milk").waitFor();
+    const digest = "Groceries: 1 to do\nNobody's yet:\n- Milk";
+    assert.equal(await copied(cy, "Digest"), digest);
     await shot(cy, "mailed");
 
     const ed = await visit("Ed", site);

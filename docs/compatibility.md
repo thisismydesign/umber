@@ -121,7 +121,7 @@ A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, inst
 
 ## Edge Functions
 
-A `supabase/functions` directory runs as it is, on a Deno beside this server; Edge Runtime 1.77.8 is the reference. Without `FERRUMBASE_FUNCTIONS_DIR` there is nothing of this.
+A `supabase/functions` directory runs as it is, on a Deno beside this server; Edge Runtime 1.77.8 is the reference. Without `FERRUMBASE_FUNCTIONS_DIR` there is nothing of this. A function may be [written in Rust](functions-in-rust.md) instead, which Supabase does not have.
 
 | | |
 | --- | --- |

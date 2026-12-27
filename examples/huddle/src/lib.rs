@@ -1,4 +1,6 @@
-//! Huddle's page, and the one thing a browser cannot ask the services for itself: a list's calendar feed.
+//! Huddle's page, and what a browser cannot ask the services for itself: a list's calendar feed, and its digest.
+
+mod digest;
 
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
@@ -11,11 +13,11 @@ use ferrumbase::{Access, Caller, Context, Ferrumbase};
 use serde_json::json;
 use uuid::Uuid;
 
-/// What the page offers only where the server has it.
+/// What depends on how the server is set up.
 #[derive(Clone, Copy, Default)]
 pub struct Offers {
-    /// The Edge Function of that name, which needs Deno.
-    pub digest: bool,
+    /// The Edge Function `digest` runs on Deno; without, `digest.rs` stands in for it.
+    pub deno: bool,
     /// Letting other applications in.
     pub applications: bool,
 }
@@ -23,9 +25,10 @@ pub struct Offers {
 /// Mounts the page, and the calendar at `/functions/v1/calendar/<token>`.
 pub fn extend(app: Ferrumbase, offers: Offers) -> Ferrumbase {
     let site = site(app.context(), offers);
-    app.site(site).function("calendar", Access::Public, |context| {
+    let app = app.site(site).function("calendar", Access::Public, |context| {
         Router::new().route("/{token}", get(calendar)).with_state(context)
-    })
+    });
+    if offers.deno { app } else { app.function("digest", Access::Session, digest::router) }
 }
 
 /// Puts in the vault what the database needs to ask this server to remove a photo.
@@ -49,7 +52,7 @@ pub async fn fill_vault(context: &Context, secret_key: &str) -> Result<(), sqlx:
 
 fn site(context: &Context, offers: Offers) -> Router {
     let config = Json(json!({
-        "key": context.publishable_key, "digest": offers.digest, "applications": offers.applications,
+        "key": context.publishable_key, "applications": offers.applications,
     }));
     let typed = |kind: &'static str| [(header::CONTENT_TYPE, kind)];
     let (script, style) = (move || typed("text/javascript"), move || typed("text/css"));

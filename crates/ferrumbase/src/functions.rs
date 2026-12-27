@@ -2,52 +2,44 @@
 
 mod directory;
 mod edge;
+mod gate;
+mod native;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, Request, State};
-use axum::http::{StatusCode, header};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Json, Router};
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::db::Caller;
-use crate::jwt::Jwt;
 use crate::proxy::Proxy;
-pub use directory::EdgeFunctions;
+pub use directory::{EdgeFunctions, read_secrets};
 pub use edge::Edge;
+pub use gate::Gate;
+pub use native::{Native, Work};
 
 /// Who may call a function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// Anyone; the handler checks its own credentials, such as an agent's key.
     Public,
-    /// Callers with a token of this project's, as Supabase's `verify_jwt` has it. Handlers find out whose from
-    /// `Extension<Caller>`; a legacy API key is such a token too, and has no user.
+    /// Callers with a token of this project's or an API key, as Supabase's `verify_jwt` has it. Handlers find out whose
+    /// from `Extension<Caller>`; that of a key has no user, and anybody may have the publishable one.
     Session,
 }
 
-#[derive(Default)]
 pub struct Functions {
-    pub native: BTreeMap<String, (Access, Router)>,
+    pub native: Native,
     pub upstreams: BTreeMap<String, Proxy>,
     /// Asked last.
     pub edge: Option<Edge>,
 }
 
 impl Functions {
-    pub fn router(self, jwt: Jwt) -> Router {
-        let mut router = Router::new();
-        for (name, (access, handler)) in self.native {
-            let handler = match access {
-                Access::Public => handler,
-                Access::Session => handler.layer(from_fn_with_state(jwt.clone(), require_session)),
-            };
-            router = router.nest_service(&format!("/{name}"), handler);
-        }
+    pub fn router(self) -> Router {
         let elsewhere = Arc::new(Elsewhere { upstreams: self.upstreams, edge: self.edge });
         let forwarded = Router::new()
             .route("/{name}", any(forward))
@@ -55,7 +47,7 @@ impl Functions {
             .route("/{name}/{*rest}", any(forward_below))
             .fallback(not_found)
             .with_state(elsewhere);
-        router.fallback_service(forwarded)
+        self.native.router().fallback_service(forwarded)
     }
 }
 
@@ -95,16 +87,10 @@ async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
-async fn require_session(State(jwt): State<Jwt>, mut request: Request, next: Next) -> Response {
-    let claims = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
-        .and_then(|token| jwt.verify::<Value>(token).ok());
-    let Some(claims) = claims else {
-        let body = json!({ "code": 401, "message": "Invalid JWT" });
-        return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
-    };
-    request.extensions_mut().insert(Caller::from_claims(claims));
-    next.run(request).await
+fn stopping() -> Response {
+    failure(StatusCode::SERVICE_UNAVAILABLE, "SERVER_STOPPING", "The server is stopping")
+}
+
+fn failure(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, Json(json!({ "code": code, "message": message }))).into_response()
 }

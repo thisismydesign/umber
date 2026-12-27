@@ -25,7 +25,7 @@ use crate::{rest, storage};
 pub struct ClientAddr(pub IpAddr);
 
 const API_KEY: HeaderName = HeaderName::from_static("apikey");
-const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+pub const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 const FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 

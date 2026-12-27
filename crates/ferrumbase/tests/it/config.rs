@@ -382,6 +382,19 @@ fn never_repeats_what_a_variable_holds() {
 }
 
 #[test]
+fn reads_secrets_of_functions_without_deno() {
+    let directory = tempfile::TempDir::new().unwrap();
+    let path = directory.path().join("secrets");
+    std::fs::write(&path, "MINE=a secret\nSUPABASE_URL=not mine to set\n").unwrap();
+    let path = path.to_str().unwrap();
+    let config = read(&[("FERRUMBASE_FUNCTIONS_ENV_FILE", path)]).ok().unwrap();
+    let secrets: Vec<_> = config.function_secrets.iter().collect();
+    assert_eq!(secrets, [(&"MINE".to_owned(), &"a secret".to_owned())]);
+    let problem = error(&[("FERRUMBASE_FUNCTIONS_ENV_FILE", "/nowhere")]);
+    assert!(problem.starts_with("FERRUMBASE_FUNCTIONS_ENV_FILE: No such file"), "{problem}");
+}
+
+#[test]
 fn refuses_what_nothing_reads() {
     let of = |extra: &[(&str, &str)]| {
         let all = REQUIRED.iter().chain(extra);
@@ -391,7 +404,7 @@ fn refuses_what_nothing_reads() {
     let fine = [("FERRUMBASE_LISTEN", "x"), ("FERRUMBASE_MISSPELT", " "), ("OTHER", "x")];
     assert_eq!(of(&fine), Ok(()));
     let unread = "not a variable of this server, or of no use without another that is not set";
-    for name in ["FERRUMBASE_MISSPELT", "FERRUMBASE_CAPTCHA_URL", "FERRUMBASE_FUNCTIONS_ENV_FILE"] {
+    for name in ["FERRUMBASE_MISSPELT", "FERRUMBASE_CAPTCHA_URL", "FERRUMBASE_FUNCTIONS_IDLE"] {
         assert_eq!(of(&[(name, "x")]), Err(format!("{name}: {unread}")));
     }
     assert_eq!(of(&[("DATABASE_URL", "")]), Err("DATABASE_URL is required".into()));

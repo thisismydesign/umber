@@ -10,9 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::Json;
 use axum::extract::Request;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -26,8 +25,10 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::directory::{EdgeFunction, EdgeFunctions, Imports};
+use super::gate::Gate;
+use super::{failure, stopping};
 use crate::config::Config;
-use crate::jwt::{Jwt, JwtError};
+use crate::jwt::Jwt;
 use crate::keys::{ApiKeys, KeyRole, generate};
 use crate::proxy::{Held, Proxy, Silence};
 
@@ -49,8 +50,7 @@ const STUCK: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Edge {
     workers: BTreeMap<String, Arc<Worker>>,
-    jwt: Jwt,
-    keys: Arc<ApiKeys>,
+    gate: Gate,
     shared: Arc<Shared>,
 }
 
@@ -98,9 +98,15 @@ impl Shared {
 }
 
 impl Edge {
-    pub fn new(settings: EdgeFunctions, config: &Config, jwt: Jwt, keys: Arc<ApiKeys>) -> Self {
+    pub fn new(
+        settings: EdgeFunctions,
+        config: &Config,
+        jwt: &Jwt,
+        keys: &ApiKeys,
+        gate: Gate,
+    ) -> Self {
         let shared = Arc::new(Shared {
-            environment: environment(&settings, config, &keys, &jwt),
+            environment: environment(config, keys, jwt),
             places: Arc::new(Semaphore::new(settings.max_processes)),
             settings,
             deadline: OnceLock::new(),
@@ -114,43 +120,23 @@ impl Edge {
             let worker = Worker { name: name.clone(), function, shared, slot: Mutex::default() };
             (name.clone(), Arc::new(worker))
         });
-        Self { workers: workers.collect(), jwt, keys, shared }
+        Self { workers: workers.collect(), gate, shared }
     }
 
     pub async fn answer(&self, name: &str, request: Request) -> Option<Response> {
         let worker = self.workers.get(name)?;
-        let guarded = worker.function.verify_jwt && request.method() != Method::OPTIONS;
-        if let Some(Err((code, problem))) = guarded.then(|| self.verify(request.headers())) {
-            let body = json!({ "code": code, "message": problem, "msg": problem });
-            return Some((StatusCode::UNAUTHORIZED, Json(body)).into_response());
+        if worker.function.verify_jwt
+            && request.method() != Method::OPTIONS
+            && let Err(refusal) = self.gate.admit(request.headers())
+        {
+            return Some(refusal.into_response());
         }
         if self.shared.stopping.is_cancelled() {
-            let message = "The server is stopping";
-            return Some(failure(StatusCode::SERVICE_UNAVAILABLE, "SERVER_STOPPING", message));
+            return Some(stopping());
         }
         // A caller who gives up takes neither a start down with them, nor the only witness of a function that hangs.
         let answer = self.shared.tasks.spawn(worker.clone().answer(request));
         Some(answer.await.expect("answering does not panic"))
-    }
-
-    /// Whether a request brings a token of this project's, or an API key and no token.
-    fn verify(&self, headers: &HeaderMap) -> Result<(), (&'static str, &'static str)> {
-        const MALFORMED: (&str, &str) = ("UNAUTHORIZED_INVALID_JWT_FORMAT", "Invalid JWT format");
-        let text = |name: HeaderName| headers.get(name).and_then(|value| value.to_str().ok());
-        let (session, key) = (text(header::AUTHORIZATION), text(HeaderName::from_static("apikey")));
-        match (session.filter(|session| !session.starts_with("Bearer sb_")), key) {
-            (Some(session), _) => {
-                let token = session.strip_prefix("Bearer ").ok_or(MALFORMED)?;
-                let claims = self.jwt.verify::<serde_json::Value>(token);
-                claims.map(drop).map_err(|error| match error {
-                    JwtError::Malformed => MALFORMED,
-                    JwtError::Expired | JwtError::Signature => ("UNAUTHORIZED_JWT", "Invalid JWT"),
-                })
-            }
-            (None, Some(key)) => self.keys.role_of(key).map(drop).ok_or(MALFORMED),
-            (None, None) if session.is_some() => Err(MALFORMED),
-            (None, None) => Err(("UNAUTHORIZED_NO_AUTH_HEADER", "Missing authorization header")),
-        }
     }
 
     /// Lets every process finish its requests and what it does in the background, up to `deadline`. Nobody may call any
@@ -166,13 +152,8 @@ impl Edge {
 }
 
 /// What every function finds in its environment, as Supabase has it.
-fn environment(
-    edge: &EdgeFunctions,
-    config: &Config,
-    keys: &ApiKeys,
-    jwt: &Jwt,
-) -> BTreeMap<String, String> {
-    let mut environment = edge.secrets.clone();
+fn environment(config: &Config, keys: &ApiKeys, jwt: &Jwt) -> BTreeMap<String, String> {
+    let mut environment = config.secrets_of_functions();
     // Where Deno keeps what it fetched; the rest of the server's own environment is no business of a function's.
     for name in ["HOME", "PATH", "DENO_DIR"] {
         if let Ok(value) = std::env::var(name) {
@@ -561,10 +542,6 @@ async fn until_idle(process: &Process, time: Duration) {
             return;
         }
     }
-}
-
-fn failure(status: StatusCode, code: &str, message: &str) -> Response {
-    (status, Json(json!({ "code": code, "message": message }))).into_response()
 }
 
 /// A directory only this user reads, for one process's files; gone with the value.

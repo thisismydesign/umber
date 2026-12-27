@@ -53,7 +53,7 @@ if command -v deno > /dev/null; then
   # Itself, not a version manager's stand-in.
   FERRUMBASE_DENO=$(deno eval 'console.log(Deno.execPath())')
 else
-  echo "Without Deno there is no digest of a list: its button is left out"
+  echo "Without Deno the digest of a list is the one in Rust"
 fi
 MALLOC_TRIM_THRESHOLD_=${MALLOC_TRIM_THRESHOLD_:-131072}
 target/release/ferrumbase migrate examples/huddle/migrations

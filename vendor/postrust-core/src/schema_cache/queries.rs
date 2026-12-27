@@ -918,7 +918,12 @@ pub async fn load_routines<T: Tx>(tx: &mut T, schemas: &[String]) -> Result<Rout
               WHERE dt.oid = p.prorettype
                 AND NOT p.proretset
                 AND (dt.typname ~ '^[A-Za-z0-9.-]+/[A-Za-z0-9.+-]+$'
-                     OR dt.typname = '*/*')) as media_base_type
+                     OR dt.typname = '*/*')) as media_base_type,
+            -- Ferrumbase: see `Routine::settings`.
+            (SELECT jsonb_object_agg(split_part(s, '=', 1), substr(s, strpos(s, '=') + 1))
+               FROM unnest(p.proconfig) s
+              WHERE split_part(s, '=', 1) IN ('statement_timeout', 'default_transaction_isolation',
+                                              'plan_filter.statement_cost_limit'))::text as settings
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         JOIN resolved rt ON rt.oid = p.prorettype
@@ -992,7 +997,11 @@ pub async fn load_routines<T: Tx>(tx: &mut T, schemas: &[String]) -> Result<Rout
             volatility: FuncVolatility::from_char(volatility.chars().next().unwrap_or('v')),
             has_variadic: row.get("has_variadic")?,
             isolation_level: None,
-            settings: vec![],
+            settings: row
+                .get::<Option<String>>("settings")?
+                .and_then(|settings| serde_json::from_str::<std::collections::BTreeMap<_, _>>(&settings).ok())
+                .map(|settings| settings.into_iter().collect())
+                .unwrap_or_default(),
             is_procedure: row.get("is_procedure")?,
             media_type: row.get("media_type")?,
             media_base_type: row.get("media_base_type")?,

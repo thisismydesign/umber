@@ -30,8 +30,11 @@ pub struct EdgeFunctions {
     pub max_processes: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Holds secrets, so it has no `Debug`.
+#[derive(Clone)]
 pub(crate) struct EdgeFunction {
+    /// Its own secrets, over the shared ones.
+    pub secrets: BTreeMap<String, String>,
     pub entrypoint: PathBuf,
     pub imports: Imports,
     pub verify_jwt: bool,
@@ -55,9 +58,23 @@ struct Project {
 }
 
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EdgeRuntime {
+    enabled: Option<bool>,
+    policy: Option<Policy>,
+    deno_version: Option<toml::Value>,
+    /// Where the CLI lets a debugger in. Nothing asks for one here.
+    #[serde(rename = "inspector_port")]
+    _inspector_port: Option<u16>,
     #[serde(default)]
     secrets: BTreeMap<String, toml::Value>,
+}
+
+#[derive(PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Policy {
+    PerWorker,
+    Oneshot,
 }
 
 /// Where Deno says it keeps things.
@@ -87,6 +104,8 @@ const SECRETS: &str = "FERRUMBASE_FUNCTIONS_ENV_FILE";
 impl EdgeFunctions {
     /// Reads `directory`, the `config.toml` beside it if there is one, and secrets from `env_file` or the directory's
     /// own `.env`. `variable` is what `env(NAME)` in the configuration looks up.
+    ///
+    /// Without `env_file`, a function's own `.env` goes before the shared one.
     pub fn read(
         deno: &Path,
         directory: &Path,
@@ -115,6 +134,13 @@ impl EdgeFunctions {
             Err(e) if e.kind() == ErrorKind::NotFound => Project::default(),
             Err(e) => return Err(misread(&e)),
         };
+        let runtime = settings.edge_runtime;
+        if runtime.policy == Some(Policy::Oneshot) {
+            return Err(misread(&"edge_runtime.policy: oneshot is not supported by Ferrumbase"));
+        }
+        if runtime.deno_version.is_some_and(|version| version.as_integer() != Some(2)) {
+            return Err(misread(&"edge_runtime.deno_version: Ferrumbase supports 2 alone"));
+        }
         for entry in std::fs::read_dir(&directory).map_err(|e| wrong(&e))?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if is_slug(&name) && entry.path().join("index.ts").exists() {
@@ -124,17 +150,21 @@ impl EdgeFunctions {
 
         let mut functions = BTreeMap::new();
         for (name, settings) in settings.functions {
-            if settings.enabled == Some(false) {
+            if runtime.enabled == Some(false) || settings.enabled == Some(false) {
                 continue;
             }
-            let function = settings
+            let mut function = settings
                 .function(&name, project, &directory)
                 .map_err(|problem| misread(&format!("functions.{name}: {problem}")))?;
+            let own = directory.join(&name).join(".env");
+            if env_file.is_none() && own.exists() {
+                function.secrets = read_secrets(&own)?;
+            }
             functions.insert(name, function);
         }
 
         let mut secrets = BTreeMap::new();
-        for (name, value) in settings.edge_runtime.secrets {
+        for (name, value) in runtime.secrets {
             let unnamed = || misread(&format!("edge_runtime.secrets.{name} is not text"));
             let value = value.as_str().ok_or_else(unnamed)?;
             let value = match value.strip_prefix("env(").and_then(|rest| rest.strip_suffix(')')) {
@@ -143,11 +173,16 @@ impl EdgeFunctions {
                 }
                 None => value.to_owned(),
             };
-            secrets.insert(name, value);
+            // What `dotenvx` seals, whose key is not here.
+            if value.starts_with("encrypted:") {
+                let problem = "encrypted secrets are not supported by Ferrumbase";
+                return Err(misread(&format!("edge_runtime.secrets.{name}: {problem}")));
+            }
+            secrets.insert(name.to_uppercase(), value);
         }
-        leave_out_reserved(&mut secrets);
-        let own = directory.join(".env");
-        if let Some(path) = env_file.or(own.exists().then_some(&*own)) {
+        leave_out_ours(&mut secrets);
+        let shared = directory.join(".env");
+        if let Some(path) = env_file.or(shared.exists().then_some(&*shared)) {
             secrets.extend(read_secrets(path)?);
         }
         Ok(Self {
@@ -186,6 +221,15 @@ impl Settings {
         // The last is what the CLI used before functions had their own.
         let found =
             [own.join("deno.json"), own.join("deno.jsonc"), directory.join("import_map.json")];
+        let own_config = found[..2].iter().any(|path| path.exists());
+        if self.import_map == Path::new("") && !own_config {
+            let mut others = ["import_map.json", "package.json"].into_iter();
+            if let Some(other) = others.find(|other| own.join(other).exists()) {
+                return Err(format!(
+                    "{other} of its own is not supported by Ferrumbase: want a deno.json, or import_map here"
+                ));
+            }
+        }
         let imports = match given(self.import_map) {
             Some(path) if !path.exists() => {
                 return Err(format!("import_map {}: not found", path.display()));
@@ -200,7 +244,12 @@ impl Settings {
             }
             Some(path) => Imports::Map(path),
         };
-        Ok(EdgeFunction { entrypoint, imports, verify_jwt: self.verify_jwt.unwrap_or(true) })
+        Ok(EdgeFunction {
+            secrets: BTreeMap::new(),
+            entrypoint,
+            imports,
+            verify_jwt: self.verify_jwt.unwrap_or(true),
+        })
     }
 }
 
@@ -225,13 +274,13 @@ fn is_slug(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
 }
 
-fn leave_out_reserved(secrets: &mut BTreeMap<String, String>) {
+fn leave_out_ours(secrets: &mut BTreeMap<String, String>) {
     secrets.retain(|name, _| {
-        let own = name.starts_with("SUPABASE_");
-        if own {
+        let ours = name.starts_with("SUPABASE_");
+        if ours {
             tracing::warn!(name, "left out: names in SUPABASE_ are the server's to set");
         }
-        !own
+        !ours
     });
 }
 
@@ -241,12 +290,12 @@ pub fn read_secrets(path: &Path) -> Result<BTreeMap<String, String>, ConfigError
     // Not the line itself, which may hold a secret.
     let secrets = parse_secrets(&text);
     let mut secrets = secrets.map_err(|line| wrong(format!("line {line} is not NAME=value")))?;
-    leave_out_reserved(&mut secrets);
+    leave_out_ours(&mut secrets);
     Ok(secrets)
 }
 
-/// `NAME=value` lines, as the CLI reads them: comments, `export`, and quotes, inside which a value may go on for
-/// lines. The number of a line that is something else comes back.
+/// `NAME=value` lines, as the CLI reads them: comments, `export`, `$NAME` for one before, and quotes, inside which a
+/// value may go on for lines. The number of a line that is something else comes back.
 fn parse_secrets(text: &str) -> Result<BTreeMap<String, String>, usize> {
     let mut secrets = BTreeMap::new();
     let mut rest = text;
@@ -257,7 +306,7 @@ fn parse_secrets(text: &str) -> Result<BTreeMap<String, String>, usize> {
             continue;
         }
         let wrong = text[..text.len() - rest.len()].matches('\n').count() + 1;
-        let (name, after) = rest.split_once('=').ok_or(wrong)?;
+        let (name, after) = rest.split_once(['=', ':']).ok_or(wrong)?;
         let name = name.strip_prefix("export ").unwrap_or(name).trim();
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "_.".contains(c)) {
             return Err(wrong);
@@ -266,14 +315,20 @@ fn parse_secrets(text: &str) -> Result<BTreeMap<String, String>, usize> {
         let quote = after.chars().next().filter(|c| "'\"".contains(*c));
         let value = match quote {
             Some(quote) => {
-                let (value, after) = quoted(&after[1..], quote).ok_or(wrong)?;
-                rest = after.split_once('\n').map_or("", |(_, rest)| rest);
-                value
+                let after = &after[1..];
+                let mut ends = after.match_indices(quote).map(|(at, _)| at);
+                let end = ends.find(|end| !after[..*end].ends_with('\\')).ok_or(wrong)?;
+                rest = after[end..].split_once('\n').map_or("", |(_, rest)| rest);
+                match quote {
+                    '"' => expanded(&unescaped(&after[..end]), &secrets),
+                    _ => after[..end].to_owned(),
+                }
             }
             None => {
                 let (line, after) = after.split_once('\n').unwrap_or((after, ""));
                 rest = after;
-                line.split_once(" #").map_or(line, |(value, _)| value).trim().to_owned()
+                let comment = line.rfind(" #").max(line.rfind("\t#"));
+                expanded(line[..comment.unwrap_or(line.len())].trim(), &secrets)
             }
         };
         secrets.insert(name.to_owned(), value);
@@ -281,22 +336,41 @@ fn parse_secrets(text: &str) -> Result<BTreeMap<String, String>, usize> {
     Ok(secrets)
 }
 
-/// What is inside the quotes, and what comes after them. Only double ones know escapes.
-fn quoted(text: &str, quote: char) -> Option<(String, &str)> {
-    let mut value = String::new();
-    let mut characters = text.char_indices();
-    while let Some((at, character)) = characters.next() {
-        match character {
-            c if c == quote => return Some((value, &text[at + 1..])),
-            '\\' if quote == '"' => match characters.next()?.1 {
-                'n' => value.push('\n'),
-                'r' => value.push('\r'),
-                other => value.push(other),
-            },
-            other => value.push(other),
+/// Leaves `\$`, which [`expanded`] reads.
+fn unescaped(text: &str) -> String {
+    let text = text.replace("\\n", "\n").replace("\\r", "\r");
+    let mut plain = String::new();
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        match characters.next_if(|next| character == '\\' && *next != '$') {
+            Some(escaped) => plain.push(escaped),
+            None => plain.push(character),
         }
     }
-    None
+    plain
+}
+
+/// With what `known` has for `$NAME` and `${NAME}`, or nothing. `\$` is a dollar, and `$(` a parenthesis.
+fn expanded(text: &str, known: &BTreeMap<String, String>) -> String {
+    let mut whole = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('$') {
+        let (before, from) = rest.split_at(at);
+        let inner = from[1..].trim_start_matches('(');
+        let is_command = inner.len() < from.len() - 1;
+        let inner = inner.strip_prefix('{').unwrap_or(inner);
+        let is_name = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+        let (name, after) = inner.split_at(inner.find(|c| !is_name(c)).unwrap_or(inner.len()));
+        rest = after.strip_prefix('}').unwrap_or(after);
+        let reference = &from[..from.len() - rest.len()];
+        match before.strip_suffix('\\') {
+            Some(before) => whole.extend([before, reference]),
+            None if is_command => whole.extend([before, &reference[1..]]),
+            None if name.is_empty() => whole.extend([before, reference]),
+            None => whole.extend([before, known.get(name).map_or("", String::as_str)]),
+        }
+    }
+    whole + rest
 }
 
 #[cfg(test)]
@@ -318,7 +392,23 @@ mod tests {
                 ("E", "a#b"),
             ]
         );
-        for (bad, line) in [("nonsense", 1), ("A=1\n\n=2", 3), ("A=1\nB='open", 2), ("A B=1", 1)] {
+        for (value, wanted) in [
+            ("a # b\t# c", "a # b"),
+            ("$A-${A}.$B$ $", "x-x.$ $"),
+            (r"\$A $(A) $a", "$A (A) $a"),
+            (r#""$A \$A \t""#, "x $A t"),
+            (r"'$A it\'s'", r"$A it\'s"),
+        ] {
+            let secrets = parse_secrets(&format!("A: x\nV={value}")).unwrap();
+            assert_eq!(secrets["V"], wanted, "{value}");
+        }
+        for (bad, line) in [
+            ("nonsense", 1),
+            ("A=1\n\n=2", 3),
+            ("A=1\nB='open", 2),
+            ("A=\"open\\\"", 1),
+            ("A B=1", 1),
+        ] {
             assert_eq!(parse_secrets(bad), Err(line), "{bad}");
         }
     }

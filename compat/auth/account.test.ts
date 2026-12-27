@@ -233,3 +233,37 @@ onBoth("a password in an old session", guarded, (bench) => {
     });
   });
 });
+
+onBoth("a request that asks for more", { signup: true, mail: { frequency: 0 } }, (bench) => {
+  const told = ({ status, body }: Awaited<ReturnType<Bench["post"]>>) => [status, body.error_code];
+
+  test("is refused, not done in part", async () => {
+    const email = bench.anyEmail();
+    const byText = await bench.post("/otp", { email, channel: "sms" });
+    assert.deepEqual(told(byText), [400, "validation_failed"]);
+    for (const wrong of [
+      { email: 1, password },
+      { email, password, data: "x" },
+    ])
+      assert.deepEqual(told(await bench.post("/signup", wrong)), [400, "bad_json"]);
+    const { db } = await member(bench);
+    const promoted = await db.auth.updateUser({ app_metadata: { role: "admin" } } as object);
+    assert.ok(promoted.error);
+    assert.equal((await me(db)).app_metadata.role, undefined);
+    const twice = { email, password, password_hash: "$2y$10$" + "a".repeat(53) };
+    assert.deepEqual(refusal((await bench.admin.createUser(twice)).error), [400, "validation_failed"]); // prettier-ignore
+  });
+
+  test("gets people in the order it names", async () => {
+    for (const word of ["b", "a"]) await bench.admin.createUser({ email: bench.anyEmail(word) });
+    const listed = async (sort: string) => {
+      const url = `${bench.stack.url}/auth/v1/admin/users?sort=${encodeURIComponent(sort)}`;
+      const answer = await fetch(url, { headers: { apikey: bench.stack.secretKey } });
+      const { users } = (await answer.json()) as { users: { created_at: string }[] };
+      return users.map((user) => user.created_at);
+    };
+    const oldest = await listed("created_at asc");
+    assert.deepEqual(oldest, oldest.toSorted());
+    assert.deepEqual(await listed("created_at desc"), oldest.toReversed());
+  });
+});

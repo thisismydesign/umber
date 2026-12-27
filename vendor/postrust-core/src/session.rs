@@ -268,6 +268,7 @@ impl<'a> Session<'a> {
         if let Some(timeout) = role_settings.and_then(|r| r.statement_timeout) {
             settings.push(("statement_timeout".to_string(), timeout.to_string()));
         }
+        settings.extend(role_settings.iter().flat_map(|r| r.settings.iter().cloned()));
 
         if self.set_search_path {
             settings.push(("search_path".to_string(), self.search_path()));

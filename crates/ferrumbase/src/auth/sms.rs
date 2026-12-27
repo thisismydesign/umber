@@ -22,6 +22,7 @@ use super::hooks::Point;
 use super::limiter::{CROWD, Limiter, network};
 use super::links::Token;
 use super::mail::patience;
+use super::pkce::Challenge;
 use super::sessions::{Device, Issued, OTP, PASSWORD, banned, someone_new};
 use super::underway::{Claim, Underway};
 use super::users::{NewUser, User};
@@ -644,6 +645,8 @@ impl Auth {
         let texter = self.texter("Unsupported phone provider")?;
         let phone = number(body["phone"].as_str().unwrap_or_default())?;
         let channel = self.channel(body)?;
+        // A text opens no link, but what is wrong with it is said.
+        Challenge::read(body)?;
         self.limit_otp(device.address)?;
         let _claim = texter.claim(&phone)?;
         let user = self.find_by_phone(&phone).await?;

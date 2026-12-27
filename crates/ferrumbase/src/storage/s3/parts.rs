@@ -7,6 +7,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, TryStreamExt};
 use md5::{Digest, Md5};
@@ -393,7 +395,17 @@ impl Storage {
         asked: &[u8],
         limit: u64,
     ) -> Result<String, StorageError> {
-        let parts = chosen(self.parts(upload.id).await?, asked)?;
+        let (parts, sums) = chosen(self.parts(upload.id).await?, asked)?;
+        for (place, mut kind, expected) in sums {
+            let part = &parts[place];
+            let mut contents = ReaderStream::new(fs::File::open(&part.path).await?);
+            while let Some(chunk) = contents.next().await {
+                kind.update(&chunk?);
+            }
+            if STANDARD.encode(kind.finish()) != expected {
+                return Err(invalid_part(part.number));
+            }
+        }
         let size = parts.iter().map(|part| part.size).fold(0, u64::saturating_add);
         if size > limit {
             return Err(StorageError::too_large());
@@ -416,8 +428,16 @@ impl Storage {
     }
 }
 
+fn invalid_part(number: usize) -> StorageError {
+    let message = format!("Part {number} was not found, or is not what the request says it is");
+    StorageError::s3(400, "InvalidPart", message)
+}
+
+/// The place of a part, and the checksum it is to have.
+type Sum = (usize, contents::Kind, String);
+
 /// The parts a client puts its object together from, each as it was told of it.
-fn chosen(parts: Vec<Part>, asked: &[u8]) -> Result<Vec<Part>, StorageError> {
+fn chosen(parts: Vec<Part>, asked: &[u8]) -> Result<(Vec<Part>, Vec<Sum>), StorageError> {
     let (_, asked) = xml::read(asked, "CompleteMultipartUpload", "Part")?;
     if asked.is_empty() {
         let message = "You must specify at least one part";
@@ -425,6 +445,7 @@ fn chosen(parts: Vec<Part>, asked: &[u8]) -> Result<Vec<Part>, StorageError> {
     }
     let mut parts = parts.into_iter().peekable();
     let mut chosen: Vec<Part> = vec![];
+    let mut sums = vec![];
     for wanted in asked {
         let field =
             |name| wanted.iter().find(|(field, _)| field == name).map(|(_, value)| value.trim());
@@ -437,12 +458,14 @@ fn chosen(parts: Vec<Part>, asked: &[u8]) -> Result<Vec<Part>, StorageError> {
         let part = parts.find(|part| part.number == number);
         let same =
             |part: &Part| field("ETag").is_some_and(|etag| etag.trim_matches('"') == part.digest);
-        chosen.push(part.filter(same).ok_or_else(|| {
-            let message = format!("Part {number} was not found, or its entity tag is another");
-            StorageError::s3(400, "InvalidPart", message)
-        })?);
+        for (name, sum) in &wanted {
+            let Some(kind) = name.strip_prefix("Checksum") else { continue };
+            let kind = contents::Kind::named(kind).ok_or_else(|| super::not_implemented(name))?;
+            sums.push((chosen.len(), kind, sum.trim().to_owned()));
+        }
+        chosen.push(part.filter(same).ok_or_else(|| invalid_part(number))?);
     }
-    Ok(chosen)
+    Ok((chosen, sums))
 }
 
 /// Where the bytes asked for begin, and how many they are.

@@ -296,6 +296,15 @@ async fn lets_nobody_touch_the_jobs_of_others() {
             "select cron.schedule_in_database(null, '@daily', '', '')".into(),
             "job_name can not be NULL",
         ),
+        (
+            "insert into cron.job (schedule, command, nodename) values ('@daily', '', 'db.example')".into(),
+            "jobs on another server (nodename, nodeport) are not supported by Ferrumbase",
+        ),
+        (
+            "with own as (select jobid from cron.job limit 1)
+             update cron.job set nodeport = 1 where jobid = (select jobid from own)".into(),
+            "jobs on another server (nodename, nodeport) are not supported by Ferrumbase",
+        ),
         ("select cron.schedule('@reboot', '')".into(), "@reboot is not supported by Ferrumbase"),
         (
             "select cron.alter_job(-1, active := true)".into(),

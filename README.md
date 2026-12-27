@@ -64,7 +64,7 @@ Existing Supabase clients, migrations and Edge Functions run as they are, but fo
 - **Files in a cloud's object storage**: they are on local disk.
 - **What Supabase's platform adds**: the Management API, branches, read replicas, managed backups.
 
-Nearly every request for something unsupported fails and says so. [Compatibility](docs/compatibility.md) has every feature, the smaller gaps and each difference in behaviour.
+Every request for something unsupported fails and says so. [Compatibility](docs/compatibility.md) has every feature, the smaller gaps and each difference in behaviour.
 
 ## Running it
 

@@ -75,11 +75,18 @@ Deno.serve((request) => {
 async fn gives_functions_what_they_need_and_nothing_else() {
     let project = project(&[
         ("functions/environment/index.ts", ENVIRONMENT),
-        ("functions/.env", "MINE='a secret'\nSUPABASE_URL=not mine to set\n"),
+        ("functions/.env", "MINE='a secret'\nSUPABASE_URL=not mine to set\nSHARED=x\n"),
+        ("functions/environment/.env", "SHARED=its own\nSUPABASE_ANON_KEY=nor this\n"),
+        (
+            "config.toml",
+            "[edge_runtime]\npolicy = 'per_worker'\ndeno_version = 2\ninspector_port = 1\n[edge_runtime.secrets]\nlower = 'x'",
+        ),
     ]);
     let app = app(&project, |_| {}).await;
     let environment = call(&app, "environment").await.json();
     assert_eq!(environment["MINE"], "a secret");
+    assert_eq!([&environment["SHARED"], &environment["LOWER"]], ["its own", "x"]);
+    assert_ne!(environment["SUPABASE_ANON_KEY"], "nor this");
     assert_eq!(environment["SUPABASE_URL"], "http://127.0.0.1:8000");
     assert_eq!(environment["SUPABASE_SECRET_KEYS"], json!({"default": SECRET_KEY}).to_string());
     assert!(environment["TEST_DATABASE_URL"].is_null());
@@ -194,8 +201,9 @@ Deno.serve({ onListen: (address) => (port = address.port) }, async (request) => 
   if (what === "unfinished") Deno.stdout.writeSync(new Uint8Array(16_364).fill(120));
   if (what === "work") {
     const tell = (how) => fetch(`${Deno.env.get("LATER")}/${how}`);
-    addEventListener("beforeunload", () => EdgeRuntime.waitUntil(tell("told")));
-    EdgeRuntime.waitUntil(new Promise((done) => setTimeout(done, 3000)).then(() => tell("done")));
+    addEventListener("beforeunload", (event) => EdgeRuntime.waitUntil(tell(`told/${event.detail.reason}`)));
+    const kept = EdgeRuntime.waitUntil(new Promise((done) => setTimeout(done, 3000)));
+    EdgeRuntime.waitUntil(kept.then(() => tell("done")));
   }
   if (what === "spin") while (true);
   if (what === "endless") {
@@ -411,7 +419,7 @@ async fn tells_background_work_that_has_to_go() {
     assert_eq!(call(&app, "b").await.status, StatusCode::OK);
     let mut words = [told.recv().await.unwrap(), told.recv().await.unwrap()];
     words.sort();
-    assert_eq!(words, ["/done", "/told"]);
+    assert_eq!(words, ["/done", "/told/wall_clock"]);
 }
 
 #[tokio::test]
@@ -613,6 +621,7 @@ fn reads_the_configuration() {
         "[functions.a]\nstatic_files = ['./functions/a/*.html', 'functions/b/../c']",
         "[edge_runtime.secrets]\nA = 'env(KNOWN)'",
         "[functions.gone]\nenabled = false\n[api]\nport = 1",
+        "[edge_runtime]\nenabled = false\n[functions.gone]",
     ] {
         assert_eq!(read(&configured(good), &deno, None), Ok(()), "{good}");
     }
@@ -623,6 +632,13 @@ fn reads_the_configuration() {
         ("[functions.a]\nimport_map = 'none.json'", "none.json: not found"),
         ("[functions.a]\nstatic_files = ['./functions/../secrets/*']", "static_files outside"),
         ("[edge_runtime.secrets]\nA = 'env(UNKNOWN)'", "UNKNOWN is not set"),
+        (
+            "[edge_runtime.secrets]\nA = 'encrypted:x'",
+            "secrets.A: encrypted secrets are not supported",
+        ),
+        ("[edge_runtime]\npolicy = 'oneshot'", "policy: oneshot is not supported"),
+        ("[edge_runtime]\ndeno_version = 1", "deno_version: Ferrumbase supports 2 alone"),
+        ("[edge_runtime]\nmemory = 5", "unknown field `memory`"),
     ] {
         let error = read(&configured(bad), &deno, None).unwrap_err();
         assert!(error.contains(problem), "{bad}: {error}");
@@ -632,6 +648,13 @@ fn reads_the_configuration() {
         let error = read(&[function, ("config.toml", &text)], &deno, None).unwrap_err();
         let named = error.contains("line 2: ") || error.contains("secrets.A is not text");
         assert!(named && !error.contains("topsecret") && !error.contains("77345"), "{error}");
+    }
+    for other in ["import_map.json", "package.json"] {
+        let own = format!("functions/a/{other}");
+        let error = read(&[function, (&own, "{}")], &deno, None).unwrap_err();
+        assert!(error.contains(&format!("functions.a: {other} of its own")), "{error}");
+        let files = [function, (&own, "{}"), ("functions/a/deno.json", "{}")];
+        assert_eq!(read(&files, &deno, None), Ok(()), "{other}");
     }
     let error = read(&[function, ("config.toml/x", "")], &deno, None).unwrap_err();
     assert!(error.contains("config.toml: "), "{error}");

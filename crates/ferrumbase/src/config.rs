@@ -1,7 +1,7 @@
 //! What a deployment can set, and how it reads from the environment.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -161,6 +161,8 @@ pub enum ConfigError {
     /// Docker keeps them where a shell takes them off.
     #[error("{0}: there are quotes around it; leave them out")]
     Quoted(String),
+    #[error("{0}: not a variable of this server, or of no use without another that is not set")]
+    Unread(String),
 }
 
 pub(crate) const MIN_SECRET_LENGTH: usize = 32;
@@ -242,10 +244,31 @@ impl Config {
     }
 
     pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_vars(|name| std::env::var(name).ok())
+        let all = std::env::vars_os().filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?))
+        });
+        Self::from_all_vars(&all.collect())
     }
 
-    /// As [`Config::from_env`], over any lookup.
+    /// As [`Config::from_env`], over these. One in `FERRUMBASE_` that nothing reads is refused: whoever set it believes
+    /// that it does something.
+    pub fn from_all_vars(all: &BTreeMap<String, String>) -> Result<Self, ConfigError> {
+        // What the binary reads itself.
+        let read = ["FERRUMBASE_LISTEN", "FERRUMBASE_RESTARTED"].map(str::to_owned);
+        let read = RefCell::new(BTreeSet::from(read));
+        let config = Self::from_vars(|name| {
+            read.borrow_mut().insert(name.to_owned());
+            all.get(name).cloned()
+        })?;
+        let read = read.into_inner();
+        let mut set = all.iter().filter(|(_, value)| !value.trim().is_empty());
+        match set.find(|(name, _)| name.starts_with("FERRUMBASE_") && !read.contains(*name)) {
+            Some((name, _)) => Err(ConfigError::Unread(name.clone())),
+            None => Ok(config),
+        }
+    }
+
+    /// As [`Config::from_env`], over any lookup; what is there and unread goes unnoticed.
     pub fn from_vars(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let quoted = RefCell::new(None);
         let read = Self::read(|name| {
@@ -474,14 +497,16 @@ impl Config {
         }
         for (index, allowed) in self.redirect_urls.iter().enumerate() {
             // `https://app.example*` would also match `https://app.example.evil`.
-            let host_ends = allowed.split_once("://").is_some_and(|(_, rest)| {
-                rest.find('*').is_none_or(|star| rest[..star].contains('/'))
+            let fits = allowed.split_once("://").is_some_and(|(_, rest)| {
+                rest.split_once('*').is_none_or(|(before, after)| {
+                    before.contains('/') && after.trim_matches('*').is_empty()
+                })
             });
-            if !host_ends {
+            if !fits {
                 return Err(ConfigError::Invalid(
                     "FERRUMBASE_REDIRECT_URLS",
                     format!(
-                        "entry {}: want a URL, with `*` only after the host's slash",
+                        "entry {}: want a URL, with `*` only at its end, after the host's slash",
                         index + 1
                     ),
                 ));

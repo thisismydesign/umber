@@ -83,7 +83,7 @@ It SHOULD be started with `MALLOC_TRIM_THRESHOLD_=131072`; see [what it needs](d
 | `Deno.serve(handler)` | An axum `Router`. Paths begin below the function's name: `/hello/deep` is `/deep` |
 | `verify_jwt = true`, the default | `Access::Session`, with the same refusals; who calls is in `Extension<Caller>`. The publishable key is enough, as on Deno: where somebody has to be signed in, check `caller.user_id()` |
 | `verify_jwt = false` | `Access::Public` |
-| `Deno.env.get("MINE")` | `context.secret("MINE")`, from `FERRUMBASE_FUNCTIONS_ENV_FILE`. Where `FERRUMBASE_FUNCTIONS_DIR` is set, also from `[edge_runtime.secrets]`, and from the directory's `.env` if no other file is named |
+| `Deno.env.get("MINE")` | `context.secret("MINE")`, from `FERRUMBASE_FUNCTIONS_ENV_FILE`. Where `FERRUMBASE_FUNCTIONS_DIR` is set, also from `[edge_runtime.secrets]`, and from the directory's `.env` if no other file is named; never from a function's own `.env` |
 | `SUPABASE_URL` | `context.public_url` |
 | `SUPABASE_PUBLISHABLE_KEYS`, `SUPABASE_ANON_KEY` | `context.publishable_key` |
 | `SUPABASE_SECRET_KEYS`, `SUPABASE_SERVICE_ROLE_KEY` | `context.secret_key` |

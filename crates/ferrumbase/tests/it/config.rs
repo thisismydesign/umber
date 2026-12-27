@@ -393,3 +393,19 @@ fn reads_secrets_of_functions_without_deno() {
     let problem = error(&[("FERRUMBASE_FUNCTIONS_ENV_FILE", "/nowhere")]);
     assert!(problem.starts_with("FERRUMBASE_FUNCTIONS_ENV_FILE: No such file"), "{problem}");
 }
+
+#[test]
+fn refuses_what_nothing_reads() {
+    let of = |extra: &[(&str, &str)]| {
+        let all = REQUIRED.iter().chain(extra);
+        let all = all.map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        Config::from_all_vars(&all).map(drop).map_err(|error| error.to_string())
+    };
+    let fine = [("FERRUMBASE_LISTEN", "x"), ("FERRUMBASE_MISSPELT", " "), ("OTHER", "x")];
+    assert_eq!(of(&fine), Ok(()));
+    let unread = "not a variable of this server, or of no use without another that is not set";
+    for name in ["FERRUMBASE_MISSPELT", "FERRUMBASE_CAPTCHA_URL", "FERRUMBASE_FUNCTIONS_IDLE"] {
+        assert_eq!(of(&[(name, "x")]), Err(format!("{name}: {unread}")));
+    }
+    assert_eq!(of(&[("DATABASE_URL", "")]), Err("DATABASE_URL is required".into()));
+}

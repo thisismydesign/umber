@@ -186,6 +186,8 @@ async fn signs_in_by_mail() {
     let nobody = json!({ "email": "eve@x.test", "create_user": false });
     assert_eq!(refusal(&ask(&app, "/otp", nobody.clone()).await), (422, "otp_disabled".into()));
     assert_eq!(ask(&app, "/recover", nobody).await.json(), json!({}));
+    let by_text = json!({ "email": "bob@x.test", "channel": "sms" });
+    assert_eq!(refusal(&ask(&app, "/otp", by_text).await), (400, "validation_failed".into()));
     assert_eq!(sink.all().len(), 3);
 }
 

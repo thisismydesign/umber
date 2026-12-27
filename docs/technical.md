@@ -58,6 +58,10 @@ client ── /auth/v1 ──────┐
     - a type is named so that it is found from any schema, in quotes if need be, for writes; filters leave such a type to PostgreSQL, by a literal in place of a parameter, since its schema may not be the caller's to use;
     - parameters are counted by where they stand in the statement, not by looking for `$1` in it, which changed values and names that held one: a write could find another row;
     - a query with an empty part, such as `?id=eq.1&`, is read;
+    - of two `select`s the first counts, a filter on a column whose name begins with `_` filters, and a body whose type cannot be read is refused; such a filter was dropped without a word, and a row in `text/plain` became one of defaults;
+    - a function that returns plain values has pages too, and refuses a column to select, filter or order by, all of which it passed over;
+    - what a function sets for itself of time, cost and isolation holds for the call, and all that a role sets, not its time limit alone;
+    - a column under one of the names of our own is refused where it would be left out;
     - a function that returns rows of a table whose name needs quotes, or of a type that is no table, returned nulls for what it could not decode.
     A release that has these ends the copy; a new version is copied and patched again.
   - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly. `FERRUMBASE_REST_URL` puts PostgREST back without another change.

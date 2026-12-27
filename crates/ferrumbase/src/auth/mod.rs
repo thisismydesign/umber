@@ -278,6 +278,7 @@ impl Auth {
         router
             .fallback(async || (StatusCode::NOT_FOUND, "404 page not found\n"))
             .merge(passkeys::router(&self))
+            .layer(from_fn(one_audience))
             .with_state(self)
     }
 
@@ -300,6 +301,24 @@ impl Auth {
 
     fn limit_factor(&self, address: Option<ClientAddr>) -> Result<(), AuthError> {
         within(self.limits.factor.as_ref().unwrap_or(&self.limiter), address)
+    }
+}
+
+const AUDIENCE: &str = "authenticated";
+
+/// GoTrue keeps the people of each audience apart.
+fn check_audience(asked: Option<&str>) -> Result<(), AuthError> {
+    match asked {
+        None | Some("" | AUDIENCE) => Ok(()),
+        Some(_) => Err(AuthError::unsupported("An audience other than authenticated")),
+    }
+}
+
+async fn one_audience(request: Request, next: Next) -> Response {
+    let asked = request.headers().get("x-jwt-aud").map(|asked| asked.to_str().unwrap_or("?"));
+    match check_audience(asked) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
     }
 }
 
@@ -382,6 +401,63 @@ async fn settings(State(auth): Shared) -> Json<Value> {
 /// A JSON body, whatever its content type says; none counts as an empty object.
 struct Input(Value);
 
+/// What fields hold, by the same name wherever they are taken. Another type would otherwise count as nothing said.
+const TEXTS: [&str; 35] = [
+    "access_token",
+    "action",
+    "aud",
+    "auth_code",
+    "ban_duration",
+    "chain",
+    "challenge_id",
+    "channel",
+    "client_id",
+    "client_type",
+    "code",
+    "code_challenge",
+    "code_challenge_method",
+    "code_verifier",
+    "current_password",
+    "email",
+    "factor_type",
+    "friendly_name",
+    "id",
+    "id_token",
+    "issuer",
+    "message",
+    "new_email",
+    "nonce",
+    "password",
+    "password_hash",
+    "phone",
+    "provider",
+    "redirect_to",
+    "refresh_token",
+    "role",
+    "signature",
+    "token",
+    "token_hash",
+    "type",
+];
+const SWITCHES: [&str; 5] =
+    ["create_user", "email_confirm", "link_identity", "phone_confirm", "should_soft_delete"];
+const OBJECTS: [&str; 5] =
+    ["app_metadata", "data", "gotrue_meta_security", "user_metadata", "webauthn"];
+
+fn misread(body: &Value) -> Option<String> {
+    let Some(fields) = body.as_object() else {
+        return (!body.is_null()).then(|| "want an object".into());
+    };
+    let wrong = |names: &[&str], fits: fn(&Value) -> bool, what: &str| {
+        let given = names.iter().filter_map(|name| Some((name, fields.get(*name)?)));
+        let mut wrong = given.filter(|(_, value)| !value.is_null() && !fits(value));
+        wrong.next().map(|(name, _)| format!("{name} must be {what}"))
+    };
+    wrong(&TEXTS, Value::is_string, "a string")
+        .or_else(|| wrong(&SWITCHES, Value::is_boolean, "true or false"))
+        .or_else(|| wrong(&OBJECTS, Value::is_object, "an object"))
+}
+
 impl<S: Send + Sync> FromRequest<S> for Input {
     type Rejection = Response;
 
@@ -391,11 +467,19 @@ impl<S: Send + Sync> FromRequest<S> for Input {
         if body.is_empty() {
             return Ok(Self(json!({})));
         }
-        let body = serde_json::from_slice(&body).map_err(|e| {
-            let message = format!("Could not parse request body as JSON: {e}");
-            AuthError::new(StatusCode::BAD_REQUEST, "bad_json", message).into_response()
-        })?;
-        Ok(Self(body))
+        let body: Result<Value, _> = serde_json::from_slice(&body);
+        let problem = match &body {
+            Ok(body) => misread(body),
+            Err(error) => Some(error.to_string()),
+        };
+        match (body, problem) {
+            (Ok(body), None) => Ok(Self(body)),
+            (_, problem) => {
+                let problem = problem.unwrap_or_default();
+                let message = format!("Could not parse request body as JSON: {problem}");
+                Err(AuthError::new(StatusCode::BAD_REQUEST, "bad_json", message).into_response())
+            }
+        }
     }
 }
 

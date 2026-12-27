@@ -100,7 +100,8 @@ impl FromRequestParts<Arc<Auth>> for ReturnTo {
     ) -> Result<Self, Self::Rejection> {
         let query = Query::<Wanted>::try_from_uri(&parts.uri).unwrap_or_default();
         let page = parts.headers.get(header::REFERER).and_then(|page| page.to_str().ok());
-        let wanted = query.redirect_to.as_deref().into_iter().chain(page);
+        let header = parts.headers.get("redirect_to").and_then(|it| it.to_str().ok());
+        let wanted = header.into_iter().chain(query.redirect_to.as_deref()).chain(page);
         let address = wanted.filter_map(|wanted| auth.allowed(wanted)).next();
         Ok(Self(address.unwrap_or_else(|| auth.site_url.clone())))
     }
@@ -201,6 +202,10 @@ pub async fn generate(
         }
         (Some(user), "signup" | "invite") if user.email_confirmed_at.is_some() => {
             return Err(AuthError::email_exists());
+        }
+        (Some(user), "signup") => {
+            user.merge_metadata(&mut tx, None, body["data"].as_object()).await?;
+            (user, kind)
         }
         (Some(user), _) => (user, kind),
         (None, _) => {

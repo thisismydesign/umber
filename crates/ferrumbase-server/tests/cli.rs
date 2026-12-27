@@ -75,6 +75,8 @@ fn says_what_it_is_missing() {
     let mut taken = SECRETS.to_vec();
     taken.extend([("DATABASE_URL", url.1), ("FERRUMBASE_LISTEN", "nowhere")]);
     assert!(failure(&["serve"], &taken).contains("cannot listen where FERRUMBASE_LISTEN says"));
+    taken.push(("FERRUMBASE_FUNCTIONS_TIMEOUT", "5"));
+    assert!(failure(&["serve"], &taken).contains("FERRUMBASE_FUNCTIONS_TIMEOUT: not a variable"));
 }
 
 #[test]

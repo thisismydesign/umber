@@ -627,7 +627,7 @@ async fn never_leaves_its_directory_whatever_a_row_says() {
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name}");
     }
     let service = sign(json!({ "role": "service_role" }));
-    let all = json!({ "prefixes": ["../secret", "odd", "lost", "bare", 7] });
+    let all = json!({ "prefixes": ["../secret", "odd", "lost", "bare"] });
     let removed = app.storage("DELETE", "/object/open", &service, all).await;
     assert_eq!(removed.json().as_array().map(Vec::len), Some(4));
     assert!(app.storage.path().join("secret").exists());
@@ -725,7 +725,98 @@ async fn names_what_it_does_not_support() {
         assert_eq!(ask(path).await.status, StatusCode::NOT_IMPLEMENTED);
     }
     assert_eq!(ask("/none").await.status, StatusCode::NOT_FOUND);
+    for path in ["/bucket/open/lifecycle", "/object/public/open/a?versionId=x"] {
+        assert_eq!(refusal(&ask(path).await), refused("501", "NotSupported"), "{path}");
+    }
     let body = app.call("POST", "/storage/v1/bucket").key(SECRET_KEY);
     let body = body.header("content-type", "application/json").body("{");
     assert_eq!(refusal(&body.send().await), refused("400", "InvalidRequest"));
+}
+
+#[tokio::test]
+async fn refuses_what_it_would_have_to_pass_over() {
+    let app = App::start().await;
+    let service = sign(json!({ "role": "service_role" }));
+    for name in ["a", "b"] {
+        let path = format!("/storage/v1/object/open/{name}");
+        app.call("POST", &path).token(&service).body("x").send().await;
+    }
+    let version = json!({ "path": "a", "versionId": "x" });
+    let of_a_version = json!({ "bucketId": "open", "sourceKey": "a", "destinationKey": "c", "sourceVersionId": "x" });
+    let unsupported = refused("501", "NotSupported");
+    let invalid = refused("400", "InvalidRequest");
+    for (method, path, body, expected) in [
+        ("POST", "/bucket", json!({ "name": "x", "type": "ANALYTICS" }), &unsupported),
+        ("POST", "/bucket", json!({ "name": "x", "versioning_status": "ENABLED" }), &unsupported),
+        ("PUT", "/bucket/open", json!({ "lifecycle_configuration": null }), &unsupported),
+        ("PUT", "/bucket/open", json!({ "public": "no" }), &invalid),
+        ("PUT", "/bucket/open", json!({ "allowed_mime_types": "image/*" }), &invalid),
+        ("PUT", "/bucket/open", json!({ "allowed_mime_types": [1] }), &invalid),
+        ("DELETE", "/object/open/a?versionId=x", json!({}), &unsupported),
+        ("DELETE", "/object/open", json!({ "prefixes": [version] }), &unsupported),
+        ("DELETE", "/object/open", json!({ "prefixes": ["a", 7] }), &invalid),
+        ("POST", "/object/copy", of_a_version.clone(), &unsupported),
+        ("POST", "/object/move", of_a_version, &unsupported),
+        ("POST", "/object/sign/open/a", json!({ "expiresIn": 9, "versionId": "x" }), &unsupported),
+        ("POST", "/object/list/open", json!({ "prefix": "", "exactMatch": true }), &unsupported),
+        (
+            "POST",
+            "/object/list/open",
+            json!({ "prefix": "", "deleteMarkers": "only" }),
+            &unsupported,
+        ),
+        (
+            "POST",
+            "/object/list/open",
+            json!({ "prefix": "", "sortBy": { "order": "DESC" } }),
+            &invalid,
+        ),
+        ("POST", "/object/list/open", json!({ "prefix": "", "search": 1 }), &invalid),
+        ("POST", "/object/list/open", json!({ "prefix": "", "limit": -1 }), &invalid),
+        ("POST", "/object/list/open", json!({ "prefix": "", "limit": "x" }), &invalid),
+    ] {
+        let answer = app.storage(method, path, &service, body.clone()).await;
+        assert_eq!(refusal(&answer), *expected, "{method} {path} {body}");
+    }
+    let first = json!({ "prefix": "", "limit": "1", "noncurrentVersions": "exclude" });
+    let first = app.storage("POST", "/object/list/open", &service, first).await.json();
+    assert_eq!(first.as_array().map(Vec::len), Some(1));
+
+    // Text says so as well as a word of JSON does.
+    for (said, public) in [(json!("false"), false), (json!("true"), true), (json!(null), false)] {
+        app.storage("PUT", "/bucket/open", &service, json!({ "public": said })).await;
+        let bucket = app.storage("GET", "/bucket/open", &service, json!({})).await;
+        assert_eq!(bucket.json()["public"], public, "{said}");
+    }
+
+    let robots = async |kind: &str| {
+        let call = app.call("POST", "/storage/v1/object/open/robots").token(&service);
+        call.header("x-robots-tag", kind).body("x").send().await
+    };
+    assert_eq!(refusal(&robots("all").await), unsupported);
+    assert_eq!(robots("none").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn takes_what_a_form_says_of_its_file() {
+    let app = App::start().await;
+    let service = sign(json!({ "role": "service_role" }));
+    let form = "--x\r\ncontent-disposition: form-data; name=\"contentType\"\r\n\r\ntext/csv\r\n\
+         --x\r\ncontent-disposition: form-data; name=\"userMetadata\"\r\n\r\n{\"by\":\"ada\"}\r\n\
+         --x\r\ncontent-disposition: form-data; name=\"\"; filename=\"f\"\r\n\r\nhi\r\n--x--\r\n";
+    let sent = app.call("POST", "/storage/v1/object/open/f").token(&service);
+    let sent = sent.header("content-type", "multipart/form-data; boundary=x").body(form);
+    assert_eq!(sent.send().await.status, StatusCode::OK);
+    app.storage("PUT", "/bucket/open", &service, json!({ "public": true })).await;
+    let get =
+        async |path: &str| app.call("GET", &format!("/storage/v1/object/{path}")).send().await;
+    let info = get("info/public/open/f").await.json();
+    assert_eq!(
+        (&info["content_type"], &info["metadata"]["by"]),
+        (&json!("text/csv"), &json!("ada"))
+    );
+    assert_eq!(refusal(&get("info/public/open/none").await), refused("404", "NoSuchKey"));
+
+    let other = app.call("GET", "/storage/v1/object/public/open/f").header("if-match", "\"x\"");
+    assert_eq!(refusal(&other.send().await), refused("412", "PreconditionFailed"));
 }

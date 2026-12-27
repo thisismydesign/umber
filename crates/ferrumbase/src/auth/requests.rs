@@ -70,6 +70,9 @@ pub async fn otp(
     if by_phone(&body, "Only an email address or phone number should be provided")? {
         return texted(auth.otp_by_phone(&body, &device).await);
     }
+    if given(&body, "email") && given(&body, "channel") {
+        return Err(AuthError::invalid("Channel should only be specified with Phone OTP"));
+    }
     let mailer = auth.mailer()?;
     let email = email(&body, "One of email or phone must be set")?;
     let challenge = Challenge::read(&body)?;

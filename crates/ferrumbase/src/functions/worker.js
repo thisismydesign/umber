@@ -112,6 +112,7 @@ globalThis.EdgeRuntime = {
       });
     if (!background.size) say("works");
     background.add(settled);
+    return work;
   },
 };
 globalThis.Supabase = {
@@ -124,8 +125,9 @@ globalThis.Supabase = {
   },
 };
 
-// Over the pipe the server asks whether this process still moves (`p`), and tells it to stop (`s`). The pipe closing
+// Over the pipe the server asks whether this process still moves (`p`), and tells it to stop (by why). The pipe closing
 // says the same, since that is all there is to see of a server that was killed.
+const REASONS = { e: "early_drop", w: "wall_clock", t: "termination" };
 let watching = false;
 async function watch() {
   if (watching) return;
@@ -134,17 +136,19 @@ async function watch() {
   for (let read; (read = await Deno.stdin.read(bytes)) !== null;) {
     const asked = new TextDecoder().decode(bytes.subarray(0, read));
     if (asked.includes("p")) say("moves");
-    if (asked.includes("s")) leave();
+    const why = [...asked].find((letter) => letter in REASONS);
+    if (why) leave(REASONS[why]);
   }
-  leave();
+  leave(REASONS.t);
 }
 
 let leaving = false;
-async function leave() {
+async function leave(reason) {
   if (leaving) return;
   leaving = true;
   setTimeout(() => exit(0), Number(farewell));
-  globalThis.dispatchEvent(new Event("beforeunload"));
+  const event = new CustomEvent("beforeunload", { cancelable: true, detail: { reason } });
+  globalThis.dispatchEvent(event);
   while (background.size) await Promise.all(background);
   exit(0);
 }

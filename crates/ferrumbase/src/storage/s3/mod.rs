@@ -68,13 +68,12 @@ impl Ask {
 
     /// Everything a request may ask for beside its own is something this server does not do, and must not pass over.
     fn only(&self, queries: &[&str]) -> Result<(), StorageError> {
-        const HEADERS: [&str; 17] = [
+        const HEADERS: [&str; 16] = [
             "x-amz-content-sha256",
             "x-amz-date",
             "x-amz-security-token",
             "x-amz-decoded-content-length",
             "x-amz-trailer",
-            "x-amz-sdk-checksum-algorithm",
             "x-amz-metadata-directive",
             // Of these there are none to copy or to leave.
             "x-amz-tagging-directive",
@@ -96,13 +95,27 @@ impl Ask {
         let ours =
             |name: &str| name.starts_with("X-Amz-") || name == "x-id" || queries.contains(&name);
         let query = self.query.iter().map(|(name, _)| name.as_str()).find(|name| !ours(name));
-        let writes = !matches!(self.parts.method, Method::GET | Method::HEAD);
+        let method = &self.parts.method;
+        let writes = !matches!(*method, Method::GET | Method::HEAD);
+        // Clients ask for the first two of themselves, and do without an answer.
+        let checked = |name: &str| match name {
+            "x-amz-checksum-mode" => *method == Method::GET,
+            "x-amz-checksum-algorithm" => *method == Method::POST,
+            "x-amz-sdk-checksum-algorithm" => {
+                self.header(name).is_some_and(|kind| contents::Kind::named(kind).is_some())
+            }
+            _ => name.starts_with("x-amz-checksum-") && contents::Kind::of(name).is_some(),
+        };
+        // To replace only what is there still, or something else than what was seen.
+        let conditional = |name: &str| {
+            name == "if-match" || name == "if-none-match" && self.header(name) != Some("*")
+        };
         let known = |name: &str| {
             !name.starts_with("x-amz-")
-                && !(writes && (name == "if-match" || UNKEPT.contains(&name)))
+                && !(writes && (conditional(name) || UNKEPT.contains(&name)))
                 || HEADERS.contains(&name)
                 || name.starts_with(META)
-                || name.starts_with("x-amz-checksum-")
+                || checked(name)
                 || USUAL
                     .iter()
                     .any(|(usual, value)| *usual == name && self.header(name) == Some(value))
@@ -248,11 +261,12 @@ impl Storage {
         let (Some(caller), Some(signer)) = (caller, signer) else {
             return Err(signature::mismatch());
         };
-        // A signed address says in its query what a request says in its headers. Not so of checksums: what clients put
-        // there is that of an empty body, before there is any other.
+        // A signed address says in its query what a request says in its headers. Not so of the checksum of an empty body,
+        // which clients put there while there is no other.
         let (heads, query): (Vec<_>, _) =
             query.into_iter().partition(|(name, _)| name.starts_with("x-amz-"));
-        for (name, value) in heads.iter().filter(|(name, _)| !name.contains("-checksum-")) {
+        for (name, value) in heads.iter().filter(|(name, sum)| !contents::is_of_nothing(name, sum))
+        {
             let (Ok(name), Ok(value)) = (name.parse::<HeaderName>(), value.parse()) else {
                 let message = format!("The value of {name} is not valid");
                 return Err(StorageError::s3(400, "InvalidArgument", message));
@@ -306,8 +320,15 @@ impl Storage {
                 }
                 Method::PUT => {
                     ask.only(&[])?;
-                    // It may name a region, which there is one of.
-                    ask.body(body).await?;
+                    let asked = ask.body(body).await?;
+                    if !asked.is_empty() {
+                        // It may name a region, which there is one of.
+                        let (own, _) = xml::read(&asked, "CreateBucketConfiguration", "")?;
+                        let mut own = own.iter().map(|(name, _)| name);
+                        if let Some(what) = own.find(|name| *name != "LocationConstraint") {
+                            return Err(not_implemented(what));
+                        }
+                    }
                     let asked = Ok(axum::Json(json!({ "id": bucket, "name": bucket })));
                     buckets::create(state(), caller(), asked).await?;
                     Ok([(header::LOCATION, format!("/{bucket}"))].into_response())
@@ -353,10 +374,12 @@ impl Storage {
             Method::DELETE => {
                 ask.only(&[])?;
                 let operation = "storage.s3.object.delete";
-                let gone = self.delete(&ask.caller, operation, bucket, &[name]).await?;
+                let names = [name.to_owned(), as_folder(name)];
+                let names = [&*names[0], &*names[1]];
+                let gone = self.delete(&ask.caller, operation, bucket, &names).await?;
                 if gone.is_empty() {
                     self.rules(bucket).await?;
-                    if !self.s3_left(bucket, &[name]).await?.is_empty() {
+                    if !self.s3_left(bucket, &names).await?.is_empty() {
                         return Err(StorageError::denied("Access Denied"));
                     }
                 }
@@ -491,13 +514,7 @@ impl Storage {
             for (field, value) in object {
                 match field.as_str() {
                     "Key" => names.push(value.as_str()),
-                    _ => {
-                        return Err(StorageError::s3(
-                            501,
-                            "NotImplemented",
-                            format!("{field} is not implemented"),
-                        ));
-                    }
+                    _ => return Err(not_implemented(field)),
                 }
             }
         }
@@ -506,11 +523,13 @@ impl Storage {
             return Err(StorageError::s3(400, "MalformedXML", message));
         }
         self.rules(bucket).await?;
-        self.delete(&ask.caller, "storage.s3.object.delete_many", bucket, &names).await?;
-        let left = self.s3_left(bucket, &names).await?;
+        let folders: Vec<_> = names.iter().map(|name| as_folder(name)).collect();
+        let all: Vec<_> = names.iter().copied().chain(folders.iter().map(String::as_str)).collect();
+        self.delete(&ask.caller, "storage.s3.object.delete_many", bucket, &all).await?;
+        let left = self.s3_left(bucket, &all).await?;
         let mut xml = Xml::new("DeleteResult");
-        for name in names {
-            if left.iter().any(|it| it == name) {
+        for (name, folder) in names.into_iter().zip(&folders) {
+            if left.iter().any(|it| it == name || it == folder) {
                 xml.open("Error").tag("Key", name).tag("Code", "AccessDenied");
                 xml.tag("Message", "Access Denied").close("Error");
             } else if !quiet {
@@ -538,7 +557,6 @@ impl Storage {
         let reads = ask.parts.method == Method::GET;
         let operation = if reads { "storage.s3.object.get" } else { "storage.s3.object.info" };
         let object = self.find(&ask.caller, operation, bucket, name).await?;
-        check_conditions(&ask.parts.headers, "", &object)?;
         let mut request = Request::new(Body::empty());
         // Asked with an entity tag, that alone counts.
         let seen =
@@ -602,9 +620,8 @@ impl Storage {
     ) -> Result<Response, StorageError> {
         ask.only(&[])?;
         let length = contents::length(&ask.parts.headers)?;
-        // Tools make a folder by an empty object that ends in a slash, which has a name of its own here.
-        let folder = format!("{name}.emptyFolderPlaceholder");
-        let name = if name.ends_with('/') && length == 0 { &folder } else { name };
+        let folder = as_folder(name);
+        let name = if length == 0 { &folder } else { name };
         check_name(name)?;
         let description = ask.description()?;
         let contents = contents::read(&ask.parts.headers, &ask.claim, ask.signer.clone(), body)?;
@@ -668,6 +685,16 @@ impl Storage {
 const KEY: &percent_encoding::AsciiSet =
     &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
+/// Tools make a folder by an empty object that ends in a slash, which has a name of its own here.
+fn as_folder(name: &str) -> String {
+    let placeholder = if name.ends_with('/') { ".emptyFolderPlaceholder" } else { "" };
+    format!("{name}{placeholder}")
+}
+
+fn not_implemented(what: &str) -> StorageError {
+    StorageError::s3(501, "NotImplemented", format!("{what} is not implemented"))
+}
+
 fn not_allowed() -> StorageError {
     let message = "The specified method is not allowed against this resource.";
     StorageError::s3(405, "MethodNotAllowed", message)
@@ -682,7 +709,7 @@ fn precondition() -> StorageError {
 const COPIED: &str = "x-amz-copy-source-";
 
 /// Whether the client may have the object. That it has it already is for [`Storage::serve`] to say, except of a copy.
-fn check_conditions(
+pub fn check_conditions(
     headers: &HeaderMap,
     prefix: &str,
     object: &Object,

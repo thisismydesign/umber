@@ -386,6 +386,8 @@ async fn broadcasts_over_http() {
         (one(&"x".repeat(256)), json, "{}", 422),
         (one("x"), json, &"x".repeat(1001), 422),
         (one("x"), json, &"x".repeat(4001), 413),
+        (format!("{}?persist=true", one("x")), json, "{}", 422),
+        (format!("{}?persist=true&private=true", one("x")), json, "{}", 501),
     ] {
         let answer = post(&path, SECRET_KEY, kind, body.into()).await;
         assert_eq!(answer.0, status, "{path} {body}");
@@ -400,16 +402,20 @@ async fn broadcasts_over_http() {
     for _ in 0..2 {
         assert_eq!(client.hear().await, json!([null, null, "realtime:a b", "broadcast", whole]));
     }
+    let id = uuid::Uuid::new_v4();
+    let named = json!({ "topic": "a b", "event": "m", "payload": {}, "id": id });
+    assert_eq!(batch(SECRET_KEY, json!([named])).await.0, 202);
+    assert_eq!(client.hear().await[4]["meta"], json!({ "id": id }));
     let mixed = json!([
         good,
         { "topic": "", "event": 4 },
-        { "topic": "a", "event": "e", "payload": [1], "private": 1 },
+        { "topic": "a", "event": "e", "payload": [1], "private": 1, "id": "x" },
         { "topic": "a", "event": "e", "payload": { "x": "x".repeat(1000) } },
     ]);
     let problems = json!([
         {},
         { "topic": ["can't be blank"], "event": ["is invalid"], "payload": ["can't be blank"] },
-        { "payload": ["is invalid"], "private": ["is invalid"] },
+        { "payload": ["is invalid"], "private": ["is invalid"], "id": ["is invalid"] },
         { "payload": ["Payload size exceeds tenant limit"] },
     ]);
     assert_eq!(

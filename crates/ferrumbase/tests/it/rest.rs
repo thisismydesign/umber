@@ -243,3 +243,127 @@ async fn orders_by_names_in_quotes() {
         assert_eq!(first(odd).await, Value::Null, "{odd}");
     }
 }
+
+#[tokio::test]
+async fn heeds_what_the_database_tells_postgrest() {
+    let app = zoo(|_| {}).await;
+    let set = async |settings: &str| {
+        let name = &app.database.name;
+        let settings = settings
+            .split(';')
+            .map(|setting| format!("alter role authenticator in database {name} {setting};"));
+        let settings = settings.collect::<String>();
+        app.database.run(&format!("{settings} notify pgrst, 'reload config'")).await;
+    };
+    app.database
+        .run(
+            "create function public.gate() returns void language plpgsql as $$ begin
+               if current_setting('request.headers')::json ->> 'x-blocked' = current_setting('request.path') then
+                 raise 'blocked' using errcode = '42501';
+               end if;
+             end $$",
+        )
+        .await;
+    set(
+        "set pgrst.db_pre_request = 'public.gate'; set pgrst.db_max_rows = '1';
+         set pgrst.db_aggregates_enabled = 'true'; set pgrst.db_schemas = 'public';
+         set pgrst.db_extra_search_path = 'public, extensions'; set pgrst.db_plan_enabled = 'true'",
+    )
+    .await;
+    ferrumbase_testing::until(async || {
+        get(&app, "/keepers").await.json().as_array().unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(get(&app, "/keepers?select=id.sum()").await.status, StatusCode::OK);
+    for (method, path, seen) in [
+        ("GET", "/rest/v1/keepers", "/keepers"),
+        ("GET", "/rest/v1/", "/"),
+        ("POST", "/graphql/v1", "/"),
+    ] {
+        let ask = async |blocked: &str| {
+            let call = app.call(method, path).key(SECRET_KEY).header("x-blocked", blocked);
+            let query = json!({ "query": "{ keepersCollection { edges { node { id } } } }" });
+            String::from_utf8(call.json(query).send().await.bytes).unwrap()
+        };
+        assert!(ask(seen).await.contains("blocked"), "{path}");
+        assert!(!ask("/other").await.contains("blocked"), "{path}");
+    }
+
+    let refused = async |setting: &str| {
+        let (name, value) = setting.split_once(" = ").unwrap();
+        set(&format!("set {name} = '{value}'")).await;
+        let answer = once_changed(&app, "/keepers", StatusCode::OK).await;
+        assert_eq!(answer.status, StatusCode::NOT_IMPLEMENTED);
+        let message = format!("{name} = '{value}' is not supported by Ferrumbase");
+        assert_eq!(answer.json()["message"], message);
+        set(&format!("reset {name}")).await;
+        once_changed(&app, "/keepers", StatusCode::NOT_IMPLEMENTED).await;
+    };
+    refused("pgrst.openapi_mode = disabled").await;
+    refused("pgrst.db_schemas = public, offstage").await;
+    refused("pgrst.db_max_rows = many").await;
+}
+
+#[tokio::test]
+async fn brings_what_a_role_has_set() {
+    let app = App::start().await;
+    let role = format!("dora_{}", app.database.name);
+    app.database
+        .run(&format!(
+            "create role {role}; grant {role} to authenticator; grant usage on schema public to {role};
+             alter role {role} set default_transaction_isolation = 'serializable';
+             alter role {role} set work_mem = '7MB';
+             create function public.mine() returns text language sql stable as
+               $$ select concat_ws(' ', current_setting('transaction_isolation'), current_setting('work_mem')) $$;"
+        ))
+        .await;
+    once_changed(&app, "/rpc/mine", StatusCode::NOT_FOUND).await;
+    let token = sign(json!({ "role": role }));
+    let mine = app.call("GET", "/rest/v1/rpc/mine").token(&token).send().await;
+    assert_eq!(mine.json(), json!("serializable 7MB"));
+    app.database.run(&format!("drop owned by {role}; drop role {role}")).await;
+}
+
+#[tokio::test]
+async fn passes_over_nothing_in_a_request() {
+    let app = zoo(|_| {}).await;
+    app.database
+        .run(
+            "create table public.odd (id int primary key, _hidden int, pgrst_join_1 int, keeper smallint references public.keepers);
+             insert into public.odd values (1, 5, 6, 1), (2, 7, 8, 1);
+             create function public.odds() returns setof public.odd language sql stable as 'select * from public.odd';
+             grant all on public.odd to service_role",
+        )
+        .await;
+    let all = once_changed(
+        &app,
+        "/odd?_hidden=eq.7&select=id,pgrst_join_1&select=_hidden",
+        StatusCode::NOT_FOUND,
+    );
+    assert_eq!(all.await.json(), json!([{ "id": 2, "pgrst_join_1": 8 }]));
+    let called = get(&app, "/rpc/odds?_hidden=eq.7&select=id").await;
+    assert_eq!(called.json(), json!([{ "id": 2 }]));
+    for (path, status, code) in [
+        ("/odd?select=*,keepers(name)", 400, "0A000"),
+        ("/odd?select=pgrst_order_1:id,keepers(name)", 400, "0A000"),
+        ("/rpc/now_ish?nope=eq.1", 400, "42703"),
+        ("/rpc/now_ish?select=nope", 400, "42703"),
+    ] {
+        let answer = get(&app, path).await;
+        assert_eq!(
+            (answer.status.as_u16(), &answer.json()["code"]),
+            (status, &json!(code)),
+            "{path}"
+        );
+    }
+    let write = async |kind: &str, returns: &str| {
+        let call = app.call("POST", "/rest/v1/odd").key(SECRET_KEY).header("content-type", kind);
+        call.header("prefer", returns).body(r#"{"id": 3}"#).send().await
+    };
+    let json = "application/json";
+    assert_eq!(write(json, "return=representation").await.json()["code"], "0A000");
+    assert_eq!(write(json, "return=minimal").await.status, StatusCode::CREATED);
+    for kind in ["text/plain", "application/x-other"] {
+        assert_eq!(write(kind, "return=minimal").await.json()["code"], "PGRST102", "{kind}");
+    }
+}

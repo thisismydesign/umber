@@ -76,6 +76,12 @@ pub struct CallPlan {
     /// rather than one value of it.
     #[serde(default)]
     pub variadic_params: Vec<String>,
+    /// Ferrumbase: which of the rows, where no read plan says so.
+    #[serde(default)]
+    pub range: crate::api_request::Range,
+    /// Ferrumbase: what the function has set before it is called.
+    #[serde(default)]
+    pub settings: Vec<(String, String)>,
 }
 
 /// How parameters are passed to the function.
@@ -150,6 +156,8 @@ impl CallPlan {
                 .filter(|p| p.variadic)
                 .map(|p| p.name.clone())
                 .collect(),
+            range: super::resolve_top_level_range(request),
+            settings: routine.settings.clone(),
         })
     }
 

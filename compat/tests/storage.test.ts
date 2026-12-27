@@ -177,6 +177,9 @@ describe("reading", () => {
     assert.equal((await bucket.upload(name, text)).error, null);
     const read = await get(bucket.getPublicUrl(name).data.publicUrl);
     assert.equal(new TextDecoder().decode(read.body), "hello");
+    const told = await get(`${URL_}/storage/v1/object/info/public/open/${name}`);
+    assert.equal(told.status, 200);
+    assert.equal(JSON.parse(new TextDecoder().decode(told.body)).name, name);
     const saved = await get(bucket.getPublicUrl(name, { download: true }).data.publicUrl);
     assert.match(saved.headers.get("content-disposition") ?? "", /^attachment/);
   });

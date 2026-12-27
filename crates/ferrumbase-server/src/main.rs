@@ -7,8 +7,8 @@ use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, anyhow, bail};
 use ferrumbase::{
-    Config, EncryptionKeys, Ferrumbase, MigrateError, PUBLISHABLE_PREFIX, SECRET_PREFIX,
-    generate_key, generate_signing_key,
+    Config, ConfigError, EncryptionKeys, Ferrumbase, MigrateError, PUBLISHABLE_PREFIX,
+    SECRET_PREFIX, generate_key, generate_signing_key,
 };
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -121,9 +121,20 @@ fn give_memory_back(arguments: &[&str]) {
     let _ = signal(SignalKind::pipe());
 }
 
+/// The library takes these for handlers in Rust too, of which there are none here.
+fn configuration() -> Result<Config, ConfigError> {
+    let config = Config::from_env()?;
+    let is_set = |name: &&str| std::env::var(name).is_ok_and(|value| !value.trim().is_empty());
+    let of_functions = ["FERRUMBASE_FUNCTIONS_ENV_FILE", "FERRUMBASE_FUNCTIONS_TIMEOUT"];
+    match of_functions.into_iter().find(is_set) {
+        Some(name) if config.edge_functions.is_none() => Err(ConfigError::Unread(name.into())),
+        _ => Ok(config),
+    }
+}
+
 async fn serve() -> Result<()> {
     let address = std::env::var("FERRUMBASE_LISTEN").unwrap_or_else(|_| "127.0.0.1:8000".into());
-    let app = Ferrumbase::new(Config::from_env()?)?;
+    let app = Ferrumbase::new(configuration()?)?;
     let listener =
         TcpListener::bind(&address).await.context("cannot listen where FERRUMBASE_LISTEN says")?;
     let address = listener.local_addr()?;

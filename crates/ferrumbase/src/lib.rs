@@ -32,6 +32,7 @@ mod proxy;
 mod readers;
 mod realtime;
 mod rest;
+mod seen;
 mod signing;
 mod storage;
 mod studio;

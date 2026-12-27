@@ -60,6 +60,7 @@ pub fn parse_query_params_with(
         .collect::<Vec<_>>()
         .join("&");
 
+    let mut named = std::collections::HashSet::new();
     for (key, value) in pairs {
         // PostgREST reads the query string with `parseQueryReplacePlus True`:
         // a raw `+` is a space, while `%2B` is a literal plus. URLSearchParams
@@ -120,6 +121,8 @@ pub fn parse_query_params_with(
         }
 
         match key {
+            // Ferrumbase: the first counts, as in PostgREST.
+            "select" | "columns" | "on_conflict" if !named.insert(key.to_string()) => {}
             "select" => {
                 params.select = match lenient_select {
                     true => parse_select_lenient(&decoded_value)?,
@@ -137,7 +140,8 @@ pub fn parse_query_params_with(
                         .collect(),
                 );
             }
-            key if !key.starts_with('_') => {
+            // Ferrumbase: also of a name that begins with `_`, which was dropped.
+            key => {
                 if is_rpc {
                     params.params.push((key.to_string(), decoded_value.clone()));
                 }
@@ -158,10 +162,6 @@ pub fn parse_query_params_with(
                 } else {
                     params.filters.push((path, filter));
                 }
-            }
-            _ => {
-                // RPC parameters (anything else)
-                params.params.push((key.to_string(), decoded_value));
             }
         }
     }

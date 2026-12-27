@@ -40,6 +40,8 @@ pub enum Content<'a> {
     Bytes(&'a [u8]),
 }
 
+/// Phoenix's own, for any event, with bytes for a payload.
+const BYTES: u8 = 0;
 const PUSH: u8 = 3;
 const DELIVERY: u8 = 4;
 const JSON: u8 = 1;
@@ -89,7 +91,7 @@ impl Protocol {
                     payload: Payload::Json(payload.get()),
                 })
             }
-            (Self::V2, Message::Binary(bytes)) => read_push(bytes),
+            (Self::V2, Message::Binary(bytes)) => read_push(bytes).or_else(|| read_bytes(bytes)),
             _ => None,
         }
     }
@@ -165,6 +167,25 @@ pub fn pieces(message: Message) -> Vec<Message> {
     (0..contents.len()).step_by(PIECE).map(piece).collect()
 }
 
+/// As one whose payload is no object, which is how the reference answers all of them.
+fn read_bytes(bytes: &[u8]) -> Option<Frame<'_>> {
+    let (&[BYTES, join_ref, reference, topic, event], mut rest) = bytes.split_first_chunk()? else {
+        return None;
+    };
+    let mut text = |length: u8| {
+        let (text, left) = rest.split_at_checked(length.into())?;
+        rest = left;
+        std::str::from_utf8(text).ok()
+    };
+    Some(Frame {
+        join_ref: json!(text(join_ref)?).to_string(),
+        reference: json!(text(reference)?).to_string(),
+        topic: text(topic)?.to_owned(),
+        event: text(event)?.to_owned(),
+        payload: Payload::Json("null"),
+    })
+}
+
 /// Six lengths and a kind, then what they measure: references, topic, event, metadata nobody uses, contents.
 fn read_push(bytes: &[u8]) -> Option<Frame<'_>> {
     let (&[PUSH, join_ref, reference, topic, event, metadata, kind], mut rest) =
@@ -216,11 +237,25 @@ mod tests {
             let part = Message::Binary(good[..end].to_vec().into());
             assert_eq!(Protocol::V2.read(&part), None, "{end}");
         }
-        let other = [&[0], &good[1..]].concat();
+        let other = [&[9], &good[1..]].concat();
         assert_eq!(Protocol::V2.read(&Message::Binary(other.into())), None);
         // Two values where one belongs would let a sender write the rest of somebody else's frame.
         let forged = push(["1", "2", "t", "e", ""], JSON, br#"{},"topic":"other""#);
         assert_eq!(Protocol::V2.read(&Message::Binary(forged.into())), None);
+    }
+
+    #[test]
+    fn takes_bytes_for_no_payload() {
+        let sent = [&[BYTES, 1, 1, 1, 9][..], b"12tbroadcast", &[255]].concat();
+        for end in 0..17 {
+            let part = Message::Binary(sent[..end].to_vec().into());
+            assert_eq!(Protocol::V2.read(&part), None, "{end}");
+        }
+        let sent = Message::Binary(sent.into());
+        let frame = Protocol::V2.read(&sent).unwrap();
+        assert_eq!([frame.join_ref, frame.reference], ["\"1\"", "\"2\""]);
+        assert_eq!([frame.topic, frame.event], ["t", "broadcast"]);
+        assert_eq!(frame.payload, Payload::Json("null"));
     }
 
     #[test]

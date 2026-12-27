@@ -58,6 +58,8 @@ struct Position {
     todo: VecDeque<Work>,
     /// Transactions to read together: one alone after a failure, to find which it was.
     together: usize,
+    /// Rows to read for a page. What is stored compressed only shows its length when read, so the last page tells.
+    rows: usize,
     /// The last connection, by process and start: if it died unnoticed, PostgreSQL still has it, its lock and its query.
     session: Option<(i32, String)>,
 }
@@ -105,8 +107,13 @@ impl Feed {
     pub async fn run(self: Arc<Self>) {
         loop {
             self.wanted.notified().await;
-            let mut position =
-                Position { seen: None, todo: VecDeque::new(), together: PAGE, session: None };
+            let mut position = Position {
+                seen: None,
+                todo: VecDeque::new(),
+                together: PAGE,
+                rows: PAGE_MESSAGES,
+                session: None,
+            };
             while let Err(error) = self.follow(&mut position).await {
                 tracing::warn!(%error, "cannot follow the database's broadcasts; trying again");
                 self.up.send_replace(false);
@@ -210,7 +217,7 @@ impl Feed {
         let wake = if wake { "select pg_advisory_unlock_all()" } else { "select" };
         answered(sqlx::query(wake).execute(&mut *listener)).await?;
         while position.todo.len() < PAGE && self.find(listener, position).await? {}
-        let some = position.together.min(position.todo.len());
+        let some = position.together.min(position.rows).min(position.todo.len());
         if some == 0 {
             return Ok(false);
         }
@@ -329,15 +336,16 @@ impl Feed {
             .bind(work().map(|work| work.transaction.to_string()).collect::<Vec<_>>())
             .bind(work().map(|work| work.at.clone()).collect::<Vec<_>>())
             .bind(work().map(|work| work.id).collect::<Vec<_>>())
-            .bind(PAGE as i64)
+            .bind(position.rows as i64)
             .bind((self.max_message_size * PAGE_MESSAGES) as i64)
             .fetch_all(listener)
             .await
     }
 
-    /// Tells a page of the first `some` in line. Those it held all of are done; the one it ended in goes to the back.
+    /// Tells a page of the first `some` in line. Those it held all of are done; the one it ended in goes to the back, if
+    /// the page was full.
     fn tell(&self, position: &mut Position, some: usize, rows: &[PgRow]) -> Result<(), Error> {
-        let mut done = some;
+        let (mut done, mut full, limit) = (some, false, position.rows);
         for (at, row) in rows.iter().enumerate() {
             let turn = row.try_get::<i64, _>("turn")? as usize - 1;
             let mut size = 0;
@@ -357,13 +365,14 @@ impl Feed {
             let work = &mut position.todo[turn];
             work.told += size;
             let keys = row.try_get::<i64, _>("keys")? as usize;
-            if at + 1 == rows.len() && (rows.len() < keys || keys == PAGE) {
+            if at + 1 == rows.len() && (rows.len() < keys || keys == limit) {
                 (work.at, work.id) = (row.try_get("at")?, row.try_get("id")?);
-                done = turn;
+                (done, full) = (turn, rows.len() < keys || keys == PAGE);
+                position.rows = (rows.len() * 2).min(PAGE);
             }
         }
         position.todo.drain(..done);
-        if done < some {
+        if full {
             position.todo.rotate_left(1);
         }
         Ok(())

@@ -145,14 +145,11 @@ impl EdgeFunctions {
             };
             secrets.insert(name, value);
         }
-        secrets.extend(read_secrets(env_file, &directory.join(".env"))?);
-        secrets.retain(|name, _| {
-            let own = name.starts_with("SUPABASE_");
-            if own {
-                tracing::warn!(name, "left out: names in SUPABASE_ are the server's to set");
-            }
-            !own
-        });
+        leave_out_reserved(&mut secrets);
+        let own = directory.join(".env");
+        if let Some(path) = env_file.or(own.exists().then_some(&*own)) {
+            secrets.extend(read_secrets(path)?);
+        }
         Ok(Self {
             deno: deno.into(),
             directory,
@@ -228,19 +225,24 @@ fn is_slug(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
 }
 
-fn read_secrets(
-    given: Option<&Path>,
-    default: &Path,
-) -> Result<BTreeMap<String, String>, ConfigError> {
-    let path = match given {
-        Some(path) => path,
-        None if default.exists() => default,
-        None => return Ok(BTreeMap::new()),
-    };
+fn leave_out_reserved(secrets: &mut BTreeMap<String, String>) {
+    secrets.retain(|name, _| {
+        let own = name.starts_with("SUPABASE_");
+        if own {
+            tracing::warn!(name, "left out: names in SUPABASE_ are the server's to set");
+        }
+        !own
+    });
+}
+
+pub fn read_secrets(path: &Path) -> Result<BTreeMap<String, String>, ConfigError> {
     let wrong = |problem: String| ConfigError::Invalid(SECRETS, problem);
     let text = std::fs::read_to_string(path).map_err(|e| wrong(e.to_string()))?;
     // Not the line itself, which may hold a secret.
-    parse_secrets(&text).map_err(|line| wrong(format!("line {line} is not NAME=value")))
+    let secrets = parse_secrets(&text);
+    let mut secrets = secrets.map_err(|line| wrong(format!("line {line} is not NAME=value")))?;
+    leave_out_reserved(&mut secrets);
+    Ok(secrets)
 }
 
 /// `NAME=value` lines, as the CLI reads them: comments, `export`, and quotes, inside which a value may go on for

@@ -66,7 +66,7 @@ pub use sqlx;
 
 use auth::Auth;
 use background::Background;
-use functions::{Edge, Functions};
+use functions::{Edge, Functions, Gate, Native};
 use gateway::Addressing;
 use graphql::Graphql;
 use jwt::Jwt;
@@ -83,7 +83,6 @@ use studio::Studio;
 /// A backend being put together; [`Ferrumbase::serve`] runs it.
 pub struct Ferrumbase {
     context: Context,
-    jwt: Jwt,
     addressing: Arc<Addressing>,
     functions: Functions,
     connections: Connections,
@@ -155,7 +154,10 @@ impl Ferrumbase {
             .layer(from_fn_with_state(keys.clone(), gateway::authorize));
         let studio = config.studio.then(|| Studio::new(&config, pool.clone(), connections.clone()));
         let edge = config.edge_functions.clone();
-        let edge = edge.map(|edge| Edge::new(edge, &config, jwt.clone(), keys.clone()));
+        let gate = Gate::new(jwt.clone(), keys.clone());
+        let edge = edge.map(|edge| Edge::new(edge, &config, &jwt, &keys, gate.clone()));
+        let native = Native::new(gate, config.function_timeout);
+        let secrets = Arc::new(config.secrets_of_functions());
         let upstreams = config.function_upstreams.into_iter();
         Ok(Self {
             shutdown_grace: config.shutdown_grace,
@@ -164,6 +166,8 @@ impl Ferrumbase {
             upload_limits: (config.file_size_limit, config.resumable_limit),
             site: Router::new().fallback(no_route),
             context: Context {
+                secrets,
+                work: native.work().clone(),
                 public_url: config.public_url.clone(),
                 site_url: config.site_url,
                 publishable_key: config.publishable_keys[0].clone(),
@@ -172,7 +176,6 @@ impl Ferrumbase {
                 services,
                 pool,
             },
-            jwt,
             addressing: Arc::new(Addressing {
                 trust_forwarded_for: config.trust_forwarded_for,
                 public_url: config.public_url,
@@ -180,7 +183,7 @@ impl Ferrumbase {
             functions: Functions {
                 upstreams: upstreams.map(|(name, upstream)| (name, Proxy::new(upstream))).collect(),
                 edge,
-                ..Functions::default()
+                native,
             },
             connections,
             background,
@@ -200,7 +203,7 @@ impl Ferrumbase {
         build: impl FnOnce(Context) -> Router,
     ) -> Self {
         let handler = build(self.context.clone());
-        self.functions.native.insert(name.into(), (access, handler));
+        self.functions.native.mount(name, access, handler);
         self
     }
 
@@ -217,12 +220,10 @@ impl Ferrumbase {
     /// or every request seems to come from this machine.
     pub fn router(self) -> Router {
         let Context { services, pool, .. } = self.context;
-        let studio = self.studio.map(|studio| {
-            let native = self.functions.native.keys();
-            studio.router(self.keys, native)
-        });
+        let studio =
+            self.studio.map(|studio| studio.router(self.keys, self.functions.native.names()));
         let functions = Router::new()
-            .nest_service("/functions/v1", self.functions.router(self.jwt))
+            .nest_service("/functions/v1", self.functions.router())
             .layer(from_fn(gateway::functions_cors));
         services
             .route("/healthz", get(move || health(pool)))
@@ -245,6 +246,7 @@ impl Ferrumbase {
         async move {
             let connections = self.connections.clone();
             let edge = self.functions.edge.clone();
+            let native = self.functions.native.work().clone();
             let background = self.background.clone();
             let sockets = connections.clone();
             let (asked, stopping) = tokio::sync::oneshot::channel();
@@ -262,7 +264,7 @@ impl Ferrumbase {
                         edge.stop(soon).await;
                     }
                 };
-                tokio::join!(edge, background.stop(soon));
+                tokio::join!(edge, native.stop(soon), background.stop(soon));
                 sockets.stop();
                 let _ = asked.send(deadline);
             };

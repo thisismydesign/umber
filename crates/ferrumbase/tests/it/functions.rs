@@ -1,11 +1,14 @@
+use std::time::Duration;
+
 use axum::Router;
 use axum::body::Body;
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use axum::routing::{any, get};
-use ferrumbase::{Access, Caller, ClientAddr, Context};
+use ferrumbase::{Access, Caller, ClientAddr, Config, Context};
 use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use ferrumbase_testing::{App, PUBLISHABLE_KEY, sign};
+use ferrumbase_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY, sign};
 
 #[tokio::test]
 async fn mounts_an_applications_handlers() {
@@ -32,7 +35,8 @@ async fn mounts_an_applications_handlers() {
                 let whose = |caller: axum::Extension<Caller>| async move {
                     caller.user_id().unwrap_or("nobody").to_owned()
                 };
-                Router::new().route("/", get(whose))
+                let role = |caller: axum::Extension<Caller>| async move { caller.role.clone() };
+                Router::new().route("/", get(whose)).route("/role", get(role))
             })
         },
     )
@@ -52,11 +56,89 @@ async fn mounts_an_applications_handlers() {
     assert_eq!(text("/functions/v1").await.0, StatusCode::NOT_FOUND);
 
     assert_eq!(text("/functions/v1/members").await.0, StatusCode::UNAUTHORIZED);
+    for (key, role) in [(PUBLISHABLE_KEY, "anon"), (SECRET_KEY, "service_role")] {
+        let answer = app.call("GET", "/functions/v1/members/role").key(key).send().await;
+        assert_eq!(answer.bytes, role.as_bytes());
+    }
     let whose = async |claims: Value| {
         app.call("GET", "/functions/v1/members").token(&sign(claims)).send().await.bytes
     };
     assert_eq!(whose(json!({ "sub": "ada", "role": "authenticated" })).await, b"ada");
     assert_eq!(whose(json!({ "role": "anon" })).await, b"nobody");
+}
+
+/// A function `works`, whose path says how. It sends a word when it is done, however that comes about.
+async fn at_work(limit: Duration) -> (App, UnboundedReceiver<&'static str>) {
+    let (tell, told) = unbounded_channel();
+    let settings = |config: &mut Config| {
+        config.function_timeout = limit;
+        config.function_secrets.insert("GREETING".into(), "hello".into());
+    };
+    let app = App::with(settings, |app| {
+        app.function("works", Access::Public, |context| {
+            let pause = || tokio::time::sleep(Duration::from_millis(300));
+            let (slowly, later) = (tell.clone(), tell);
+            let secret = context.clone();
+            Router::new()
+                .route(
+                    "/slowly",
+                    get(async move || {
+                        slowly
+                            .send({
+                                pause().await;
+                                "slowly"
+                            })
+                            .unwrap()
+                    }),
+                )
+                .route("/never", get(std::future::pending::<()>))
+                .route("/panics", get(async || panic!("on purpose") as ()))
+                .route(
+                    "/later",
+                    get(async move || {
+                        context.wait_until(async move {
+                            later
+                                .send({
+                                    pause().await;
+                                    "later"
+                                })
+                                .unwrap()
+                        });
+                        "answered"
+                    }),
+                )
+                .route(
+                    "/secret",
+                    get(async move || {
+                        let known = |name| secret.secret(name).unwrap_or("unknown").to_owned();
+                        [known("GREETING"), known("OTHER")].join(" ")
+                    }),
+                )
+        })
+    });
+    (app.await, told)
+}
+
+async fn work(app: &App, how: &str) -> Answer {
+    app.call("GET", &format!("/functions/v1/works/{how}")).send().await
+}
+
+#[tokio::test]
+async fn sees_to_handlers_as_to_edge_functions() {
+    let (app, mut told) = at_work(Duration::from_secs(1)).await;
+    assert_eq!(work(&app, "secret").await.bytes, b"hello unknown");
+    let left = tokio::time::timeout(Duration::from_millis(50), work(&app, "slowly"));
+    assert!(left.await.is_err());
+    assert_eq!(told.recv().await, Some("slowly"));
+    assert_eq!(work(&app, "later").await.bytes, b"answered");
+    assert!(told.is_empty());
+    assert_eq!(told.recv().await, Some("later"));
+
+    for (how, status, code) in [("panics", 500, "WORKER_ERROR"), ("never", 504, "IDLE_TIMEOUT")] {
+        let answer = work(&app, how).await;
+        assert_eq!((answer.status.as_u16(), &answer.json()["code"]), (status, &json!(code)));
+        assert_eq!(answer.header("access-control-allow-origin"), "*");
+    }
 }
 
 #[tokio::test]
@@ -157,4 +239,23 @@ async fn gives_handlers_the_database_and_storage() {
     let missing = missing.unwrap_err();
     assert_eq!(missing.code, "NoSuchKey");
     assert_eq!(missing.to_string(), "Object not found");
+}
+
+#[tokio::test]
+async fn asks_the_services_as_a_client_would() {
+    let app = App::start().await;
+    let (id, token) = app.user().await;
+    let ask = async |authorization: &str, key: &str| {
+        let request = Request::post("/rest/v1/rpc/whoami")
+            .header("apikey", key)
+            .header("authorization", authorization);
+        let answer = app.context.send(request.body(Body::empty()).unwrap()).await;
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    let bearer = format!("Bearer {token}");
+    assert_eq!(ask(&bearer, &app.context.publishable_key).await.1["uid"], json!(id));
+    assert_eq!(ask("", &app.context.secret_key).await.1["user"], "service_role");
+    assert_eq!(ask("", "sb_secret_guess").await.0, StatusCode::UNAUTHORIZED);
 }

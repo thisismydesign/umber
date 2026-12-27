@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{any, get};
 use ferrumbase::{Access, Config, EdgeFunctions, Ferrumbase, SigningKeys, generate_signing_key};
 use ferrumbase_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY, sign};
 use serde_json::json;
@@ -116,11 +116,20 @@ async fn gives_functions_what_they_need_and_nothing_else() {
 
 #[tokio::test]
 async fn asks_for_a_token_or_a_key() {
-    let project = project(&[("functions/hello/index.ts", "Deno.serve(() => new Response('hi'));")]);
-    let app = app(&project, |_| {}).await;
+    let project = project(&[("functions/deno/index.ts", "Deno.serve(() => new Response('hi'));")]);
+    let edge = read(&project);
+    let native = |app: Ferrumbase| {
+        app.function("rust", Access::Session, |_| Router::new().route("/", any(async || "hi")))
+    };
+    let app = App::with(|config| config.edge_functions = Some(edge), native).await;
+    for name in ["deno", "rust"] {
+        asks_for_credentials(&app, &format!("/functions/v1/{name}")).await;
+    }
+}
+
+async fn asks_for_credentials(app: &App, path: &str) {
     let bearer = async |value: String| {
-        let call = app.call("GET", "/functions/v1/hello");
-        refusal(&call.header("authorization", &value).send().await)
+        refusal(&app.call("GET", path).header("authorization", &value).send().await)
     };
     let malformed = (401, "UNAUTHORIZED_INVALID_JWT_FORMAT".to_owned());
     let expired = sign(json!({ "role": "authenticated", "exp": 1 }));
@@ -129,11 +138,12 @@ async fn asks_for_a_token_or_a_key() {
     assert_eq!(bearer("Basic x".into()).await, malformed);
     assert_eq!(bearer(format!("Bearer {SECRET_KEY}")).await, malformed);
     assert_eq!(bearer(format!("Bearer {}", sign(json!({})))).await.0, 200);
-    let key = async |key| refusal(&app.call("GET", "/functions/v1/hello").key(key).send().await);
+    let key = async |key| refusal(&app.call("GET", path).key(key).send().await);
     assert_eq!(key("sb_secret_guess").await, malformed);
     assert_eq!(key(SECRET_KEY).await.0, 200);
-    let neither = app.call("GET", "/functions/v1/hello").send().await;
+    let neither = app.call("GET", path).send().await;
     assert_eq!(refusal(&neither), (401, "UNAUTHORIZED_NO_AUTH_HEADER".into()));
+    assert_eq!(app.call("OPTIONS", path).send().await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -649,7 +659,9 @@ fn reads_the_configuration() {
         })
     };
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compat/supabase/functions");
-    let edge = vars(fixture).ok().unwrap().edge_functions.unwrap();
+    let config = vars(fixture).ok().unwrap();
+    assert_eq!(config.function_timeout.as_secs(), 5);
+    let edge = config.edge_functions.unwrap();
     assert_eq!((edge.request_timeout.as_secs(), edge.idle_timeout.as_secs()), (5, 6));
     assert_eq!(edge.max_processes, 7);
     let error = vars("/nowhere").map(drop).unwrap_err().to_string();

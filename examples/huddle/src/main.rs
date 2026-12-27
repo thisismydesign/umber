@@ -8,7 +8,7 @@ async fn main() -> anyhow::Result<()> {
     let address = std::env::var("FERRUMBASE_LISTEN").unwrap_or("127.0.0.1:8000".into());
     let config = Config::from_env()?;
     let offers = Offers {
-        digest: config.edge_functions.is_some(),
+        deno: config.edge_functions.is_some(),
         applications: config.auth_rules.oauth_server.enabled,
     };
     let secret_key = config.secret_keys[0].clone();

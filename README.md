@@ -8,7 +8,7 @@ await db.auth.signInWithPassword({ email, password });
 const { data, error } = await db.from("boards").select("*");
 ```
 
-It is also a library, so an application can put its own Rust handlers where Edge Functions would be.
+It is also a library, so an application can [write its Edge Functions in Rust](docs/functions-in-rust.md) and do without Deno.
 
 ```rust
 let app = Ferrumbase::new(Config::from_env()?)?
@@ -44,7 +44,7 @@ Existing Supabase clients, migrations and Edge Functions run as they are, but fo
 - **Realtime:** broadcast, presence, private channels, changes to tables.
 - **Storage:** public and private buckets, signed links, resumable uploads, image transformation, S3.
 - **Row security:** PostgreSQL's policies decide who sees what in REST, GraphQL, Realtime and Storage.
-- **Edge Functions:** a `supabase/functions` directory on Deno, or handlers in Rust.
+- **Edge Functions:** a `supabase/functions` directory on Deno, or [in Rust](docs/functions-in-rust.md), or some of each.
 - **Jobs, webhooks, queues, secrets:** `pg_cron`, `pg_net`, `pgmq` and the vault, on a PostgreSQL without these extensions.
 - **Tools:** a small dashboard, TypeScript types, the schema API, a script to move over from Supabase.
 

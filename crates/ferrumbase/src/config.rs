@@ -11,7 +11,7 @@ use url::Url;
 use crate::auth::{
     AuthHooks, AuthRules, Captcha, Chain, EncryptionKeys, Mail, OAuthProviders, RelyingParty, Sms,
 };
-use crate::functions::EdgeFunctions;
+use crate::functions::{EdgeFunctions, read_secrets};
 use crate::signing::SigningKeys;
 
 /// Who answers a service's requests.
@@ -146,6 +146,10 @@ pub struct Config {
     pub studio: bool,
     /// Functions this process has Deno run.
     pub edge_functions: Option<EdgeFunctions>,
+    /// What every function may know by name, beside what [`Config::edge_functions`] has read.
+    pub function_secrets: BTreeMap<String, String>,
+    /// How long a handler in Rust may take until it answers.
+    pub function_timeout: Duration,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -230,6 +234,8 @@ impl Config {
             function_upstreams: BTreeMap::new(),
             studio: false,
             edge_functions: None,
+            function_secrets: BTreeMap::new(),
+            function_timeout: Duration::from_secs(150),
         };
         config.check()?;
         Ok(config)
@@ -321,27 +327,30 @@ impl Config {
                     .insert(name.into(), parse_upstream("FERRUMBASE_FUNCTIONS", url)?);
             }
         }
+        const TIMEOUT: &str = "FERRUMBASE_FUNCTIONS_TIMEOUT";
+        if let Some(value) = var(TIMEOUT) {
+            config.function_timeout = Duration::from_secs(parse(TIMEOUT, &value)?);
+        }
+        let env_file = var("FERRUMBASE_FUNCTIONS_ENV_FILE");
         if let Some(directory) = var("FERRUMBASE_FUNCTIONS_DIR") {
             let deno = var("FERRUMBASE_DENO").unwrap_or_else(|| "deno".into());
-            let env_file = var("FERRUMBASE_FUNCTIONS_ENV_FILE");
             let mut edge = EdgeFunctions::read(
                 Path::new(&deno),
                 Path::new(&directory),
                 env_file.as_deref().map(Path::new),
                 &lookup,
             )?;
-            for (name, timeout) in [
-                ("FERRUMBASE_FUNCTIONS_TIMEOUT", &mut edge.request_timeout),
-                ("FERRUMBASE_FUNCTIONS_IDLE", &mut edge.idle_timeout),
-            ] {
-                if let Some(value) = var(name) {
-                    *timeout = Duration::from_secs(parse(name, &value)?);
-                }
+            edge.request_timeout = config.function_timeout;
+            if let Some(value) = var("FERRUMBASE_FUNCTIONS_IDLE") {
+                edge.idle_timeout =
+                    Duration::from_secs(parse("FERRUMBASE_FUNCTIONS_IDLE", &value)?);
             }
             if let Some(value) = var("FERRUMBASE_FUNCTIONS_PROCESSES") {
                 edge.max_processes = parse("FERRUMBASE_FUNCTIONS_PROCESSES", &value)?;
             }
             config.edge_functions = Some(edge);
+        } else if let Some(path) = env_file {
+            config.function_secrets = read_secrets(Path::new(&path))?;
         }
         for (name, backend) in
             [("FERRUMBASE_AUTH_URL", &mut config.auth), ("FERRUMBASE_REST_URL", &mut config.rest)]
@@ -430,6 +439,12 @@ impl Config {
 
     pub(crate) fn party(&self) -> RelyingParty {
         self.relying_party.clone().unwrap_or_else(|| RelyingParty::of(&self.site_url))
+    }
+
+    pub(crate) fn secrets_of_functions(&self) -> BTreeMap<String, String> {
+        let mut secrets = self.function_secrets.clone();
+        secrets.extend(self.edge_functions.iter().flat_map(|edge| edge.secrets.clone()));
+        secrets
     }
 
     fn check(&self) -> Result<(), ConfigError> {

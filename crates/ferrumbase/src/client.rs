@@ -3,11 +3,13 @@
 //! Calls go through the same routes a remote client's do, without leaving the process, so they hold whichever
 //! backend answers them.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
 use http_body_util::BodyExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,7 @@ use uuid::Uuid;
 
 use crate::auth::Auth;
 use crate::db::{self, Caller};
+use crate::functions::Work;
 
 /// Passed to an application when it registers its handlers.
 #[derive(Clone)]
@@ -27,7 +30,10 @@ pub struct Context {
     /// The web app.
     pub site_url: String,
     pub publishable_key: String,
-    pub(crate) secret_key: String,
+    /// Opens everything; row security does not hold for it.
+    pub secret_key: String,
+    pub(crate) secrets: Arc<BTreeMap<String, String>>,
+    pub(crate) work: Work,
     /// When this process answers Auth.
     pub(crate) auth: Option<Arc<Auth>>,
     pub(crate) services: Router,
@@ -67,6 +73,28 @@ impl Context {
         caller: &Caller,
     ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
         db::begin_as(&self.pool, caller).await
+    }
+
+    /// What `FERRUMBASE_FUNCTIONS_ENV_FILE` and its like say under that name; see [`Config::function_secrets`].
+    ///
+    /// [`Config::function_secrets`]: crate::Config::function_secrets
+    pub fn secret(&self, name: &str) -> Option<&str> {
+        self.secrets.get(name).map(String::as_str)
+    }
+
+    /// Goes on with `work` once the request is answered, as `EdgeRuntime.waitUntil` does. [`Ferrumbase::serve`] waits
+    /// for it when it stops, as far as [`Config::shutdown_grace`] allows.
+    ///
+    /// [`Ferrumbase::serve`]: crate::Ferrumbase::serve
+    /// [`Config::shutdown_grace`]: crate::Config::shutdown_grace
+    pub fn wait_until(&self, work: impl Future<Output = ()> + Send + 'static) {
+        self.work.begin(work);
+    }
+
+    /// Asks a service what a client would, such as `/rest/v1/…`, without leaving the process. The request brings its
+    /// own `apikey`, and `Authorization` to act for a user.
+    pub async fn send(&self, request: Request<Body>) -> Response {
+        self.services.clone().oneshot(request).await.unwrap_or_else(|never| match never {})
     }
 
     /// Creates an account whose address counts as confirmed.
@@ -169,8 +197,7 @@ impl Context {
             None => Body::empty(),
         };
         let request = request.body(body).map_err(ServiceError::internal)?;
-        let answer = self.services.clone().oneshot(request).await;
-        let (parts, body) = answer.unwrap_or_else(|never| match never {}).into_parts();
+        let (parts, body) = self.send(request).await.into_parts();
         let body = body.collect().await.map_err(ServiceError::internal)?.to_bytes();
         if !parts.status.is_success() {
             return Err(ServiceError::from_answer(parts.status, &body));

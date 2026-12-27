@@ -380,3 +380,16 @@ fn never_repeats_what_a_variable_holds() {
     }
     assert!(refused > 150, "{refused}");
 }
+
+#[test]
+fn reads_secrets_of_functions_without_deno() {
+    let directory = tempfile::TempDir::new().unwrap();
+    let path = directory.path().join("secrets");
+    std::fs::write(&path, "MINE=a secret\nSUPABASE_URL=not mine to set\n").unwrap();
+    let path = path.to_str().unwrap();
+    let config = read(&[("FERRUMBASE_FUNCTIONS_ENV_FILE", path)]).ok().unwrap();
+    let secrets: Vec<_> = config.function_secrets.iter().collect();
+    assert_eq!(secrets, [(&"MINE".to_owned(), &"a secret".to_owned())]);
+    let problem = error(&[("FERRUMBASE_FUNCTIONS_ENV_FILE", "/nowhere")]);
+    assert!(problem.starts_with("FERRUMBASE_FUNCTIONS_ENV_FILE: No such file"), "{problem}");
+}

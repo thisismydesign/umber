@@ -332,6 +332,136 @@ onBoth(
   },
 );
 
+/** What each says of Gil beyond his id, his address and whether that is checked. */
+const MORE: Record<string, (own: string, picture: string) => object> = {
+  bitbucket: (own, picture) => ({ ...named("Gil", picture), iss: `${own}/bitbucket/2.0` }),
+  figma: (own, avatar_url) => ({
+    ...{ iss: `${own}/figma`, name: "Gil", full_name: "Gil", avatar_url },
+  }),
+  fly: (own) => ({
+    ...{ iss: `${own}/fly`, full_name: "Gil" },
+    custom_claims: {
+      ...{ resource_owner_id: "own", organizations: [{ id: "o", role: "admin" }] },
+      ...{ application: { uid: "a" }, scope: ["read"], created_at: 7 },
+    },
+  }),
+  kakao: (own, avatar_url) => ({
+    ...{ iss: `${own}/kakao`, name: "Gil", full_name: "Gil", avatar_url },
+    ...{ user_name: "Gil", preferred_username: "Gil" },
+  }),
+  linkedin: (own, picture) => ({ ...named("Gil Smith", picture), iss: `${own}/linkedin` }),
+  notion: (own, picture) => ({ ...named("Gil", picture), iss: `${own}/notion` }),
+  slack: (own, picture) => ({
+    ...{ ...named("Gil", picture), iss: `${own}/slack/api` },
+    custom_claims: { "https://slack.com/team_id": "T1" },
+  }),
+  slack_oidc: (own, picture) => ({
+    ...{ ...named("Gil", picture), iss: `${own}/slack_oidc/api` },
+    custom_claims: { "https://slack.com/team_id": "T1" },
+  }),
+  snapchat: (_, picture) => ({
+    ...{ ...named("Gil", picture), slug: "Gil" },
+    iss: "https://accounts.snapchat.com/accounts/oauth2/token",
+  }),
+  twitch: (own, picture) => ({
+    ...{ ...named("gil", picture), iss: `${own}/twitch`, nickname: "Gil", slug: "Gil" },
+    custom_claims: {
+      ...{ broadcaster_type: "partner", description: "Plays", type: "" },
+      ...{ offline_image_url: "", view_count: 3 },
+    },
+  }),
+  twitter: (own, picture) => ({
+    ...{ ...named("Gil", picture), user_name: "gil", preferred_username: "gil" },
+    iss: `${own}/twitter/1.1/account/verify_credentials.json`,
+  }),
+  workos: (own) => ({
+    ...{ iss: `${own}/workos`, name: "Gil Smith", full_name: "Gil Smith" },
+    custom_claims: { connection_id: "c", organization_id: "o" },
+  }),
+  x: (own, picture) => ({
+    ...{ ...named("Gil", picture), iss: `${own}/x`, custom_claims: { created_at: "2020" } },
+    ...{ user_name: "gil", preferred_username: "gil" },
+    ...{ profile: "https://x.com/gil", website: "https://gil.test" },
+  }),
+  zoom: (own, picture) => ({ ...named("Gil Smith", picture), iss: `${own}/zoom/v2` }),
+};
+const named = (name: string, picture: string) => ({
+  ...{ name, full_name: name, picture, avatar_url: picture },
+});
+
+onBoth(
+  "signing in with one of the other providers",
+  { signup: true, mail: { frequency: 0 }, providers: [...Object.keys(MORE), "spotify"] },
+  (bench) => {
+    for (const [provider, more] of Object.entries(MORE)) {
+      test(provider, async () => {
+        const person = bench.provider.add({ email: bench.anyEmail() });
+        const { told, user } = await enter(bench, provider, person);
+        assert.match(told.provider_token, new RegExp(`^${provider}-`));
+        assert.equal(told.provider_refresh_token, provider === "twitter" ? undefined : "for later");
+        const own = bench.provider.url;
+        const id = provider === "bitbucket" ? `{${person.id}}` : person.id;
+        const expected = {
+          ...{ sub: id, provider_id: id, email: person.email },
+          ...{ email_verified: true, phone_verified: false },
+          ...more(own, `${own}/${person.id}.png`),
+        };
+        assert.deepEqual(user.identities![0].identity_data, expected);
+        assert.deepEqual(user.user_metadata, expected);
+        assert.deepEqual(user.app_metadata, { provider, providers: [provider] });
+        assert.equal((await enter(bench, provider, person)).user.id, user.id);
+      });
+    }
+
+    test("spotify, which vouches for no address", async () => {
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const { told } = await go(bench, "spotify", person);
+      assert.equal(told.error_code, "provider_email_needs_verification");
+      const { link } = await bench.mail.next(person.email!);
+      assert.ok(read((await hop(link.href)).to).told.access_token);
+      const { user } = await enter(bench, "spotify", person);
+      const own = bench.provider.url;
+      assert.deepEqual(user.identities![0].identity_data, {
+        ...{ ...named("Gil", `${own}/${person.id}.png`), iss: `${own}/spotify` },
+        ...{ sub: person.id, provider_id: person.id, email: person.email },
+        ...{ email_verified: false, phone_verified: false },
+      });
+    });
+
+    test("an address they do not vouch for", async () => {
+      for (const provider of ["bitbucket", "kakao", "slack_oidc", "zoom"]) {
+        const person = bench.provider.add({ email: bench.anyEmail(), verified: false });
+        const { told } = await go(bench, provider, person);
+        assert.equal(told.error_code, "provider_email_needs_verification", provider);
+      }
+    });
+
+    test("what each is asked for", async () => {
+      const scopes: Record<string, string | undefined> = {};
+      for (const provider of [...Object.keys(MORE), "spotify"]) {
+        if (provider === "twitter") continue;
+        const person = bench.provider.add({ email: bench.anyEmail() });
+        await go(bench, provider, person);
+        scopes[provider] = bench.provider.asked.get("scope") ?? undefined;
+      }
+      const snapchat = ["external_id", "display_name", "bitmoji.avatar"];
+      assert.deepEqual(scopes, {
+        ...{ bitbucket: "account email", figma: "current_user:read", fly: "read" },
+        ...{ kakao: "account_email profile_image profile_nickname", notion: undefined },
+        ...{ linkedin: "r_emailaddress r_liteprofile", spotify: "user-read-email" },
+        ...{ slack: "profile email openid", slack_oidc: "profile email openid" },
+        snapchat: snapchat.map((of) => `https://auth.snapchat.com/oauth2/api/user.${of}`).join(" "),
+        ...{ twitch: "user:read:email", workos: undefined, zoom: undefined },
+        x: "users.email tweet.read users.read offline.access",
+      });
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const queryParams = { login_hint: person.id, workos_provider: "GoogleOAuth" };
+      await go(bench, "workos", person, undefined, { queryParams });
+      assert.equal(bench.provider.asked.get("provider"), "GoogleOAuth");
+    });
+  },
+);
+
 onBoth("providers without sign-up", { mail: {}, providers: ["github"] }, (bench) => {
   test("let in only who has an account", async () => {
     const email = bench.anyEmail();

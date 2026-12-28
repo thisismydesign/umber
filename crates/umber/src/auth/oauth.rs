@@ -20,6 +20,7 @@ use super::links::{ReturnTo, with_query};
 use super::notices::Notice;
 use super::oidc::Refused;
 use super::pkce::Challenge;
+use super::profiles::Profile;
 use super::providers::{Kind, Provider};
 use super::sessions::{Device, Issued, OAUTH};
 use super::users::User;
@@ -112,6 +113,12 @@ impl Auth {
         }
         let others = asked.iter().filter(|(name, _)| !OURS.contains(&name.to_lowercase().as_str()));
         let mut others: Vec<_> = others.cloned().collect();
+        for (name, _) in &mut others {
+            // WorkOS has a parameter of a name that is ours.
+            if name == "workos_provider" {
+                *name = "provider".into();
+            }
+        }
         // None may be there twice.
         let mut seen = HashSet::new();
         others.retain(|(name, _)| seen.insert(name.clone()));
@@ -120,8 +127,14 @@ impl Auth {
             "" => provider.scope(given("scopes")),
             scope => scope.into(),
         };
-        let address = provider.authorize(web, &scope, &others, &own).await;
-        let address = address.map_err(|problem| {
+        let sent = if provider.kind == Kind::Twitter {
+            let back = format!("{redirect_uri}?state={state}");
+            provider.request(web, &back).await.map_err(Refused::Silent)
+        } else {
+            let address = provider.authorize(web, &scope, &others, &own).await;
+            address.map(|address| (address, verifier))
+        };
+        let (address, secret) = sent.map_err(|problem| {
             failed(&format!("Could not reach {}", provider.name), &problem.to_string())
         })?;
 
@@ -152,7 +165,7 @@ impl Auth {
         )
         .bind(state)
         .bind(&provider.name)
-        .bind(&verifier)
+        .bind(&secret)
         .bind(challenge.as_ref().map(|challenge| challenge.challenge))
         .bind(challenge.as_ref().map(|challenge| &challenge.method))
         .bind(return_to)
@@ -200,11 +213,13 @@ impl Auth {
         given: &HashMap<String, String>,
         device: &Device,
     ) -> Result<String, AuthError> {
-        let code = given.get("code").filter(|code| !code.is_empty()).ok_or_else(|| {
+        let (provider, web) = self.provider(&flow.provider)?;
+        let signed = provider.kind == Kind::Twitter;
+        let code = given.get(if signed { "oauth_verifier" } else { "code" });
+        let code = code.filter(|code| !code.is_empty()).ok_or_else(|| {
             let message = "OAuth callback with missing authorization code missing";
             AuthError::new(StatusCode::BAD_REQUEST, "bad_oauth_callback", message)
         })?;
-        let (provider, web) = self.provider(&flow.provider)?;
         // Whoever gets it is the only one who can go on.
         let verifier: Option<String> = sqlx::query_scalar(
             "delete from auth.oauth_client_states where id = $1 returning code_verifier",
@@ -214,7 +229,12 @@ impl Auth {
         .await?;
         let verifier = verifier.ok_or_else(used_up)?;
         let redirect_uri = format!("{}/callback", self.issuer);
-        let tokens = provider.exchange(web, code, &verifier, &redirect_uri).await;
+        let tokens = if signed {
+            let token = given.get("oauth_token").map(String::as_str).unwrap_or_default();
+            provider.redeem(web, (token, &verifier), code).await
+        } else {
+            provider.exchange(web, code, &verifier, &redirect_uri).await
+        };
         let tokens = tokens.map_err(|e| failed("Unable to exchange external code", &e))?;
         let profile = provider.profile(web, &tokens).await;
         let message = "Error getting user profile from external provider";
@@ -328,7 +348,7 @@ impl Auth {
                 }
             }
         }
-        let profile = super::providers::Profile::of_token(provider.kind, &claims);
+        let profile = Profile::of_token(provider.kind, &claims);
         let account = target.as_ref().map(|signed_in| signed_in.user.id);
         let open = || async {
             let (mut tx, user) =

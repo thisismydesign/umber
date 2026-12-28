@@ -12,7 +12,6 @@ The larger gaps; the tables below have the smaller ones.
 - **Supabase's Studio**; the [dashboard](#dashboard) here is a smaller one of its own.
 - **Logs and analytics** (Logflare): the server writes its log to the console.
 - **Analytics and vector buckets.**
-- **Some sign-in providers**, such as X and Notion. Any OpenID issuer works.
 - **Default grants on tables:** API roles, `service_role` too, reach only the tables a migration grants them.
 - **Extensions PostgreSQL does not bring**, such as `vector` and `postgis`, until you [install them](deploy.md#extensions).
 - **AI models** in Edge Functions (`Supabase.ai`).
@@ -45,13 +44,13 @@ The larger gaps; the tables below have the smaller ones.
 | Captcha: hCaptcha and Turnstile, where GoTrue asks for one | with `UMBER_CAPTCHA_PROVIDER` |
 | What a password must have, and not be: characters, leaked passwords; sessions that end by age, by rest, without the second factor or for a newer one | see [Deploy](deploy.md#variables) |
 | The audit log, `auth.audit_log_entries` and `/admin/audit` | off with `UMBER_AUDIT_LOG=false` |
-| `signInWithOAuth` with Apple, Azure, Discord, Facebook, GitHub, GitLab, Google, Keycloak and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session | with `UMBER_OAUTH_PROVIDERS` |
-| `signInWithIdToken` for those that make ID tokens: Apple, Azure, Facebook, Google, Keycloak and `custom:<name>` | yes |
+| `signInWithOAuth` with all of Supabase's providers and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session | with `UMBER_OAUTH_PROVIDERS` |
+| `signInWithIdToken` for those that make ID tokens: Apple, Azure, Facebook, Google, Kakao, Keycloak, Snapchat, Vercel Marketplace and `custom:<name>` | yes |
 | `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `UMBER_ENABLE_MANUAL_LINKING` |
 | Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `UMBER_JWT_KEYS` |
 | Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `send_sms`, `before_user_created`, `after_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
 | Another audience than `authenticated` (`X-JWT-AUD`, `aud`) | `501` |
-| Other providers, changing them while the server runs (`admin.customProviders`), an invitation accepted with one, an administrator changing a second factor | refused |
+| Changing providers while the server runs (`admin.customProviders`), an invitation accepted with one, an administrator changing a second factor | refused |
 | Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `UMBER_SMS_PROVIDER`, else refused |
 | Other applications that sign people in with this server, once they agree: OAuth 2.1 with PKCE, OpenID Connect, discovery, refresh, userinfo; `auth.oauth.*`, `auth.admin.oauth.*`, and applications that enter themselves; `client_id` in their tokens | off unless `UMBER_OAUTH_SERVER_ENABLED`; see [Deploy](deploy.md#other-applications) |
 | Single sign-on with SAML: `signInWithSSO`, `/sso`, `/admin/sso` | `501`; [why](technical.md#decisions), and what to do instead |
@@ -297,7 +296,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - A wallet's message counts once; GoTrue takes it again for ten minutes. Its domain is that of its page on `localhost` too, `Expiration Time` counts without `Not Before`, no field may be there twice, and an Ethereum address is one account in whatever case it is written.
 - Linking and unlinking takes the second factor of whoever has one, and a link that is under way ends with a new password, a second factor or signing out everywhere. An ID token links only where `UMBER_ENABLE_MANUAL_LINKING` allows it. A guest cannot link an account whose address its provider does not vouch for; GoTrue sends a mail and refuses all the same.
 - Unlinking never gives an account an address that is not verified.
-- Every provider but Apple and Facebook is sent a PKCE challenge; GoTrue does so only for some. Azure, Google and Keycloak are asked for `openid email profile`, and need no scopes to be named. A parameter given twice is sent once. `redirect_to` is not passed on to them.
+- Every provider known to take a PKCE challenge is sent one; GoTrue does so only for some. The secret goes in the one way a provider documents, where GoTrue tries both. `linkedin_oidc` and `vercel_marketplace` are found as their issuers describe themselves, and `UMBER_OAUTH_<NAME>_URL` is then another issuer. Azure, Google and Keycloak are asked for `openid email profile`, and need no scopes to be named. A parameter given twice is sent once. `redirect_to` is not passed on to them.
 - Azure is told apart by the tenant in the token, and a tenant may be configured by its domain. Tokens of its version 1 are refused.
 - ID tokens are signed with RS256, ES256 or PS256, and name their provider; `issuer` with `client_id` instead is `501`.
 - A code from a provider is tried once: when that fails, signing in starts over.

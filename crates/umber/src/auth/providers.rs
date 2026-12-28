@@ -1,15 +1,12 @@
 //! Who else vouches for people, how each is asked, and what it says of them.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use ring::hmac;
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use url::Url;
-use uuid::Uuid;
 
 use super::oidc::{Known, Refused};
-use super::users::address;
+use super::profiles::text;
 use super::web::Web;
 use crate::config::ConfigError;
 
@@ -24,26 +21,255 @@ pub struct OAuthProviders {
 pub enum Kind {
     Apple,
     Azure,
+    Bitbucket,
     Discord,
     Facebook,
+    Figma,
+    Fly,
     GitHub,
     GitLab,
     Google,
+    Kakao,
     Keycloak,
+    LinkedIn,
+    LinkedInOidc,
+    Notion,
+    Slack,
+    SlackOidc,
+    Snapchat,
+    Spotify,
+    Twitch,
+    /// Its first version of OAuth, which `X` has come after.
+    Twitter,
+    VercelMarketplace,
+    WorkOs,
+    X,
+    Zoom,
     /// Any other that speaks OpenID Connect.
     Oidc,
 }
 
+/// Where a provider is, and what it wants.
+struct Place {
+    name: &'static str,
+    kind: Kind,
+    /// Where people sign in; empty where a deployment has to say.
+    url: &'static str,
+    /// Where this server asks about them, unless it is the same.
+    api: &'static str,
+    /// Where that is below a deployment's own address.
+    own_api: &'static str,
+    /// Where people are sent, and where codes are traded. Empty where it says so itself.
+    authorize: &'static str,
+    token: &'static str,
+    scopes: &'static [&'static str],
+}
+
+macro_rules! place {
+    ($name:expr, $kind:expr, [$url:expr, $api:expr, $own:expr], [$authorize:expr, $token:expr], $scopes:expr $(,)?) => {
+        Place {
+            name: $name,
+            kind: $kind,
+            url: $url,
+            api: $api,
+            own_api: $own,
+            authorize: $authorize,
+            token: $token,
+            scopes: $scopes,
+        }
+    };
+}
+
+const OPENID: &[&str] = &["openid", "email", "profile"];
+
+static PLACES: [Place; 25] = [
+    place!(
+        "apple",
+        Kind::Apple,
+        ["https://appleid.apple.com", "", ""],
+        ["", ""],
+        &["email", "name"],
+    ),
+    place!(
+        "azure",
+        Kind::Azure,
+        ["https://login.microsoftonline.com/common", "", ""],
+        ["", ""],
+        OPENID,
+    ),
+    place!(
+        "bitbucket",
+        Kind::Bitbucket,
+        ["https://bitbucket.org", "https://api.bitbucket.org/2.0", "/2.0"],
+        ["{url}/site/oauth2/authorize", "{url}/site/oauth2/access_token"],
+        &["account", "email"],
+    ),
+    place!(
+        "discord",
+        Kind::Discord,
+        ["https://discord.com", "", ""],
+        ["{url}/api/oauth2/authorize", "{url}/api/oauth2/token"],
+        &["email", "identify"],
+    ),
+    place!(
+        "facebook",
+        Kind::Facebook,
+        ["https://www.facebook.com", "https://graph.facebook.com", ""],
+        ["{url}/dialog/oauth", "{api}/oauth/access_token"],
+        &["email"],
+    ),
+    place!(
+        "figma",
+        Kind::Figma,
+        ["https://www.figma.com", "https://api.figma.com", ""],
+        ["{url}/oauth", "{api}/v1/oauth/token"],
+        &["current_user:read"],
+    ),
+    place!(
+        "fly",
+        Kind::Fly,
+        ["https://api.fly.io", "", ""],
+        ["{url}/oauth/authorize", "{url}/oauth/token"],
+        &["read"],
+    ),
+    place!(
+        "github",
+        Kind::GitHub,
+        ["https://github.com", "https://api.github.com", "/api/v3"],
+        ["{url}/login/oauth/authorize", "{url}/login/oauth/access_token"],
+        &["user:email"],
+    ),
+    place!(
+        "gitlab",
+        Kind::GitLab,
+        ["https://gitlab.com", "", ""],
+        ["{url}/oauth/authorize", "{url}/oauth/token"],
+        &["read_user"],
+    ),
+    place!("google", Kind::Google, ["https://accounts.google.com", "", ""], ["", ""], OPENID),
+    place!(
+        "kakao",
+        Kind::Kakao,
+        ["https://kauth.kakao.com", "https://kapi.kakao.com", ""],
+        ["{url}/oauth/authorize", "{url}/oauth/token"],
+        &["account_email", "profile_image", "profile_nickname"],
+    ),
+    place!(
+        "keycloak",
+        Kind::Keycloak,
+        ["", "", ""],
+        ["{url}/protocol/openid-connect/auth", "{url}/protocol/openid-connect/token"],
+        OPENID,
+    ),
+    place!(
+        "linkedin",
+        Kind::LinkedIn,
+        ["https://api.linkedin.com", "", ""],
+        ["{url}/oauth/v2/authorization", "{url}/oauth/v2/accessToken"],
+        &["r_emailaddress", "r_liteprofile"],
+    ),
+    place!(
+        "linkedin_oidc",
+        Kind::LinkedInOidc,
+        ["https://www.linkedin.com/oauth", "", ""],
+        ["", ""],
+        OPENID,
+    ),
+    place!(
+        "notion",
+        Kind::Notion,
+        ["https://api.notion.com", "", ""],
+        ["{url}/v1/oauth/authorize", "{url}/v1/oauth/token"],
+        &[],
+    ),
+    place!(
+        "slack",
+        Kind::Slack,
+        ["https://slack.com", "https://slack.com/api", "/api"],
+        ["{url}/oauth/authorize", "{api}/oauth.access"],
+        &["profile", "email", "openid"],
+    ),
+    place!(
+        "slack_oidc",
+        Kind::SlackOidc,
+        ["https://slack.com", "https://slack.com/api", "/api"],
+        ["{url}/openid/connect/authorize", "{api}/openid.connect.token"],
+        &["profile", "email", "openid"],
+    ),
+    place!(
+        "snapchat",
+        Kind::Snapchat,
+        ["https://accounts.snapchat.com", "https://kit.snapchat.com", ""],
+        ["{url}/accounts/oauth2/auth", "{url}/accounts/oauth2/token"],
+        &[
+            "https://auth.snapchat.com/oauth2/api/user.external_id",
+            "https://auth.snapchat.com/oauth2/api/user.display_name",
+            "https://auth.snapchat.com/oauth2/api/user.bitmoji.avatar",
+        ],
+    ),
+    place!(
+        "spotify",
+        Kind::Spotify,
+        ["https://accounts.spotify.com", "https://api.spotify.com/v1", ""],
+        ["{url}/authorize", "{url}/api/token"],
+        &["user-read-email"],
+    ),
+    place!(
+        "twitch",
+        Kind::Twitch,
+        ["https://id.twitch.tv", "https://api.twitch.tv", ""],
+        ["{url}/oauth2/authorize", "{url}/oauth2/token"],
+        &["user:read:email"],
+    ),
+    place!(
+        "twitter",
+        Kind::Twitter,
+        ["https://api.twitter.com", "", ""],
+        ["{url}/oauth/authenticate", "{url}/oauth/access_token"],
+        &[],
+    ),
+    place!(
+        "vercel_marketplace",
+        Kind::VercelMarketplace,
+        ["https://marketplace.vercel.com", "", ""],
+        ["", ""],
+        &["openid"],
+    ),
+    place!(
+        "workos",
+        Kind::WorkOs,
+        ["https://api.workos.com", "", ""],
+        ["{url}/sso/authorize", "{url}/sso/token"],
+        &[],
+    ),
+    place!(
+        "x",
+        Kind::X,
+        ["https://x.com", "https://api.x.com", ""],
+        ["{url}/i/oauth2/authorize", "{api}/2/oauth2/token"],
+        &["users.email", "tweet.read", "users.read", "offline.access"],
+    ),
+    place!(
+        "zoom",
+        Kind::Zoom,
+        ["https://zoom.us", "https://api.zoom.us/v2", "/v2"],
+        ["{url}/oauth/authorize", "{url}/oauth/token"],
+        &[],
+    ),
+];
+static CUSTOM: Place = place!("custom:<name>", Kind::Oidc, ["", "", ""], ["", ""], OPENID);
+
 pub struct Provider {
     pub name: String,
     pub kind: Kind,
+    place: &'static Place,
     /// The first is who this server is to them; ID tokens may be for any, such as a phone's own.
     pub clients: Vec<String>,
-    secret: String,
+    pub(super) secret: String,
     /// Where people sign in.
-    url: String,
+    pub(super) url: String,
     /// Where this server asks about them.
-    api: String,
+    pub(super) api: String,
     /// People without an address may sign in too.
     pub email_optional: bool,
     pub(super) known: Mutex<Known>,
@@ -67,28 +293,14 @@ impl OAuthProviders {
             let needed = |setting: &str| {
                 own(setting).ok_or_else(|| invalid(format!("{name} needs {prefix}_{setting}")))
             };
-            let (kind, url, api) = match name.as_str() {
-                "apple" => (Kind::Apple, "https://appleid.apple.com", None),
-                "azure" => (Kind::Azure, "https://login.microsoftonline.com/common", None),
-                "discord" => (Kind::Discord, "https://discord.com", None),
-                "facebook" => {
-                    (Kind::Facebook, "https://www.facebook.com", Some("https://graph.facebook.com"))
-                }
-                "github" => (Kind::GitHub, "https://github.com", Some("https://api.github.com")),
-                "gitlab" => (Kind::GitLab, "https://gitlab.com", None),
-                "google" => (Kind::Google, "https://accounts.google.com", None),
-                "keycloak" => (Kind::Keycloak, "", None),
-                _ if name.strip_prefix("custom:").is_some_and(|rest| !rest.is_empty()) => {
-                    (Kind::Oidc, "", None)
-                }
-                _ => {
-                    return Err(invalid(format!(
-                        "entry {}: want one of apple, azure, discord, facebook, github, gitlab, google, keycloak or custom:<name>",
-                        index + 1
-                    )));
-                }
-            };
-            let own_url = if url.is_empty() { Some(needed("URL")?) } else { own("URL") };
+            let place = PLACES.iter().find(|place| place.name == name);
+            let custom = name.strip_prefix("custom:").is_some_and(|rest| !rest.is_empty());
+            let place = place.or(custom.then_some(&CUSTOM)).ok_or_else(|| {
+                let known: Vec<_> = PLACES.iter().map(|place| place.name).collect();
+                let known = known.join(", ");
+                invalid(format!("entry {}: want one of {known} or {}", index + 1, CUSTOM.name))
+            })?;
+            let own_url = if place.url.is_empty() { Some(needed("URL")?) } else { own("URL") };
             let own_url = own_url.map(|url| url.trim().trim_end_matches('/').to_owned());
             let web = |url: &String| {
                 Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
@@ -96,10 +308,11 @@ impl OAuthProviders {
             if own_url.as_ref().is_some_and(|url| !web(url)) {
                 return Err(invalid(format!("{prefix}_URL: want an http or https URL")));
             }
-            let api = match (&own_url, api) {
-                (None, Some(api)) => api.to_owned(),
-                (Some(url), Some(_)) if kind == Kind::GitHub => format!("{url}/api/v3"),
-                _ => own_url.clone().unwrap_or_else(|| url.into()),
+            let url = own_url.clone().unwrap_or_else(|| place.url.into());
+            let api = match &own_url {
+                Some(url) => format!("{url}{}", place.own_api),
+                None if place.api.is_empty() => url.clone(),
+                None => place.api.into(),
             };
             let email_optional = own("EMAIL_OPTIONAL").unwrap_or_else(|| "false".into());
             let email_optional = email_optional
@@ -114,10 +327,11 @@ impl OAuthProviders {
                 return Err(invalid(format!("{prefix}_CLIENT_ID: want at least one")));
             }
             all.push(Arc::new(Provider {
-                kind,
+                kind: place.kind,
+                place,
                 clients,
                 secret: needed("CLIENT_SECRET")?,
-                url: own_url.unwrap_or_else(|| url.into()),
+                url,
                 api,
                 email_optional,
                 known: Mutex::default(),
@@ -146,6 +360,7 @@ impl Provider {
         Self {
             name: "web3".into(),
             kind: Kind::Oidc,
+            place: &CUSTOM,
             clients: vec![],
             secret: String::new(),
             url: String::new(),
@@ -160,228 +375,72 @@ impl Provider {
 pub struct Tokens {
     pub access: String,
     pub refresh: String,
-    id: Option<String>,
-}
-
-/// An address, and whether the provider vouches for it.
-#[derive(Clone)]
-pub struct Email {
-    pub address: String,
-    pub verified: bool,
-    primary: bool,
-}
-
-/// Somebody, as a provider knows them.
-pub struct Profile {
-    pub subject: String,
-    pub emails: Vec<Email>,
-    pub claims: Map<String, Value>,
-    /// Who they become here if they are new, however often that is tried.
-    pub newcomer: Uuid,
-    /// Whether the hook that hears of new people let them in.
-    pub welcome: AtomicBool,
-}
-
-/// A string, a number as one, or nothing.
-fn text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        _ => String::new(),
-    }
-}
-
-/// Some send it as text.
-fn is_true(value: &Value) -> bool {
-    value == true || value == "true" || value == "1"
-}
-
-impl Profile {
-    /// `claims` as GoTrue has them, where nothing stands for what it leaves out.
-    fn new(claims: Value, emails: Vec<(&Value, bool, bool)>) -> Self {
-        let mut claims = claims.as_object().cloned().unwrap_or_default();
-        claims.retain(|_, claim| !(claim.is_null() || *claim == "" || *claim == json!({})));
-        let emails = emails.into_iter().filter_map(|(email, verified, primary)| {
-            Some(Email { address: address(email).ok()?, verified, primary })
-        });
-        let subject = claims.get("sub").map(text).unwrap_or_default();
-        let mut profile = Self {
-            subject,
-            emails: emails.collect(),
-            claims,
-            newcomer: Uuid::new_v4(),
-            welcome: AtomicBool::new(false),
-        };
-        let email = profile.email().cloned();
-        profile.claims.insert(
-            "email_verified".into(),
-            json!(email.as_ref().is_some_and(|email| email.verified)),
-        );
-        profile.claims.insert("phone_verified".into(), json!(false));
-        if let Some(email) = email {
-            profile.claims.insert("email".into(), json!(email.address));
-        }
-        profile
-    }
-
-    pub fn of_wallet(claims: Value) -> Self {
-        Self::new(claims, vec![])
-    }
-
-    /// The one they would give.
-    pub fn email(&self) -> Option<&Email> {
-        self.emails.iter().find(|email| email.primary).or(self.emails.last())
-    }
-
-    /// Apple tells a name once, through the browser, when somebody first signs in.
-    pub fn name(&mut self, told: &str) {
-        let told: Value = serde_json::from_str(told).unwrap_or_default();
-        let part = |part: &str| text(&told["name"][part]);
-        let name = format!("{} {}", part("firstName"), part("lastName"));
-        if !name.trim().is_empty() {
-            self.claims.insert("name".into(), json!(name.trim()));
-            self.claims.insert("full_name".into(), json!(name.trim()));
-        }
-    }
-
-    /// From the claims of an ID token.
-    pub fn of_token(kind: Kind, claims: &Value) -> Self {
-        let own = |names: &[&str]| -> Map<String, Value> {
-            let own = names.iter().map(|name| ((*name).to_owned(), claims[*name].clone()));
-            own.filter(|(_, claim)| !claim.is_null()).collect()
-        };
-        let (iss, sub, email) = (&claims["iss"], &claims["sub"], &claims["email"]);
-        let verified = is_true(&claims["email_verified"]);
-        // Some say nothing, since they only give addresses they have checked.
-        let trusted = verified || claims["email_verified"].is_null();
-        match kind {
-            Kind::Google => Self::new(
-                json!({
-                    "iss": iss, "sub": sub, "provider_id": sub, "name": claims["name"],
-                    "full_name": claims["name"], "picture": claims["picture"],
-                    "avatar_url": claims["picture"], "custom_claims": own(&["hd"]),
-                }),
-                vec![(email, verified, true)],
-            ),
-            Kind::Apple => Self::new(
-                json!({
-                    "iss": iss, "sub": sub, "provider_id": sub,
-                    "custom_claims": own(&["is_private_email", "auth_time", "transfer_sub"]),
-                }),
-                vec![(email, trusted, true)],
-            ),
-            Kind::Facebook => Self::new(
-                json!({
-                    "iss": iss, "sub": sub, "provider_id": sub, "name": claims["name"],
-                    "picture": claims["picture"],
-                }),
-                vec![(email, trusted, true)],
-            ),
-            Kind::Azure => {
-                const KNOWN: [&str; 16] = [
-                    "aud",
-                    "iss",
-                    "iat",
-                    "nbf",
-                    "exp",
-                    "c_hash",
-                    "at_hash",
-                    "aio",
-                    "nonce",
-                    "rh",
-                    "uti",
-                    "jti",
-                    "ver",
-                    "sub",
-                    "name",
-                    "preferred_username",
-                ];
-                let others = claims.as_object().into_iter().flatten();
-                let others = others.filter(|(name, _)| !KNOWN.contains(&name.as_str()));
-                let others: Map<_, _> =
-                    others.map(|(name, claim)| (name.clone(), claim.clone())).collect();
-                // Absent, the application takes no addresses whose domain is not the tenant's own.
-                let owner = claims.get("xms_edov").is_none_or(is_true);
-                Self::new(
-                    json!({
-                        "iss": iss, "sub": sub, "provider_id": sub, "full_name": claims["name"],
-                        "preferred_username": claims["preferred_username"], "custom_claims": others,
-                    }),
-                    vec![(email, owner && trusted, true)],
-                )
-            }
-            _ => {
-                let mut standard = own(&[
-                    "iss",
-                    "sub",
-                    "aud",
-                    "iat",
-                    "exp",
-                    "name",
-                    "family_name",
-                    "given_name",
-                    "middle_name",
-                    "nickname",
-                    "preferred_username",
-                    "profile",
-                    "picture",
-                    "website",
-                    "gender",
-                    "birthdate",
-                    "zoneinfo",
-                    "locale",
-                    "updated_at",
-                    "phone",
-                    "custom_claims",
-                    "full_name",
-                    "avatar_url",
-                    "slug",
-                    "provider_id",
-                    "user_name",
-                ]);
-                if claims["aud"].is_string() {
-                    standard.insert("aud".into(), json!([claims["aud"]]));
-                }
-                Self::new(json!(standard), vec![(email, verified, true)])
-            }
-        }
-    }
+    /// All it said with them.
+    pub(super) told: Value,
 }
 
 /// Why nobody was signed in, for the log.
-type Problem = String;
+pub type Problem = String;
 
 impl Provider {
     /// Where its discovery document and its tokens say they are from.
     pub fn issued_by(&self) -> String {
-        if self.kind == Kind::Azure { format!("{}/v2.0", self.url) } else { self.url.clone() }
-    }
-
-    /// Whether it is discovered rather than known.
-    fn discovered(&self) -> bool {
-        matches!(self.kind, Kind::Apple | Kind::Azure | Kind::Google | Kind::Oidc)
+        match self.kind {
+            Kind::Azure => format!("{}/v2.0", self.url),
+            Kind::Snapchat => format!("{}/accounts/oauth2/token", self.url),
+            _ => self.url.clone(),
+        }
     }
 
     /// Whether ID tokens of its may be traded for a session.
     pub fn issues_tokens(&self) -> bool {
-        self.discovered() || matches!(self.kind, Kind::Facebook | Kind::Keycloak)
+        use Kind::*;
+        matches!(
+            self.kind,
+            Apple
+                | Azure
+                | Facebook
+                | Google
+                | Kakao
+                | Keycloak
+                | Oidc
+                | Snapchat
+                | VercelMarketplace
+        )
     }
 
     /// Whether it takes a challenge, and holds this server to it.
     pub fn takes_challenge(&self) -> bool {
-        !matches!(self.kind, Kind::Apple | Kind::Facebook)
+        use Kind::*;
+        !matches!(
+            self.kind,
+            Apple
+                | Bitbucket
+                | Facebook
+                | Figma
+                | Fly
+                | LinkedIn
+                | LinkedInOidc
+                | Notion
+                | Slack
+                | SlackOidc
+                | Snapchat
+                | WorkOs
+                | Zoom
+        )
+    }
+
+    /// Whether it wants the secret in a header, where it does not say so itself.
+    fn takes_basic(&self) -> bool {
+        use Kind::*;
+        matches!(self.kind, Bitbucket | Figma | Notion | Spotify | X | Zoom)
     }
 
     /// What is asked for, with the `scopes` an application adds.
     pub fn scope(&self, scopes: &str) -> String {
-        let mut wanted: Vec<&str> = match self.kind {
-            Kind::Apple => vec!["email", "name"],
-            Kind::Discord => vec!["email", "identify"],
-            Kind::Facebook => vec!["email"],
-            Kind::GitHub => vec!["user:email"],
-            Kind::GitLab => vec!["read_user"],
+        let mut wanted = match self.kind {
             Kind::Oidc if !scopes.is_empty() => vec!["openid"],
-            _ => vec!["openid", "email", "profile"],
+            _ => self.place.scopes.to_vec(),
         };
         for scope in scopes.split([',', ' ']).filter(|scope| !scope.is_empty()) {
             if !wanted.contains(&scope) {
@@ -389,6 +448,10 @@ impl Provider {
             }
         }
         wanted.join(" ")
+    }
+
+    fn at(&self, path: &str) -> String {
+        path.replace("{url}", &self.url).replace("{api}", &self.api)
     }
 
     /// Where a browser goes to sign in there; `asked` is what the application adds.
@@ -399,13 +462,9 @@ impl Provider {
         asked: &[(String, String)],
         own: &[(&str, &str)],
     ) -> Result<String, Refused> {
-        let address = match self.kind {
-            Kind::Discord => format!("{}/api/oauth2/authorize", self.url),
-            Kind::Facebook => format!("{}/dialog/oauth", self.url),
-            Kind::GitHub => format!("{}/login/oauth/authorize", self.url),
-            Kind::GitLab => format!("{}/oauth/authorize", self.url),
-            Kind::Keycloak => format!("{}/protocol/openid-connect/auth", self.url),
-            _ => self.discover(web).await?.authorize.clone(),
+        let address = match self.place.authorize {
+            "" => self.discover(web).await?.authorize.clone(),
+            known => self.at(known),
         };
         let mut url = Url::parse(&address).map_err(|e| Refused::Silent(e.to_string()))?;
         let asked = asked.iter().map(|(name, value)| (name.as_str(), value.as_str()));
@@ -413,7 +472,7 @@ impl Provider {
             .extend_pairs(asked)
             .append_pair("client_id", &self.clients[0])
             .append_pair("response_type", "code")
-            .append_pair("scope", scope)
+            .extend_pairs((!scope.is_empty()).then_some(("scope", scope)))
             .extend_pairs(own);
         if self.kind == Kind::Apple {
             url.query_pairs_mut().append_pair("response_mode", "form_post");
@@ -430,16 +489,12 @@ impl Provider {
         verifier: &str,
         redirect_uri: &str,
     ) -> Result<Tokens, Problem> {
-        let (url, basic) = match self.kind {
-            Kind::Discord => (format!("{}/api/oauth2/token", self.url), false),
-            Kind::Facebook => (format!("{}/oauth/access_token", self.api), false),
-            Kind::GitHub => (format!("{}/login/oauth/access_token", self.url), false),
-            Kind::GitLab => (format!("{}/oauth/token", self.url), false),
-            Kind::Keycloak => (format!("{}/protocol/openid-connect/token", self.url), false),
-            _ => {
+        let (url, basic) = match self.place.token {
+            "" => {
                 let issuer = self.discover(web).await.map_err(|e| e.to_string())?;
                 (issuer.token.clone(), issuer.basic)
             }
+            known => (self.at(known), self.takes_basic()),
         };
         let mut form = vec![
             ("grant_type", "authorization_code"),
@@ -459,103 +514,6 @@ impl Provider {
             // GitHub says so with a 200.
             return Err(format!("no token: {} {}", told["error"], told["error_description"]));
         }
-        let id = told["id_token"].as_str().map(str::to_owned);
-        Ok(Tokens { access, refresh: text(&told["refresh_token"]), id })
-    }
-
-    /// Whose tokens these are.
-    pub async fn profile(self: &Arc<Self>, web: &Web, tokens: &Tokens) -> Result<Profile, Problem> {
-        let ask =
-            async |path: &str| web.get(&format!("{}{path}", self.api), Some(&tokens.access)).await;
-        let profile = match self.kind {
-            Kind::GitHub => {
-                let (user, emails) = (ask("/user").await?, ask("/user/emails").await?);
-                let emails = emails.as_array().into_iter().flatten();
-                let emails =
-                    emails.map(|e| (&e["email"], is_true(&e["verified"]), is_true(&e["primary"])));
-                let id = text(&user["id"]);
-                Profile::new(
-                    json!({
-                        "iss": self.api, "sub": id, "provider_id": id, "name": user["name"],
-                        "full_name": user["name"], "user_name": user["login"],
-                        "preferred_username": user["login"], "avatar_url": user["avatar_url"],
-                    }),
-                    emails.collect(),
-                )
-            }
-            Kind::GitLab => {
-                let user = ask("/api/v4/user").await?;
-                let id = text(&user["id"]);
-                let confirmed = !text(&user["confirmed_at"]).is_empty();
-                Profile::new(
-                    json!({
-                        "iss": self.url, "sub": id, "provider_id": id, "name": user["name"],
-                        "full_name": user["name"], "picture": user["avatar_url"],
-                        "avatar_url": user["avatar_url"],
-                    }),
-                    vec![(&user["email"], confirmed, true)],
-                )
-            }
-            Kind::Discord => {
-                let user = ask("/api/users/@me").await?;
-                let (id, tag) = (text(&user["id"]), text(&user["discriminator"]));
-                let picture = match text(&user["avatar"]).as_str() {
-                    "" => format!("embed/avatars/{}.png", tag.parse::<u32>().unwrap_or(0) % 5),
-                    moving if moving.starts_with("a_") => format!("avatars/{id}/{moving}.gif"),
-                    still => format!("avatars/{id}/{still}.png"),
-                };
-                let picture = format!("https://cdn.discordapp.com/{picture}");
-                Profile::new(
-                    json!({
-                        "iss": format!("{}/api", self.url), "sub": id, "provider_id": id,
-                        "name": format!("{}#{tag}", text(&user["username"])),
-                        "full_name": user["username"], "picture": picture, "avatar_url": picture,
-                        "custom_claims": { "global_name": user["global_name"] },
-                    }),
-                    vec![(&user["email"], is_true(&user["verified"]), true)],
-                )
-            }
-            Kind::Facebook => {
-                let path = "/me?fields=email,first_name,last_name,name,picture";
-                // Shows that the token was not lifted from another application.
-                let key = hmac::Key::new(hmac::HMAC_SHA256, self.secret.as_bytes());
-                let proof = hmac::sign(&key, tokens.access.as_bytes());
-                let proof: String =
-                    proof.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
-                let user = ask(&format!("{path}&appsecret_proof={proof}")).await?;
-                let id = text(&user["id"]);
-                let name = format!("{} {}", text(&user["first_name"]), text(&user["last_name"]));
-                let picture = &user["picture"]["data"]["url"];
-                Profile::new(
-                    json!({
-                        "iss": format!("{}{path}", self.api), "sub": id, "provider_id": id,
-                        "name": name.trim(), "full_name": name.trim(), "nickname": user["name"],
-                        "slug": user["name"], "picture": picture, "avatar_url": picture,
-                    }),
-                    vec![(&user["email"], true, true)],
-                )
-            }
-            Kind::Keycloak => {
-                let user = ask("/protocol/openid-connect/userinfo").await?;
-                const KNOWN: [&str; 4] = ["name", "sub", "email", "email_verified"];
-                let others = user.as_object().into_iter().flatten();
-                let others = others.filter(|(name, _)| !KNOWN.contains(&name.as_str()));
-                let others: Map<_, _> =
-                    others.map(|(name, claim)| (name.clone(), claim.clone())).collect();
-                Profile::new(
-                    json!({
-                        "iss": self.url, "sub": user["sub"], "provider_id": user["sub"],
-                        "name": user["name"], "full_name": user["name"], "custom_claims": others,
-                    }),
-                    vec![(&user["email"], is_true(&user["email_verified"]), true)],
-                )
-            }
-            _ => {
-                let token = tokens.id.as_deref().ok_or("no ID token")?;
-                let claims = self.read(web, token, Some(&tokens.access)).await;
-                Profile::of_token(self.kind, &claims.map_err(|e| e.to_string())?)
-            }
-        };
-        if profile.subject.is_empty() { Err("nobody in particular".into()) } else { Ok(profile) }
+        Ok(Tokens { access, refresh: text(&told["refresh_token"]), told })
     }
 }

@@ -1,5 +1,6 @@
 //! What Auth asks of other servers.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -74,12 +75,23 @@ impl Web {
         self.read(finish(request, Bytes::new())?, read).await
     }
 
-    pub async fn get(&self, url: &str, token: Option<&str>) -> Result<Value, String> {
+    pub async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Value, String> {
         let mut request = Request::get(url);
-        if let Some(token) = token {
-            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         self.ask(finish(request, Bytes::new())?).await
+    }
+
+    /// Asks with nothing but who is asking, and gets fields as forms have them.
+    pub async fn fields(
+        &self,
+        url: &str,
+        authorization: &str,
+    ) -> Result<HashMap<String, String>, String> {
+        let request = Request::post(url).header(header::AUTHORIZATION, authorization);
+        let read = |body: Bytes| Ok(url::form_urlencoded::parse(&body).into_owned().collect());
+        self.read(finish(request, Bytes::new())?, read).await
     }
 
     /// `basic` is a name and a password.
@@ -138,7 +150,7 @@ mod tests {
         let answer = async || (StatusCode::SERVICE_UNAVAILABLE, "é".repeat(100_000));
         let router = axum::Router::new().fallback(answer);
         tokio::spawn(axum::serve(listener, router).into_future());
-        let problem = Web::new().unwrap().get(&url, None).await.unwrap_err();
+        let problem = Web::new().unwrap().get(&url, &[]).await.unwrap_err();
         assert!(problem.starts_with("127.0.0.1/: 503 Service Unavailable: éé"));
         assert!(problem.chars().count() < 400);
     }

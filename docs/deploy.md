@@ -197,7 +197,7 @@ With `UMBER_SMTP_URL` set, signing up waits for the address to be confirmed, and
 
 ## Providers
 
-`UMBER_OAUTH_PROVIDERS` lists `apple`, `azure`, `discord`, `facebook`, `github`, `gitlab`, `google`, `keycloak`, and as `custom:<name>` any issuer of OpenID Connect. Register `<UMBER_PUBLIC_URL>/auth/v1/callback` with each as where it returns to, then set, with the name in capitals and `_` for anything but letters and digits, as in `UMBER_OAUTH_CUSTOM_ACME_URL`:
+`UMBER_OAUTH_PROVIDERS` lists `apple`, `azure`, `bitbucket`, `discord`, `facebook`, `figma`, `fly`, `github`, `gitlab`, `google`, `kakao`, `keycloak`, `linkedin`, `linkedin_oidc`, `notion`, `slack`, `slack_oidc`, `snapchat`, `spotify`, `twitch`, `twitter`, `vercel_marketplace`, `workos`, `x`, `zoom`, and as `custom:<name>` any issuer of OpenID Connect. New applications want `linkedin_oidc`, `slack_oidc` and `x` rather than what these came after. Register `<UMBER_PUBLIC_URL>/auth/v1/callback` with each as where it returns to, then set, with the name in capitals and `_` for anything but letters and digits, as in `UMBER_OAUTH_CUSTOM_ACME_URL`:
 
 | | |
 | --- | --- |

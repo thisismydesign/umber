@@ -76,6 +76,7 @@ impl Acme {
             own.heard.lock().unwrap().push(format!("{path} {basic} {body}"));
             let said = own.said.lock().unwrap().get(&path).cloned();
             match said {
+                Some(Value::String(form)) => form.into_response(),
                 Some(said) => said.to_string().into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
             }
@@ -132,12 +133,39 @@ impl Acme {
     }
 }
 
+const NAMES: [&str; 25] = [
+    "apple",
+    "azure",
+    "bitbucket",
+    "discord",
+    "facebook",
+    "figma",
+    "fly",
+    "github",
+    "gitlab",
+    "google",
+    "kakao",
+    "keycloak",
+    "linkedin",
+    "linkedin_oidc",
+    "notion",
+    "slack",
+    "slack_oidc",
+    "snapchat",
+    "spotify",
+    "twitch",
+    "twitter",
+    "vercel_marketplace",
+    "workos",
+    "x",
+    "zoom",
+];
+
 pub fn providers(url: &str, more: &[(&str, &str)]) -> OAuthProviders {
-    let names = ["apple", "azure", "discord", "facebook", "github", "gitlab", "google", "keycloak"];
     let mut vars: HashMap<String, String> = HashMap::new();
-    let all = format!("{},custom:acme", names.join(","));
+    let all = format!("{},custom:acme", NAMES.join(","));
     vars.insert("UMBER_OAUTH_PROVIDERS".into(), all);
-    for name in names.into_iter().chain(["custom_acme"]) {
+    for name in NAMES.into_iter().chain(["custom_acme"]) {
         let name = format!("UMBER_OAUTH_{}", name.to_uppercase());
         vars.insert(format!("{name}_CLIENT_ID"), "client, phone".into());
         vars.insert(format!("{name}_CLIENT_SECRET"), "secret".into());
@@ -294,6 +322,36 @@ async fn takes_id_tokens_as_each_provider_makes_them() {
         let eve = grant(&app, json!({ "provider": provider, "id_token": id_token })).await;
         assert_eq!(refusal(&eve), refused(422, "provider_email_needs_verification"), "{provider}");
     }
+
+    let sent = json!({ "nickname": "Kim", "email": "kim@x.test", "email_verified": null });
+    let kakao = json!({ "provider": "kakao", "id_token": acme.token("kim", sent) });
+    let kim = grant(&app, kakao).await.json();
+    let data = &kim["user"]["user_metadata"];
+    assert_eq!((&data["name"], &data["email_verified"]), (&json!("Kim"), &json!(true)));
+    let issuer = format!("{}/accounts/oauth2/token", acme.url);
+    acme.describe("/accounts/oauth2/token", &issuer, &[&acme.key]);
+    let sent = json!({ "iss": issuer, "email_verified": null });
+    let snapchat = json!({ "provider": "snapchat", "id_token": acme.token("sam", sent) });
+    let sam = grant(&app, snapchat).await.json();
+    assert_eq!(sam["user"]["user_metadata"]["email_verified"], true);
+    for (more, sub) in [(json!({}), "vic"), (json!({ "global_user_id": "g" }), "global_user_id:g")]
+    {
+        let mut sent = json!({ "user_email": format!("{}@x.test", sub.len()), "user_name": "Vic" });
+        sent.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let id_token = acme.token("vic", sent);
+        let vercel = json!({ "provider": "vercel_marketplace", "id_token": id_token });
+        let vic = grant(&app, vercel).await.json();
+        assert_eq!(vic["user"]["user_metadata"]["sub"], sub);
+    }
+
+    // It takes the secret in one way, and does not say in which.
+    acme.vouch(
+        "lin",
+        json!({ "given_name": "Lin", "family_name": "Li", "email_verified": "true" }),
+    );
+    let lin = user(&app, &go(&app, "linkedin_oidc").await).await;
+    assert_eq!(lin["user_metadata"]["name"], "Lin Li");
+    assert!(acme.heard("/token").pop().unwrap().contains("client_secret=secret"));
 
     let github = json!({ "provider": "github", "id_token": acme.token("ada", json!({})) });
     assert_eq!(refusal(&grant(&app, github).await), refused(400, "validation_failed"));
@@ -981,8 +1039,12 @@ async fn sends_a_browser_only_where_it_may_go() {
     assert_eq!(refusal(&answer), refused(501, "not_supported"));
     let settings = app.call("GET", "/auth/v1/settings").key(PUBLISHABLE_KEY).send().await.json();
     let external = &settings["external"];
-    assert_eq!((&external["custom:acme"], &external["zoom"]), (&json!(true), &json!(false)));
+    assert_eq!((&external["custom:acme"], &external["zoom"]), (&json!(true), &json!(true)));
     assert_eq!(leave(&app, "custom:acme", "&scopes=email").await["scope"], "openid email");
+    assert_eq!(
+        leave(&app, "workos", "&workos_provider=GoogleOAuth").await["provider"],
+        "GoogleOAuth"
+    );
     let path = "/auth/v1/authorize?provider=google&scope=openid&prompt=x&prompt=y&scopes=more";
     let answer = app.call("GET", path).send().await;
     let address = answer.header("location");
@@ -1008,6 +1070,7 @@ fn reads_providers() {
         vars.push(more);
         read(&vars).unwrap_err()
     };
+    let unknown = format!("entry 1: want one of {} or custom:<name>", NAMES.join(", "));
     for (error, expected) in [
         (
             read(&[("PROVIDERS", "github")]).unwrap_err(),
@@ -1018,14 +1081,8 @@ fn reads_providers() {
             read(&[("PROVIDERS", "custom:my-own")]).unwrap_err(),
             "custom:my-own needs UMBER_OAUTH_CUSTOM_MY_OWN_URL",
         ),
-        (
-            read(&[("PROVIDERS", "myspace")]).unwrap_err(),
-            "entry 1: want one of apple, azure, discord, facebook, github, gitlab, google, keycloak or custom:<name>",
-        ),
-        (
-            read(&[("PROVIDERS", "custom:")]).unwrap_err(),
-            "entry 1: want one of apple, azure, discord, facebook, github, gitlab, google, keycloak or custom:<name>",
-        ),
+        (read(&[("PROVIDERS", "myspace")]).unwrap_err(), &unknown),
+        (read(&[("PROVIDERS", "custom:")]).unwrap_err(), &unknown),
         (
             with(("GITHUB_URL", "github.example")),
             "UMBER_OAUTH_GITHUB_URL: want an http or https URL",
@@ -1087,6 +1144,188 @@ async fn knows_people_as_each_provider_describes_them() {
             "{provider}"
         );
     }
+}
+
+#[tokio::test]
+async fn knows_people_as_the_other_providers_describe_them() {
+    let acme = Acme::open().await;
+    let app = app(&acme, |_| {}).await;
+    let profile = json!({ "id": "w", "email": "w@x.test", "first_name": "Wo", "last_name": null });
+    let tokens = json!({ "access_token": "a", "profile": profile });
+    let called = |name: &str| json!({ "localized": { "en_US": name }, "preferredLocale": { "language": "en", "country": "US" } });
+    let slack = json!({ "https://slack.com/user_id": "s", "email": "s@x.test", "name": "Sl", "email_verified": true });
+    for (provider, token, said, id, name) in [
+        (
+            "bitbucket",
+            "/site/oauth2/access_token",
+            vec![
+                ("/2.0/user", json!({ "uuid": "{b}", "display_name": "Bi" })),
+                (
+                    "/2.0/user/emails",
+                    json!({ "values": [{ "email": "b@x.test", "is_confirmed": true, "is_primary": true }] }),
+                ),
+            ],
+            "{b}",
+            "Bi",
+        ),
+        (
+            "figma",
+            "/v1/oauth/token",
+            vec![("/v1/me", json!({ "id": "f", "handle": "Fi", "email": "f@x.test" }))],
+            "f",
+            "Fi",
+        ),
+        (
+            "fly",
+            "/oauth/token",
+            vec![(
+                "/oauth/token/info",
+                json!({ "user_id": "y", "user_name": "Fl", "email": "y@x.test", "organizations": [{ "id": "o" }] }),
+            )],
+            "y",
+            "Fl",
+        ),
+        (
+            "kakao",
+            "/oauth/token",
+            vec![(
+                "/v2/user/me",
+                json!({ "id": 7, "kakao_account": {
+                    "email": "k@x.test", "is_email_valid": true, "is_email_verified": true,
+                    "profile": { "nickname": "Ka" },
+                } }),
+            )],
+            "7",
+            "Ka",
+        ),
+        (
+            "linkedin",
+            "/oauth/v2/accessToken",
+            vec![
+                (
+                    "/v2/me",
+                    json!({ "id": "l", "firstName": called("Li"), "lastName": called("In") }),
+                ),
+                (
+                    "/v2/emailAddress",
+                    json!({ "elements": [{ "handle~": { "emailAddress": "l@x.test" } }] }),
+                ),
+            ],
+            "l",
+            "Li In",
+        ),
+        (
+            "notion",
+            "/v1/oauth/token",
+            vec![(
+                "/v1/users/me",
+                json!({ "bot": { "owner": { "user": { "id": "n", "name": "No", "person": { "email": "n@x.test" } } } } }),
+            )],
+            "n",
+            "No",
+        ),
+        (
+            "slack_oidc",
+            "/api/openid.connect.token",
+            vec![("/api/openid.connect.userInfo", slack)],
+            "s",
+            "Sl",
+        ),
+        (
+            "snapchat",
+            "/accounts/oauth2/token",
+            vec![(
+                "/v1/me",
+                json!({ "data": { "me": { "externalId": "c", "displayName": "Sn", "email": "c@x.test" } } }),
+            )],
+            "c",
+            "Sn",
+        ),
+        (
+            "twitch",
+            "/oauth2/token",
+            vec![(
+                "/helix/users",
+                json!({ "data": [{ "id": "t", "login": "tw", "email": "t@x.test" }] }),
+            )],
+            "t",
+            "tw",
+        ),
+        ("workos", "/sso/token", vec![], "w", "Wo"),
+        (
+            "x",
+            "/2/oauth2/token",
+            vec![(
+                "/2/users/me",
+                json!({ "data": { "id": "x", "name": "Xa", "username": "xa", "confirmed_email": "x@x.test" } }),
+            )],
+            "x",
+            "Xa",
+        ),
+        (
+            "zoom",
+            "/oauth/token",
+            vec![(
+                "/v2/users/me",
+                json!({ "id": "z", "first_name": "Zo", "last_name": "Om", "email": "z@x.test", "verified": 1, "login_type": "100" }),
+            )],
+            "z",
+            "Zo Om",
+        ),
+    ] {
+        acme.say(token, tokens.clone());
+        for (path, said) in said {
+            acme.say(path, said);
+        }
+        let known = user(&app, &go(&app, provider).await).await;
+        let data = &known["identities"][0]["identity_data"];
+        assert_eq!((&data["sub"], &data["full_name"]), (&json!(id), &json!(name)), "{provider}");
+        assert_eq!(data["email_verified"], true, "{provider}");
+    }
+    // One picture is as good as another, but the largest is shown; the address needs a mail.
+    acme.say("/api/token", tokens);
+    let images = json!([
+        { "url": "small", "height": 1, "width": 1 }, { "url": "large", "height": 2, "width": 2 },
+    ]);
+    acme.say(
+        "/me",
+        json!({ "id": "p", "display_name": "Sp", "images": images, "email": "b@x.test" }),
+    );
+    assert_eq!(go(&app, "spotify").await["error_code"], "provider_email_needs_verification");
+    acme.say(
+        "/me",
+        json!({ "id": "p", "display_name": "Sp", "images": images, "email": "p@x.test" }),
+    );
+    let known = user(&app, &go(&app, "spotify").await).await;
+    assert_eq!(known["user_metadata"]["picture"], "large");
+}
+
+#[tokio::test]
+async fn signs_in_with_twitter() {
+    let acme = Acme::open().await;
+    let app = app(&acme, |_| {}).await;
+    let path = "/auth/v1/authorize?provider=twitter";
+    acme.say("/oauth/request_token", json!("oauth_token=t"));
+    let refused = app.call("GET", path).send().await;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    let begin = async || {
+        acme.say("/oauth/request_token", json!("oauth_token=t&oauth_token_secret=s"));
+        let gone = app.call("GET", path).send().await;
+        assert!(gone.header("location").ends_with("/oauth/authenticate?oauth_token=t"));
+        app.database.scalar("select id from auth.flow_state order by created_at desc limit 1").await
+    };
+    let state = begin().await;
+    let state = state.as_str().unwrap();
+    // Without what Twitter adds.
+    assert_eq!(back(&app, state).await["error_code"], "bad_oauth_callback");
+    acme.say("/oauth/access_token", json!("oauth_token=a&oauth_token_secret=b"));
+    let ada = json!({ "id": 1, "id_str": "1", "name": "Ada", "screen_name": "ada", "email": "ada@x.test" });
+    acme.say("/1.1/account/verify_credentials.json", ada);
+    let path = format!("/auth/v1/callback?state={state}&oauth_token=t&oauth_verifier=v");
+    let ada = user(&app, &told(&app.call("GET", &path).send().await)).await;
+    assert_eq!(ada["user_metadata"]["user_name"], "ada");
+    assert_eq!(ada["identities"][0]["identity_id"].as_str().map(str::len), Some(36));
 }
 
 #[tokio::test]

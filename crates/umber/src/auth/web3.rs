@@ -16,7 +16,8 @@ use uuid::Uuid;
 use super::Auth;
 use super::audit::Actor;
 use super::error::AuthError;
-use super::providers::{Profile, Provider};
+use super::profiles::Profile;
+use super::providers::Provider;
 use super::sessions::Device;
 
 const WEB3: &str = "web3";

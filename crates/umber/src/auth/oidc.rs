@@ -160,7 +160,7 @@ impl Provider {
 
     async fn describe(&self, web: &Web) -> Result<Issuer, String> {
         let from = self.issued_by();
-        let told = web.get(&format!("{from}/.well-known/openid-configuration"), None).await?;
+        let told = web.get(&format!("{from}/.well-known/openid-configuration"), &[]).await?;
         let text = |field: &str| {
             let text = told[field].as_str().map(str::to_owned);
             text.ok_or_else(|| format!("{from} names no {field}"))
@@ -177,7 +177,8 @@ impl Provider {
             // Facebook, which is not asked for these, leaves them out.
             authorize: text("authorization_endpoint").unwrap_or_default(),
             token: text("token_endpoint").unwrap_or_default(),
-            basic: !posts,
+            // LinkedIn says nothing of it, and knows only the other way.
+            basic: !posts && self.kind != Kind::LinkedInOidc,
             keys: keys(web, &text("jwks_uri")?).await?,
             name,
             since: Instant::now(),
@@ -248,7 +249,7 @@ impl Provider {
 }
 
 async fn keys(web: &Web, at: &str) -> Result<Vec<Key>, String> {
-    let told = web.get(at, None).await?;
+    let told = web.get(at, &[]).await?;
     let told = told["keys"].as_array().cloned().unwrap_or_default();
     // Those of a kind this cannot read are for others.
     let keys = told.into_iter().filter_map(|told| {

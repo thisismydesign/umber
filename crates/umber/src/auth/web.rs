@@ -165,6 +165,15 @@ impl Web {
         self.ask(finish(request, Bytes::new())?).await
     }
 
+    /// Tells a server something, whose answer says no more than whether it heard.
+    pub async fn tell(&self, url: &str, key: Option<&str>, what: &Value) -> Result<(), String> {
+        let request = Request::post(url).header(header::CONTENT_TYPE, "application/json");
+        let request = key.iter().fold(request, |request, key| {
+            request.header(header::AUTHORIZATION, format!("Bearer {key}"))
+        });
+        self.read(finish(request, what.to_string().into())?, |_| Ok(())).await
+    }
+
     /// Asks with nothing but who is asking, and gets fields as forms have them.
     pub async fn fields(
         &self,

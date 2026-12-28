@@ -2,7 +2,9 @@
 //!
 //! Row security on those tables decides what a caller may do; nothing here second-guesses it.
 
+mod attention;
 mod buckets;
+mod cdn;
 mod error;
 mod files;
 mod images;
@@ -10,6 +12,7 @@ mod listing;
 mod objects;
 mod render;
 mod resumable;
+mod robots;
 mod s3;
 mod uploads;
 
@@ -23,11 +26,12 @@ use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
+pub use cdn::Cdn;
 pub use error::StorageError;
 pub use resumable::abilities;
 
@@ -44,6 +48,7 @@ pub struct Storage {
     files: Files,
     images: Images,
     uploads: Uploads,
+    cdn: Option<Cdn>,
     /// Where clients find this service, after the host.
     path: String,
     /// By that name.
@@ -70,6 +75,7 @@ impl Storage {
             files: Files::new(config.storage_dir.clone()),
             images: Images::new(config.storage_dir.join(files::DRAFTS)),
             uploads: Uploads::new(&config.storage_dir, lasts, room),
+            cdn: config.cdn.clone(),
             path: format!("{}/storage/v1", public.unwrap_or_default().trim_end_matches('/')),
             host: host.unwrap_or_default().to_owned(),
             s3: config.s3_key.clone(),
@@ -110,7 +116,7 @@ impl Storage {
             .route("/object/info/{bucket}/{*name}", get(objects::info))
             .route("/object/info/public/{bucket}/{*name}", get(objects::info_public))
             .route("/object/info/authenticated/{bucket}/{*name}", get(objects::info))
-            .route("/object/{bucket}", axum::routing::delete(objects::remove))
+            .route("/object/{bucket}", delete(objects::remove))
             .route(
                 "/object/{bucket}/{*name}",
                 get(objects::read)
@@ -122,6 +128,10 @@ impl Storage {
             .route("/render/image/public/{bucket}/{*name}", get(render::public))
             .route("/render/image/authenticated/{bucket}/{*name}", get(render::authenticated))
             .route("/render/image/sign/{bucket}/{*name}", get(render::signed))
+            .route("/cdn", delete(cdn::all))
+            .route("/cdn/", delete(cdn::all))
+            .route("/cdn/{bucket}", delete(cdn::bucket))
+            .route("/cdn/{bucket}/{*name}", delete(cdn::object))
             // S3 has its own word for it.
             .route_layer(from_fn(only_the_current))
             .route("/version", get(async || VERSION))
@@ -276,9 +286,6 @@ async fn only_the_current(request: Request, next: Next) -> Response {
 
 /// The same of a listing, which is of what is there now.
 fn list_only_the_current(body: &Value) -> Result<(), StorageError> {
-    if switch(body, "exactMatch")? == Some(true) {
-        return Err(StorageError::unsupported("Listing with exactMatch"));
-    }
     for filter in ["noncurrentVersions", "deleteMarkers"] {
         if text(body, filter)?.is_some_and(|filter| filter != "exclude") {
             return Err(versions());
@@ -318,11 +325,7 @@ const READ_OUT: Duration = Duration::from_secs(30);
 /// Names what is left out on purpose, so a client's developer does not go looking for a typo.
 async fn fallback(request: Request) -> Response {
     let path = request.uri().path();
-    let unsupported = [
-        ("/iceberg", "Analytics buckets"),
-        ("/vector", "Vector buckets"),
-        ("/cdn", "Purging a cache"),
-    ];
+    let unsupported = [("/iceberg", "Analytics buckets"), ("/vector", "Vector buckets")];
     for (prefix, what) in unsupported {
         if path.starts_with(prefix) {
             return StorageError::unsupported(what).into_response();

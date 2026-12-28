@@ -20,7 +20,7 @@ use uuid::Uuid;
 use super::super::Storage;
 use super::super::error::StorageError;
 use super::super::files::{Draft, check_name};
-use super::super::objects::{Description, encoded, shown, stored};
+use super::super::objects::{Description, shown};
 use super::super::resumable::{Refusal, standing};
 use super::super::uploads::{Found, Info, Pool, Room, Upload, on_disk};
 use super::xml::{self, Xml};
@@ -123,6 +123,7 @@ impl Storage {
             since: Utc::now().timestamp(),
             object: None,
             parts: true,
+            robots: None,
         };
         let metadata = serde_json::to_string(&ask.description()?).expect("plain fields");
         self.s3_may_write(ask, &info, &metadata, "storage.s3.upload.create_multipart").await?;
@@ -418,8 +419,7 @@ impl Storage {
         let digest = Md5::digest(digests.collect::<Vec<_>>().concat());
         let etag = format!("\"{}-{}\"", signature::hex(&digest), parts.len());
         let draft = self.files.join(parts.into_iter().map(|part| part.path).collect()).await?;
-        let mut metadata = stored(&etag, draft.size, &about.mime, &about.cache_control);
-        encoded(&mut metadata, about.encoding.as_deref());
+        let metadata = about.stored(&etag, draft.size);
         let target = ask.target(&upload.info.bucket, &upload.info.name, COMPLETE);
         let (version, own) = (upload.id.to_string(), about.user_metadata.as_ref());
         let object = self.publish(&target, &draft, &version, &metadata, own).await?;

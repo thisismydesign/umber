@@ -36,7 +36,7 @@ mod templates;
 mod totp;
 mod underway;
 mod users;
-mod web;
+pub mod web;
 mod web3;
 mod webauthn;
 

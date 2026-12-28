@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::body::Body as HttpBody;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::{Stream, StreamExt, TryStreamExt};
@@ -17,7 +17,7 @@ use super::buckets::Rules;
 use super::error::StorageError;
 use super::files::{Draft, check_bucket_name, check_name};
 use super::images::Transform;
-use super::{Body, Shared, Storage, json_body, located, message, required};
+use super::{Body, Shared, Storage, json_body, located, message, required, robots};
 use crate::db::Caller;
 use crate::jwt::JwtError;
 
@@ -65,8 +65,14 @@ impl Object {
             mime: self.mime().to_owned(),
             cache_control: self.cache_control().to_owned(),
             encoding: self.encoding().map(str::to_owned),
+            robots: self.robots().map(str::to_owned),
             user_metadata: self.user_metadata.clone(),
         }
+    }
+
+    /// A row may hold what no upload could have said.
+    fn robots(&self) -> Option<&str> {
+        self.text("xRobotsTag").filter(|said| robots::check(said).is_ok())
     }
 
     pub fn etag(&self) -> &str {
@@ -99,11 +105,11 @@ impl Object {
             (header::CONTENT_TYPE, mime),
             (header::CONTENT_ENCODING, self.encoding().unwrap_or_default()),
             (header::CACHE_CONTROL, cache_control),
+            (HeaderName::from_static(ROBOTS), self.robots().unwrap_or("none")),
         ] {
             set(name, if fits(value) { value } else { "" });
         }
         set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-        set("x-robots-tag".parse().expect("a header name"), "none");
         set(header::LAST_MODIFIED, &http_date(self.updated_at));
         set(header::EXPIRES, &expires.map(http_date).unwrap_or_default());
         if runs_scripts(mime) {
@@ -127,7 +133,30 @@ pub struct Description {
     pub mime: String,
     pub cache_control: String,
     pub encoding: Option<String>,
+    /// Which search engines may show it, and how.
+    #[serde(default)]
+    pub robots: Option<String>,
     pub user_metadata: Option<Value>,
+}
+
+impl Description {
+    /// What clients are told of an object, by the names S3 has for it.
+    pub fn stored(&self, etag: &str, size: u64) -> Value {
+        let mut metadata = json!({
+            "eTag": etag,
+            "size": size,
+            "mimetype": self.mime,
+            "cacheControl": self.cache_control,
+            "lastModified": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            "contentLength": size,
+            "httpStatusCode": 200,
+        });
+        encoded(&mut metadata, self.encoding.as_deref());
+        if let Some(robots) = &self.robots {
+            metadata["xRobotsTag"] = robots.as_str().into();
+        }
+        metadata
+    }
 }
 
 /// An object once it is there.
@@ -146,6 +175,8 @@ pub struct Target<'a> {
     /// For policies that tell requests apart.
     pub operation: &'static str,
 }
+
+pub const ROBOTS: &str = "x-robots-tag";
 
 const UPLOAD: &str = "storage.object.upload";
 const DELETE: &str = "storage.object.delete_many";
@@ -573,7 +604,9 @@ pub async fn list(
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
     super::list_only_the_current(&body)?;
-    let mut folder = required(&body, "prefix")?.trim_matches('/').to_owned();
+    let prefix = required(&body, "prefix")?;
+    let exact = super::switch(&body, "exactMatch")? == Some(true);
+    let mut folder = prefix.trim_matches('/').to_owned();
     if !folder.is_empty() {
         folder.push('/');
     }
@@ -599,7 +632,7 @@ pub async fn list(
             return Err(StorageError::invalid(format!("Cannot sort by {column}")));
         }
     };
-    let sql = format!(
+    let folded = format!(
         "with found as (
            select substr(name, length($2) + 1) as rest, id, version, updated_at, created_at, last_accessed_at, metadata
            from storage.objects
@@ -615,13 +648,19 @@ pub async fn list(
          )
          select to_json(entries) from entries order by {order} limit $4 offset $5"
     );
+    const ONE: &str = "select to_json(entry) from (
+           select name, id, version, updated_at, created_at, last_accessed_at, metadata
+           from storage.objects
+           where bucket_id = $1 and name = $2 and strpos(lower(name), lower($3)) > 0
+         ) entry limit $4 offset $5";
+    let (sql, folder) = if exact { (ONE, prefix) } else { (&*folded, &*folder) };
     let limit = super::number(&body, "limit", 0)?.unwrap_or(100).min(1500);
     let offset = super::number(&body, "offset", 0)?.unwrap_or(0);
     let search = super::text(&body, "search")?.unwrap_or_default();
     let mut tx = storage.begin(&caller, "storage.object.list").await?;
     let entries: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(&bucket)
-        .bind(&folder)
+        .bind(folder)
         .bind(search)
         .bind(limit)
         .bind(offset)
@@ -759,19 +798,20 @@ impl Storage {
     /// Takes a request's body as the target's new contents.
     async fn receive(&self, target: &Target<'_>, request: Request) -> Result<Uuid, StorageError> {
         let headers = request.headers();
-        check_robots(headers)?;
+        let robots = robots::read(header(headers, ROBOTS))?;
         let encoding = headers.get(header::CONTENT_ENCODING).map(|it| it.to_str());
         let encoding = content_encoding(encoding.map_or("", |it| it.unwrap_or("?")))?;
         // Of a form it is a little more than the file's, as Supabase has it.
         let length = header(headers, "content-length").and_then(|length| length.parse().ok());
         let mime = header(headers, "content-type").map(str::to_owned);
         if mime.as_deref().is_some_and(|mime| mime.starts_with("multipart/form-data")) {
-            return self.receive_form(target, length, request).await;
+            return self.receive_form(target, length, robots, request).await;
         }
         let description = Description {
             mime: mime.unwrap_or_else(|| "application/octet-stream".into()),
             cache_control: header(headers, "cache-control").unwrap_or("no-cache").into(),
             encoding,
+            robots,
             user_metadata: header(headers, "x-metadata").and_then(from_base64),
         };
         let shown = shown(&description.mime, length, description.encoding.as_deref());
@@ -785,6 +825,7 @@ impl Storage {
         &self,
         target: &Target<'_>,
         length: Option<u64>,
+        robots: Option<String>,
         request: Request,
     ) -> Result<Uuid, StorageError> {
         let bad = |e: &dyn std::fmt::Display| StorageError::invalid(e.to_string());
@@ -819,7 +860,8 @@ impl Storage {
                     if mime.is_empty() {
                         mime = field.content_type().unwrap_or("application/octet-stream").into();
                     }
-                    let description = Description { mime, cache_control, encoding, user_metadata };
+                    let description =
+                        Description { mime, cache_control, encoding, robots, user_metadata };
                     let encoding = description.encoding.as_deref();
                     let shown = shown(&description.mime, length, encoding);
                     let contents = field.map_err(|e| StorageError::invalid(e.to_string()));
@@ -862,11 +904,9 @@ impl Storage {
         rules.check_mime(&description.mime)?;
         let limit = rules.size_limit(self.file_size_limit);
         let draft: Draft = self.files.draft(contents.fuse(), limit).await?;
-        let Description { mime, cache_control, encoding, user_metadata } = description;
-        let mut metadata = stored(&draft.etag, draft.size, &mime, &cache_control);
-        encoded(&mut metadata, encoding.as_deref());
+        let metadata = description.stored(&draft.etag, draft.size);
         let version = Uuid::new_v4().to_string();
-        let own = user_metadata.as_ref();
+        let own = description.user_metadata.as_ref();
         let id = self.publish(target, &draft, &version, &metadata, own).await?;
         Ok(Written { id, etag: draft.etag.clone() })
     }
@@ -966,7 +1006,7 @@ pub fn shown(mime: &str, length: Option<u64>, encoding: Option<&str>) -> Value {
 }
 
 /// Adds the encoding to an object's metadata, if it has one.
-pub fn encoded(metadata: &mut Value, encoding: Option<&str>) {
+fn encoded(metadata: &mut Value, encoding: Option<&str>) {
     if let Some(encoding) = encoding {
         metadata["contentEncoding"] = encoding.into();
     }
@@ -985,19 +1025,6 @@ pub fn content_encoding(said: &str) -> Result<Option<String>, StorageError> {
         return Err(StorageError::invalid_parameter("contentEncoding"));
     }
     Ok((!codings.is_empty()).then(|| codings.join(", ")))
-}
-
-/// What clients are told of an object, by the names S3 has for it.
-pub fn stored(etag: &str, size: u64, mime: &str, cache_control: &str) -> Value {
-    json!({
-        "eTag": etag,
-        "size": size,
-        "mimetype": mime,
-        "cacheControl": cache_control,
-        "lastModified": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-        "contentLength": size,
-        "httpStatusCode": 200,
-    })
 }
 
 /// Asks for nothing back: that would need a policy to read, and a bucket may be for dropping files into only.
@@ -1045,14 +1072,6 @@ async fn short_text(
         }
     }
     Ok(String::from_utf8_lossy(&text).into_owned())
-}
-
-/// All that is served says `none`.
-pub fn check_robots(headers: &HeaderMap) -> Result<(), StorageError> {
-    match headers.get("x-robots-tag").is_none_or(|said| said == "none") {
-        true => Ok(()),
-        false => Err(StorageError::unsupported("An x-robots-tag other than none")),
-    }
 }
 
 pub fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

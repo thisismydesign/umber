@@ -50,6 +50,16 @@ impl StorageError {
         Self::new(400, "InvalidParameter", "InvalidParameter", message)
     }
 
+    pub fn missing(parameter: &str) -> Self {
+        let message = format!("Missing Required Parameter {parameter}");
+        Self::new(400, "MissingParameter", "MissingParameter", message)
+    }
+
+    pub fn robots(problem: &str) -> Self {
+        let message = format!("Invalid X-Robots-Tag header: {problem}");
+        Self::new(400, "invalid_x_robots_tag", "InvalidRequest", message)
+    }
+
     /// An image that cannot be shown another way.
     pub fn image(message: impl Into<String>) -> Self {
         Self::new(400, "InvalidRequest", "InvalidRequest", message)
@@ -104,6 +114,10 @@ impl StorageError {
                 format!("{what} is not supported by Umber"),
             )
         }
+    }
+
+    pub fn not_purged(problem: &str) -> Self {
+        Self { message: "Error purging cache".into(), ..Self::internal(&problem) }
     }
 
     fn internal(cause: &dyn std::fmt::Debug) -> Self {

@@ -152,6 +152,26 @@ async fn takes_a_file_in_pieces_across_a_restart() {
 }
 
 #[tokio::test]
+async fn keeps_what_search_engines_may_show() {
+    let app = App::start().await;
+    let (name, token) = image(&app).await;
+    let server = Server::on(&app, |_| {});
+    let create = async |rules: &str| {
+        let headers = [
+            ("authorization", &*format!("Bearer {token}")),
+            ("upload-length", "0"),
+            ("upload-metadata", &*said(&about(&name))),
+            ("x-robots-tag", rules),
+        ];
+        server.ask("POST", RESUMABLE, &headers, "").await
+    };
+    assert_eq!(create("noindx").await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(create("noindex").await.status, StatusCode::CREATED);
+    let kept = "select metadata ->> 'xRobotsTag' from storage.objects";
+    assert_eq!(app.database.scalar(kept).await, json!("noindex"));
+}
+
+#[tokio::test]
 async fn keeps_what_came_before_a_connection_broke() {
     let app = App::start().await;
     let (name, token) = image(&app).await;

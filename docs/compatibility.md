@@ -116,12 +116,14 @@ A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead o
 | Signed links, one and several; signed uploads | yes |
 | List with folders, search, sort and pages; info; copy; move; remove | yes |
 | MIME types and size limits, per bucket and server | yes |
-| Image transformation of JPEG, PNG, WebP and GIF: size, `resize`, `quality`, `format`, WebP by `Accept`, signed | yes |
+| Image transformation of JPEG, PNG, WebP and GIF: size, `resize`, `quality`, `format`, `gravity` with its offsets, WebP by `Accept`, signed | yes |
 | Resumable uploads, as `tus-js-client` and Uppy send them, with a session, a key or a signed upload link | yes |
-| `listV2`: pages by cursor, folders, order | yes |
+| `listV2`: pages by cursor, folders, order; `exactMatch` in both listings | yes |
+| `X-Robots-Tag`, kept with a file and sent back | yes |
+| `purgeCache`, `purgeBucketCache` | with `UMBER_CDN_PURGE_URL` |
 | S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts | yes |
 | S3's versions, tags, ACLs, encryption, lifecycles, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts, checksums other than MD5 in `Content-MD5`, CRC32, CRC32C, CRC64NVME, SHA1 and SHA256 | `501` |
-| AVIF output, `gravity`, resumable uploads of unknown length or put together from parts, `exactMatch`, versions (`versionId`, `versioningStatus`, `noncurrentVersions`), lifecycles, analytics and vector buckets, `purgeCache`, `x-robots-tag` other than `none` | `501` |
+| AVIF output, resumable uploads of unknown length or put together from parts, versions (`versionId`, `versioningStatus`, `noncurrentVersions`), lifecycles, analytics and vector buckets | `501` |
 
 ## Realtime
 
@@ -188,6 +190,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - An unfinished upload in parts lasts as long as a resumable one, and is seen in a listing by whoever began it or by a secret key.
 - Without a content type, a resumable upload to a bucket with `allowed_mime_types` is refused. Supabase takes it.
 - Before a file has come, policies see its MIME type, its length if the client says it, and its own metadata, as on Supabase; when an upload link is signed, nothing. Of a form the length is that of the whole form.
+- A date in `X-Robots-Tag` is one of the three kinds search engines name: ISO 8601, RFC 822 and RFC 850. The header is kept of a resumable upload and through a move too; Supabase loses it.
 - HTML, SVG and XML objects are served with `Content-Security-Policy: sandbox`.
 - Emptying a bucket finishes before it answers.
 - A copy has to be of a type and size its bucket allows. Supabase looks at neither.

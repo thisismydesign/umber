@@ -1,11 +1,17 @@
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
 use axum::body::{Body, Bytes};
+use axum::extract::Request;
 use axum::http::StatusCode;
 use base64::Engine;
 use futures_util::stream;
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use umber::Cdn;
 use umber::sqlx::{self, Connection, PgConnection};
 
-use umber_testing::{Answer, App, JWT_SECRET, SECRET_KEY, sign};
+use umber_testing::{Answer, App, JWT_SECRET, PUBLISHABLE_KEY, SECRET_KEY, sign};
 
 const PNG: &[u8] = b"\x89PNG and more";
 
@@ -721,7 +727,7 @@ async fn names_what_it_does_not_support() {
         let call = app.call("GET", &format!("/storage/v1{path}"));
         call.key(SECRET_KEY).send().await
     };
-    for path in ["/iceberg/v1", "/vector/a", "/cdn/a/b"] {
+    for path in ["/iceberg/v1", "/vector/a"] {
         assert_eq!(ask(path).await.status, StatusCode::NOT_IMPLEMENTED);
     }
     assert_eq!(ask("/none").await.status, StatusCode::NOT_FOUND);
@@ -758,7 +764,6 @@ async fn refuses_what_it_would_have_to_pass_over() {
         ("POST", "/object/copy", of_a_version.clone(), &unsupported),
         ("POST", "/object/move", of_a_version, &unsupported),
         ("POST", "/object/sign/open/a", json!({ "expiresIn": 9, "versionId": "x" }), &unsupported),
-        ("POST", "/object/list/open", json!({ "prefix": "", "exactMatch": true }), &unsupported),
         (
             "POST",
             "/object/list/open",
@@ -788,13 +793,82 @@ async fn refuses_what_it_would_have_to_pass_over() {
         let bucket = app.storage("GET", "/bucket/open", &service, json!({})).await;
         assert_eq!(bucket.json()["public"], public, "{said}");
     }
+}
 
-    let robots = async |kind: &str| {
-        let call = app.call("POST", "/storage/v1/object/open/robots").token(&service);
-        call.header("x-robots-tag", kind).body("x").send().await
+#[tokio::test]
+async fn tells_search_engines_what_they_may_show() {
+    let app = App::start().await;
+    let send = async |rules: &str| {
+        let call = app.call("POST", "/storage/v1/object/open/a").key(SECRET_KEY);
+        call.header("x-robots-tag", rules).header("x-upsert", "true").body("x").send().await
     };
-    assert_eq!(refusal(&robots("all").await), unsupported);
-    assert_eq!(robots("none").await.status, StatusCode::OK);
+    let said = async || {
+        let answer = app.call("GET", "/storage/v1/object/open/a").key(SECRET_KEY).send().await;
+        answer.header("x-robots-tag").to_owned()
+    };
+    for (rules, expected) in [("noindex", "noindex"), (" ", "none")] {
+        assert_eq!(send(rules).await.status, StatusCode::OK);
+        assert_eq!(said().await, expected);
+    }
+    assert_eq!(refusal(&send("noindx").await), refused("400", "InvalidRequest"));
+    let list = json!({ "prefix": "a", "exactMatch": true });
+    let service = sign(json!({ "role": "service_role" }));
+    let found = app.storage("POST", "/object/list/open", &service, list).await.json();
+    assert_eq!(found[0]["name"], "a");
+    let set = r#"update storage.objects set metadata = metadata || '{"xRobotsTag": "noindx"}'"#;
+    app.database.run(set).await;
+    assert_eq!(said().await, "none");
+}
+
+#[tokio::test]
+async fn tells_whoever_keeps_copies() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/edge/", listener.local_addr().unwrap());
+    let heard: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let own = heard.clone();
+    let answer = async move |request: Request| {
+        let key = request.headers()["authorization"].to_str().unwrap().to_owned();
+        let path = request.uri().path().to_owned();
+        let body = axum::body::to_bytes(request.into_body(), 1000).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        let refused = body["objectName"] == "stuck";
+        own.lock().unwrap().push((format!("{path} {key}"), body));
+        if refused { StatusCode::BAD_GATEWAY } else { StatusCode::NO_CONTENT }
+    };
+    tokio::spawn(axum::serve(listener, Router::new().fallback(answer)).into_future());
+    let read = |url: &str| {
+        let vars = [("UMBER_CDN_PURGE_URL", url), ("UMBER_CDN_PURGE_KEY", "k")];
+        let var = |name: &str| vars.iter().find(|(known, _)| *known == name);
+        Cdn::from_vars(|name| var(name).map(|(_, value)| (*value).to_owned()))
+    };
+    assert!(read("").unwrap().is_none());
+    let problem = read("cdn.test").err().unwrap().to_string();
+    assert_eq!(problem, "UMBER_CDN_PURGE_URL: want an http or https URL");
+    let app = App::with(|config| config.cdn = read(&url).unwrap(), |app| app).await;
+    let purge = async |app: &App, path: &str| {
+        let call = app.call("DELETE", &format!("/storage/v1/cdn{path}"));
+        call.key(SECRET_KEY).send().await
+    };
+    let tenant = json!({ "ref": "storage-single-tenant" });
+    for (path, told) in [
+        ("", json!({ "type": "tenant" })),
+        ("/open?transformations=true", json!({ "type": "bucket-transforms", "bucketId": "open" })),
+        ("/open/a/b", json!({ "type": "object", "bucketId": "open", "objectName": "a/b" })),
+    ] {
+        assert_eq!(purge(&app, path).await.json(), json!({ "message": "success" }));
+        let (to, mut body) = heard.lock().unwrap().pop().unwrap();
+        assert_eq!((to.as_str(), body["tenant"].take()), ("/edge/purge Bearer k", tenant.clone()));
+        body.as_object_mut().unwrap().remove("tenant");
+        assert_eq!(body, told);
+    }
+    let stuck = purge(&app, "/open/stuck").await;
+    assert_eq!(refusal(&stuck), refused("500", "InternalError"));
+    let odd = purge(&app, "/open?transformations=all").await;
+    assert_eq!(refusal(&odd), refused("400", "InvalidRequest"));
+    let anyone = app.call("DELETE", "/storage/v1/cdn/open").key(PUBLISHABLE_KEY).send().await;
+    assert_eq!(refusal(&anyone), refused("403", "AccessDenied"));
+    let unset = purge(&App::start().await, "/open").await;
+    assert_eq!(refusal(&unset), refused("400", "MissingParameter"));
 }
 
 #[tokio::test]

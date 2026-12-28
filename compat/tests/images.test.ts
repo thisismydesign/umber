@@ -79,6 +79,56 @@ describe("transforming images", () => {
     }
   });
 
+  test("keeps the part of it that it is told to", async () => {
+    const [r, g, b] = ["RED", "GREEN", "BLUE"];
+    for (const [query, ...expected] of [
+      ["gravity=ce", g, g, g],
+      ["gravity=no", g, g, g],
+      ["gravity=we", r, r, r],
+      ["gravity=ea", b, b, b],
+      ["gravity=soea", b, b, b],
+      ["gravity=nowe&x_offset=30", g, g, g],
+      ["gravity=sowe&x_offset=0.5", g, b, b],
+      ["gravity=ea&x_offset=15", g, b, b],
+      ["gravity=ce&x_offset=-500", r, r, r],
+      ["gravity=fp&x_offset=0&y_offset=1", r, r, r],
+      ["gravity=fp&x_offset=1&y_offset=0", b, b, b],
+      ["gravity=fp&x_offset=0.34&y_offset=0", r, g, g],
+      ["x_offset=30", g, g, g],
+    ]) {
+      const seen = await look(await render(`flag.png?width=30&height=30&${query}`));
+      assert.deepEqual(seen, ["png", "30x30", ...expected], query);
+    }
+    // To the left as it is seen, which is the bottom as it is kept.
+    const photo = await look(await render("photo.jpg?width=30&height=30&gravity=no"));
+    assert.deepEqual(photo.slice(0, 4), ["jpeg", "30x30", r, r]);
+    const answer = await render("flag.png?width=9&gravity=no&y_offset=0.5");
+    assert.equal(
+      answer.headers.get("x-transformations"),
+      "width:9,resizing_type:fill,gravity:no:0:0.5",
+    );
+  });
+
+  test("finds what is worth looking at", async () => {
+    const face = (left: number, top: number) =>
+      sharp({ create: { width: 400, height: 200, channels: 3, background: "#667788" } })
+        .composite([{ input: patch, left, top }])
+        .png()
+        .toBuffer();
+    const patch = await sharp({
+      create: { width: 40, height: 40, channels: 3, background: "#ff0000" },
+    })
+      .png()
+      .toBuffer();
+    for (const left of [10, 100, 300, 350]) {
+      await put(`face-${left}.png`, await face(left, 80), "image/png");
+      const body = await (await render(`face-${left}.png?width=100&height=100&gravity=sm`)).bytes();
+      const pixels = await sharp(body).removeAlpha().raw().toBuffer();
+      const red = Array.from({ length: 100 * 100 }, (_, at) => pixels[at * 3] > 200);
+      assert.ok(red.filter(Boolean).length > 300, `${left}`);
+    }
+  });
+
   test("sends WebP to whoever takes it, or else what it was", async () => {
     const browser = "image/avif,image/webp,image/png,*/*;q=0.8";
     for (const [query, accept, format] of [
@@ -144,6 +194,11 @@ describe("transforming images", () => {
       ["flag.png?quality=101", "querystring/quality must be <= 100"],
       ["flag.png?resize=crop", `querystring/resize ${choice}`],
       ["flag.png?format=bmp", `querystring/format ${choice}`],
+      ["flag.png?gravity=up", `querystring/gravity ${choice}`],
+      ["flag.png?gravity=no&x_offset=left", "querystring/x_offset must be number"],
+      ["flag.png?gravity=fp&x_offset=0", "querystring must have required property 'y_offset'"],
+      ["flag.png?gravity=fp&x_offset=0&y_offset=-1", "querystring/y_offset must be >= 0"],
+      ["flag.png?gravity=fp&x_offset=2&y_offset=1", "querystring/x_offset must be <= 1"],
     ]) {
       const answer = await render(query);
       assert.deepEqual([answer.status, (await answer.json()).message], [400, message], query);
@@ -174,6 +229,14 @@ describe("transforming images", () => {
     const shown = await fetch(`${url}&width=90`, { headers: { accept: "image/webp" } });
     assert.ok(shown.headers.get("expires"));
     assert.deepEqual((await look(shown)).slice(0, 2), ["png", "30x30"]);
+    const left = await http(`/storage/v1/object/sign/images/${path}`, {
+      token: ada.session.access_token,
+      json: { expiresIn: 60, transform: { width: 30, height: 30, gravity: "we", x_offset: 1.5 } },
+    });
+    const kept = `${URL_}/storage/v1${left.body.signedURL}`;
+    const how = claims(new URL(kept).searchParams.get("token")!).transformations;
+    assert.equal(how, "height:30,width:30,resize:undefined,gravity:we:1.5:0");
+    assert.deepEqual((await look(await fetch(kept)))[2], "RED");
     const plain = await mine.createSignedUrl(path, 60, { transform: {} });
     assert.match(plain.data!.signedUrl, /\/object\/sign\//);
   });
@@ -189,7 +252,5 @@ test("gives whoever holds a link to a part no more", { skip: onSupabase }, async
 });
 
 test("names what it leaves out", { skip: onSupabase }, async () => {
-  for (const query of ["format=avif", "gravity=we"]) {
-    assert.equal((await render(`flag.png?width=9&${query}`)).status, 501);
-  }
+  assert.equal((await render("flag.png?width=9&format=avif")).status, 501);
 });

@@ -17,18 +17,17 @@ use axum::routing::{head, post};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::buckets::Rules;
 use super::error::StorageError;
 use super::files::{check_bucket_name, check_name};
 use super::objects::{
-    Grant, LinkQuery, MAX_HEADER, Target, content_encoding, encoded, header, http_date, shown,
-    stored,
+    Description, Grant, LinkQuery, MAX_HEADER, ROBOTS, Target, content_encoding, header, http_date,
+    shown,
 };
 use super::uploads::{Found, Info, Pool, Turn, Upload};
-use super::{Shared, Storage};
+use super::{Shared, Storage, robots};
 use crate::auth::network;
 use crate::db::Caller;
 use crate::gateway::ClientAddr;
@@ -235,26 +234,18 @@ fn read(metadata: &str) -> Option<HashMap<&str, String>> {
 }
 
 /// What a client said of its file.
-struct Said {
-    kind: String,
-    cache_control: String,
-    encoding: Option<String>,
-    own: Option<Value>,
-}
-
-impl Said {
-    fn of(metadata: &str) -> Self {
-        let said = read(metadata).unwrap_or_default();
-        let said = |key: &str| said.get(key).cloned().unwrap_or_default();
-        let (kind, seconds) = (said("contentType"), said("cacheControl"));
-        let numeric = !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit());
-        Self {
-            kind: if kind.is_empty() { "application/octet-stream".into() } else { kind },
-            cache_control: if numeric { format!("max-age={seconds}") } else { "no-cache".into() },
-            // Checked when the upload began.
-            encoding: content_encoding(&said("contentEncoding")).unwrap_or_default(),
-            own: serde_json::from_str(&said("metadata")).ok(),
-        }
+fn description(metadata: &str) -> Description {
+    let said = read(metadata).unwrap_or_default();
+    let said = |key: &str| said.get(key).cloned().unwrap_or_default();
+    let (mime, seconds) = (said("contentType"), said("cacheControl"));
+    let numeric = !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit());
+    Description {
+        mime: if mime.is_empty() { "application/octet-stream".into() } else { mime },
+        cache_control: if numeric { format!("max-age={seconds}") } else { "no-cache".into() },
+        // Checked when the upload began.
+        encoding: content_encoding(&said("contentEncoding")).unwrap_or_default(),
+        robots: None,
+        user_metadata: serde_json::from_str(&said("metadata")).ok(),
     }
 }
 
@@ -281,7 +272,7 @@ async fn create(State(storage): Shared, request: Request) -> Result<Response, Re
     if headers.contains_key("upload-concat") {
         return Err(not_implemented("Putting an upload together from several"));
     }
-    super::objects::check_robots(headers)?;
+    let robots = robots::read(header(headers, ROBOTS))?;
     if headers.contains_key("upload-defer-length") {
         return Err(not_implemented("An upload of unknown length"));
     }
@@ -301,12 +292,12 @@ async fn create(State(storage): Shared, request: Request) -> Result<Response, Re
 
     let writer = Writer::of(&storage, &mut parts, &bucket, &name).await?;
     let (pool, who, since) = (writer.pool, writer.who.clone(), Utc::now().timestamp());
-    let info = Info { bucket, name, length, pool, who, since, object: None, parts: false };
+    let info = Info { bucket, name, length, pool, who, since, object: None, parts: false, robots };
     let rules = storage.may_write(&writer, &info, &metadata, CREATE).await?;
     if length > rules.size_limit(storage.file_size_limit) {
         return Err(Refusal::too_large());
     }
-    rules.check_mime(&Said::of(&metadata).kind)?;
+    rules.check_mime(&description(&metadata).mime)?;
     let upload = storage.uploads.start(info, metadata).await?;
 
     let place = format!("{}{}/{}", storage.path, parts.uri.path().trim_end_matches('/'), upload.id);
@@ -458,9 +449,9 @@ impl Storage {
         metadata: &str,
         operation: &'static str,
     ) -> Result<Rules, StorageError> {
-        let said = Said::of(metadata);
-        let shown = shown(&said.kind, Some(info.length), said.encoding.as_deref());
-        self.rehearse(&writer.target(info, operation), &shown, said.own.as_ref()).await
+        let said = description(metadata);
+        let shown = shown(&said.mime, Some(info.length), said.encoding.as_deref());
+        self.rehearse(&writer.target(info, operation), &shown, said.user_metadata.as_ref()).await
     }
 
     /// The right to change an upload, for one who may write the object; nothing if the upload has ended by then.
@@ -541,19 +532,19 @@ impl Storage {
 
     async fn make_object(&self, upload: &Upload, to: &Target<'_>) -> Result<Uuid, StorageError> {
         let metadata = self.uploads.metadata(upload.id).await?;
-        let Said { kind, cache_control, encoding, own } = Said::of(&metadata);
+        let robots = upload.info.robots.clone();
+        let said = Description { robots, ..description(&metadata) };
         // The bucket may have changed its mind meanwhile.
         let rules = self.rules(to.bucket).await?;
-        rules.check_mime(&kind)?;
+        rules.check_mime(&said.mime)?;
         if upload.info.length > rules.size_limit(self.file_size_limit) {
             return Err(StorageError::too_large());
         }
         // Nothing has read all of it in one go, so this is no digest; it changes when the contents do all the same.
         let version = upload.id.to_string();
         let etag = format!("\"{}\"", upload.id.simple());
-        let mut about = stored(&etag, upload.info.length, &kind, &cache_control);
-        encoded(&mut about, encoding.as_deref());
+        let about = said.stored(&etag, upload.info.length);
         let draft = self.files.adopt(&self.uploads.path(upload.id)).await?;
-        self.publish(to, &draft, &version, &about, own.as_ref()).await
+        self.publish(to, &draft, &version, &about, said.user_metadata.as_ref()).await
     }
 }

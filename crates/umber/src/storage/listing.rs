@@ -44,6 +44,9 @@ pub struct Cursor {
     pub at: Option<DateTime<Utc>>,
     pub by: Column,
     pub descending: bool,
+    /// Of the one object that has the prefix for its name.
+    #[serde(default)]
+    pub exact: bool,
 }
 
 impl Cursor {
@@ -122,6 +125,7 @@ impl Storage {
                 (found, FOLDED)
             }
         };
+        let after = if from.exact { format!("{after} and name = $2") } else { after };
         let sql = format!(
             "{first} select * from ({source}) entries where {after}
              order by {column} {order}, name {order} limit $7"
@@ -168,8 +172,15 @@ pub async fn list(
             "body/sortBy/{name} must be equal to one of the allowed values"
         ))
     };
+    let exact = super::switch(&body, "exactMatch")?;
     let from = match super::text(&body, "cursor")? {
-        Some(cursor) => Cursor::read(cursor)?,
+        Some(cursor) => {
+            let cursor = Cursor::read(cursor)?;
+            if exact.is_some_and(|exact| exact != cursor.exact) {
+                return Err(StorageError::invalid_parameter("exactMatch"));
+            }
+            cursor
+        }
         None => Cursor {
             by: match super::text(&body["sortBy"], "column")? {
                 None | Some("name") => Column::Name,
@@ -182,11 +193,13 @@ pub async fn list(
                 Some("desc") => true,
                 Some(_) => return Err(one_of("order")),
             },
+            exact: exact == Some(true),
             ..Cursor::default()
         },
     };
     let prefix = super::text(&body, "prefix")?.unwrap_or_default();
-    let delimiter = if super::switch(&body, "with_delimiter")? == Some(true) { "/" } else { "" };
+    let folded = super::switch(&body, "with_delimiter")? == Some(true) && !from.exact;
+    let delimiter = if folded { "/" } else { "" };
     let operation = "storage.object.list_v2";
     let page = storage.page(&caller, operation, &bucket, (prefix, delimiter), from, limit).await?;
     let folder = |entry: &Entry| {

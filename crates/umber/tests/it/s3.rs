@@ -1246,6 +1246,17 @@ async fn lists_with_a_cursor() {
             assert_eq!((all.len(), &all), (4, &paged), "{column} {order}");
         }
     }
+    let exact = json!({ "prefix": "a", "exactMatch": true, "with_delimiter": true });
+    let exact = list(exact).await.json();
+    assert_eq!(
+        (names(&exact, "objects"), &exact["objects"][0]["key"]),
+        (vec!["a".into()], &json!(null))
+    );
+    assert_eq!(
+        names(&list(json!({ "prefix": "c", "exactMatch": true })).await.json(), "objects"),
+        [""; 0]
+    );
+    let first = &list(json!({ "limit": 1 })).await.json()["nextCursor"];
     for (wrong, message) in [
         (json!({ "limit": 0 }), "body/limit must be >= 1"),
         (json!({ "limit": "a" }), "body/limit must be integer"),
@@ -1258,7 +1269,7 @@ async fn lists_with_a_cursor() {
             json!({ "sortBy": { "order": "x" } }),
             "body/sortBy/order must be equal to one of the allowed values",
         ),
-        (json!({ "exactMatch": true }), "Listing with exactMatch is not supported by Umber"),
+        (json!({ "exactMatch": true, "cursor": first }), "Invalid Parameter exactMatch"),
         (
             json!({ "noncurrentVersions": "only" }),
             "Keeping versions of an object is not supported by Umber",

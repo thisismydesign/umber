@@ -310,9 +310,9 @@ async fn shows_only_what_the_caller_may_see_as_it_was_signed() {
     assert_eq!(message(&signed(json!(7)).await), "body/transform must be object");
     let wrong = signed(json!({ "quality": 1 })).await;
     assert_eq!(message(&wrong), "body/transform/quality must be >= 20");
-    let odd = sign(json!({ "url": path, "transformations": "width:9,gravity:we" }));
+    let odd = sign(json!({ "url": path, "transformations": "width:9,gravity:up" }));
     let odd = open(&format!("/render/image/sign/{path}?token={odd}")).await;
-    assert_eq!(odd.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(odd.json()["code"], "InvalidRequest");
     let upload = sign(json!({ "url": path, "scope": "upload" }));
     let upload = open(&format!("/render/image/sign/{path}?token={upload}")).await;
     assert_eq!(upload.json()["code"], "InvalidSignature");

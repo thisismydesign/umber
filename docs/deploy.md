@@ -164,6 +164,7 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_FILE_SIZE_LIMIT` | 50 MiB | Bytes |
 | `UMBER_RESUMABLE_EXPIRY` | `86400` | Seconds a resumable upload may take before what has arrived is removed |
 | `UMBER_RESUMABLE_LIMIT` | 10 GiB | Bytes that unfinished resumable uploads, and uploads in parts over S3, may take on disk; `0` turns them off. See [Resumable uploads](#resumable-uploads) |
+| `UMBER_CDN_PURGE_URL`, `UMBER_CDN_PURGE_KEY` | | Told by `purgeCache()` that copies of files are out of date, with a `POST` to `<url>/purge` and the key as a bearer token: `{"type": "object", "tenant": {"ref": "storage-single-tenant"}, "bucketId": "…", "objectName": "…"}`; `type` may also be `bucket` or `tenant`, and any of them with `-transforms`. What stands before the CDN's own API has to be written for it |
 | `UMBER_S3_ACCESS_KEY_ID`, `UMBER_S3_SECRET_ACCESS_KEY` | | One pair for S3 tools, with a secret key's rights; without it S3 is off. See [S3](#s3) |
 | `UMBER_S3_REGION` | `local` | What a bucket's location says. Clients may name any |
 | `UMBER_REALTIME_MAX_CONNECTIONS` | `1000` | Open WebSockets; `0` turns Realtime off. Each takes a file descriptor, so the limit on those (`ulimit -n`, `LimitNOFILE`) MUST leave some hundreds beyond this |

@@ -85,6 +85,9 @@ pub struct Info {
     /// Sent in numbered parts, as S3 has it, rather than from the first byte to the last.
     #[serde(default)]
     pub parts: bool,
+    /// Said beside the metadata.
+    #[serde(default)]
+    pub robots: Option<String>,
 }
 
 /// What is on disk about an upload.
@@ -631,6 +634,7 @@ mod tests {
 
     fn info(who: &str, length: u64) -> Info {
         Info {
+            robots: None,
             bucket: "bucket".into(),
             name: "name".into(),
             length,

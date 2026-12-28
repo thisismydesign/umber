@@ -154,6 +154,7 @@ impl Ask {
             mime: said("content-type", "application/octet-stream"),
             cache_control: said("cache-control", "no-cache"),
             encoding: content_encoding(&said("content-encoding", ""))?,
+            robots: None,
             user_metadata: (!own.is_empty()).then_some(Value::Object(own)),
         };
         // It is kept for as long as an upload is unfinished, and goes back out as headers.

@@ -90,6 +90,40 @@ describe("uploading", () => {
     assert.equal(await send("g zip"), "Invalid Parameter contentEncoding");
   });
 
+  test("tells search engines what they may show", async () => {
+    const folder = randomUUID();
+    const send = (name: string, robots: string, body: BodyInit = "x") => {
+      const headers = { "X-Robots-Tag": robots };
+      const path = `/storage/v1/object/open/${folder}/${name}`;
+      return http(path, { method: "POST", key: SECRET_KEY, headers, body });
+    };
+    const said = async (name: string) => {
+      const answer = await fetch(`${URL_}/storage/v1/object/public/open/${folder}/${name}`);
+      return answer.headers.get("x-robots-tag");
+    };
+    const rules = "googlebot: noindex, max-snippet: 5, unavailable_after: 25 Jun 2030 15:00:00 PST";
+    const form = new FormData();
+    form.set("", new Blob(["x"]));
+    assert.equal((await send("a", rules)).status, 200);
+    assert.equal((await send("b", "all", form)).status, 200);
+    assert.equal((await send("c", " ")).status, 200);
+    const bucket = admin.storage.from("open");
+    assert.equal((await bucket.copy(`${folder}/a`, `${folder}/d`)).error, null);
+    const all = await Promise.all(["a", "b", "c", "d"].map(said));
+    assert.deepEqual(all, [rules, "all", "none", rules]);
+    for (const [wrong, problem] of [
+      ["noindx", 'Invalid X-Robots-Tag rule: "noindx"'],
+      ["none,,all", "X-Robots-Tag header contains empty rule"],
+      ["bot:", 'X-Robots-Tag user agent "bot" has no rules specified'],
+      ["max-snippet:", 'X-Robots-Tag rule "max-snippet" requires a value'],
+      ["max-snippet: x", 'X-Robots-Tag "max-snippet" value must be an integer >= -1, got: "x"'],
+    ]) {
+      const { status, body } = await send("f", wrong);
+      const message = `Invalid X-Robots-Tag header: ${problem}`;
+      assert.deepEqual([status, body.error, body.message], [400, "invalid_x_robots_tag", message]);
+    }
+  });
+
   test("replaces a file only when asked", async () => {
     const path = await upload();
     const other = new Blob(["other"], { type: "image/jpeg" });
@@ -251,6 +285,34 @@ describe("managing files", () => {
     assert.deepEqual((await images(bob).list(user.id)).data, []);
   });
 
+  test("finds the one of a name", async () => {
+    const user = await newUser();
+    const [name, folder] = [`${user.id}/a.png`, user.id];
+    for (const path of [name, `${user.id}/a.png.bak`]) await upload(user, path);
+    const ask = async (path: string, json: object) => {
+      const token = user.session.access_token;
+      return (await http(`/storage/v1/object/${path}/images`, { token, json })).body;
+    };
+    const names = (found: { name: string }[]) => found.map((entry) => entry.name);
+    const exact = { exactMatch: true };
+    assert.deepEqual(names(await ask("list", { ...exact, prefix: name })), [name]);
+    assert.deepEqual(names(await ask("list", { ...exact, prefix: name, search: "A." })), [name]);
+    for (const other of [
+      { prefix: folder },
+      { prefix: `${name}/` },
+      { prefix: name, search: "zz" },
+    ])
+      assert.deepEqual(await ask("list", { ...exact, ...other }), []);
+    const { objects, folders, hasNext } = await ask("list-v2", {
+      ...{ ...exact, prefix: name, with_delimiter: true },
+    });
+    assert.deepEqual([names(objects), folders, hasNext], [[name], [], false]);
+    assert.ok(!("key" in objects[0]));
+    const first = await ask("list-v2", { prefix: name, limit: 1 });
+    const mixed = await ask("list-v2", { ...exact, prefix: name, cursor: first.nextCursor });
+    assert.equal(mixed.code, "InvalidParameter");
+  });
+
   test("moves and copies", async () => {
     const path = await upload();
     const [copy, moved] = [`${ada.id}/${randomUUID()}.png`, `${ada.id}/m/${randomUUID()}.png`];
@@ -306,6 +368,21 @@ describe("buckets", () => {
     assert.equal(refusal((await ada.db.storage.createBucket(id)).error), "403");
     assert.deepEqual((await ada.db.storage.listBuckets()).data, []);
   });
+});
+
+test("has nobody to tell of an old copy, unless it is set", async () => {
+  for (const { data, error } of [
+    await admin.storage.from("open").purgeCache("a.txt"),
+    await admin.storage.purgeBucketCache("open", { transformations: true }),
+  ]) {
+    assert.equal(data, null);
+    assert.match(
+      error!.message,
+      /^Missing Required Parameter .*CDN_PURGE_(ENDPOINT_)?URL is not set/,
+    );
+  }
+  const { error } = await ada.db.storage.from("open").purgeCache("a.txt");
+  assert.deepEqual([refusal(error), error?.message], ["403", "Access denied: Invalid role"]);
 });
 
 test("says what it does not do", { skip: onSupabase }, async () => {

@@ -14,6 +14,7 @@ use crate::auth::{
 };
 use crate::functions::{EdgeFunctions, read_secrets};
 use crate::signing::SigningKeys;
+use crate::storage::Cdn;
 
 /// The pair S3 tools sign with, for a secret key's rights.
 #[derive(Clone)]
@@ -111,6 +112,8 @@ pub struct Config {
     pub storage_dir: PathBuf,
     /// Bytes; a bucket's own limit applies when it is lower.
     pub file_size_limit: u64,
+    /// Who keeps copies of files, to be told when one is out of date.
+    pub cdn: Option<Cdn>,
     /// Whether SQL may ask addresses of private networks and of this machine.
     pub net_private_addresses: bool,
     /// Without one there is no S3.
@@ -199,6 +202,7 @@ impl Config {
             max_passkeys: 10,
             relying_party: None,
             captcha: None,
+            cdn: None,
             wallets: vec![],
             encryption_keys: EncryptionKeys::default(),
             oauth_providers: OAuthProviders::default(),
@@ -412,6 +416,7 @@ impl Config {
         config.auth_hooks = AuthHooks::from_vars(&lookup)?;
         config.auth_rules = AuthRules::from_vars(&lookup)?;
         config.captcha = Captcha::from_vars(&lookup)?;
+        config.cdn = Cdn::from_vars(&lookup)?;
         for chain in list(&var("UMBER_WALLETS").unwrap_or_default()) {
             config.wallets.push(parse("UMBER_WALLETS", &chain)?);
         }

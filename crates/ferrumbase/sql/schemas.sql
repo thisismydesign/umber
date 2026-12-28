@@ -5,13 +5,14 @@
 -- have it use a type of their own, whose checks then have those rights.
 --
 -- Those that policies call for each row name everything in full instead. PostgreSQL can put their bodies in the
--- policy's place then, where it would otherwise change the path and back each time. These are GoTrue's, but for that.
+-- policy's place then, where it would otherwise change the path and back each time. These are GoTrue's, but for that
+-- and for `json`: `jsonb` would be built whole to read one claim.
 create or replace function auth.uid() returns uuid language sql stable as $$
   select coalesce(
     case when pg_catalog.current_setting('request.jwt.claim.sub', true) operator(pg_catalog.<>) ''
       then pg_catalog.current_setting('request.jwt.claim.sub', true) end,
     case when pg_catalog.current_setting('request.jwt.claims', true) operator(pg_catalog.<>) ''
-      then pg_catalog.current_setting('request.jwt.claims', true)::pg_catalog.jsonb operator(pg_catalog.->>) 'sub' end
+      then pg_catalog.current_setting('request.jwt.claims', true)::pg_catalog.json operator(pg_catalog.->>) 'sub' end
   )::pg_catalog.uuid
 $$;
 create or replace function auth.role() returns text language sql stable as $$
@@ -19,7 +20,7 @@ create or replace function auth.role() returns text language sql stable as $$
     case when pg_catalog.current_setting('request.jwt.claim.role', true) operator(pg_catalog.<>) ''
       then pg_catalog.current_setting('request.jwt.claim.role', true) end,
     case when pg_catalog.current_setting('request.jwt.claims', true) operator(pg_catalog.<>) ''
-      then pg_catalog.current_setting('request.jwt.claims', true)::pg_catalog.jsonb operator(pg_catalog.->>) 'role' end
+      then pg_catalog.current_setting('request.jwt.claims', true)::pg_catalog.json operator(pg_catalog.->>) 'role' end
   )
 $$;
 create or replace function auth.email() returns text language sql stable as $$
@@ -27,7 +28,7 @@ create or replace function auth.email() returns text language sql stable as $$
     case when pg_catalog.current_setting('request.jwt.claim.email', true) operator(pg_catalog.<>) ''
       then pg_catalog.current_setting('request.jwt.claim.email', true) end,
     case when pg_catalog.current_setting('request.jwt.claims', true) operator(pg_catalog.<>) ''
-      then pg_catalog.current_setting('request.jwt.claims', true)::pg_catalog.jsonb operator(pg_catalog.->>) 'email' end
+      then pg_catalog.current_setting('request.jwt.claims', true)::pg_catalog.json operator(pg_catalog.->>) 'email' end
   )
 $$;
 create or replace function auth.jwt() returns jsonb language sql stable as $$

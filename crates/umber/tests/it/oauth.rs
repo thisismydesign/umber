@@ -343,6 +343,10 @@ async fn takes_id_tokens_as_each_provider_makes_them() {
         let vic = grant(&app, vercel).await.json();
         assert_eq!(vic["user"]["user_metadata"]["sub"], sub);
     }
+    let sent = json!({ "user_email": "3@x.test", "user_email_verified": false });
+    let vercel = json!({ "provider": "vercel_marketplace", "id_token": acme.token("o", sent) });
+    let needs = refused(422, "provider_email_needs_verification");
+    assert_eq!(refusal(&grant(&app, vercel).await), needs);
 
     // It takes the secret in one way, and does not say in which.
     acme.vouch(
@@ -1267,7 +1271,7 @@ async fn knows_people_as_the_other_providers_describe_them() {
             "/oauth/token",
             vec![(
                 "/v2/users/me",
-                json!({ "id": "z", "first_name": "Zo", "last_name": "Om", "email": "z@x.test", "verified": 1, "login_type": "100" }),
+                json!({ "id": "z", "first_name": "Zo", "last_name": "Om", "email": "z@x.test", "verified": 1, "login_types": [100] }),
             )],
             "z",
             "Zo Om",
@@ -1283,7 +1287,8 @@ async fn knows_people_as_the_other_providers_describe_them() {
         assert_eq!(data["email_verified"], true, "{provider}");
     }
     // One picture is as good as another, but the largest is shown; the address needs a mail.
-    acme.say("/api/token", tokens);
+    acme.say("/api/token", tokens.clone());
+    acme.say("/api/oauth.access", tokens);
     let images = json!([
         { "url": "small", "height": 1, "width": 1 }, { "url": "large", "height": 2, "width": 2 },
     ]);
@@ -1298,6 +1303,22 @@ async fn knows_people_as_the_other_providers_describe_them() {
     );
     let known = user(&app, &go(&app, "spotify").await).await;
     assert_eq!(known["user_metadata"]["picture"], "large");
+    // An address is not theirs because nobody says that it is not.
+    let needs = Some("provider_email_needs_verification".to_owned());
+    let zoom = async |more: Value| {
+        let mut said = json!({ "id": "y", "email": "b@x.test", "verified": 0 });
+        said.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        acme.say("/v2/users/me", said);
+        go(&app, "zoom").await.remove("error_code")
+    };
+    for more in [json!({}), json!({ "login_types": [1, 100] }), json!({ "login_type": 100 })] {
+        assert_eq!(zoom(more).await, needs);
+    }
+    assert_eq!(zoom(json!({ "login_types": [1] })).await, None);
+    let slack =
+        json!({ "https://slack.com/user_id": "u", "email": "b@x.test", "email_verified": false });
+    acme.say("/api/openid.connect.userInfo", slack);
+    assert_eq!(go(&app, "slack").await.remove("error_code"), needs);
 }
 
 #[tokio::test]
@@ -1323,6 +1344,11 @@ async fn signs_in_with_twitter() {
     let ada = json!({ "id": 1, "id_str": "1", "name": "Ada", "screen_name": "ada", "email": "ada@x.test" });
     acme.say("/1.1/account/verify_credentials.json", ada);
     let path = format!("/auth/v1/callback?state={state}&oauth_token=t&oauth_verifier=v");
+    // With what somebody else was given.
+    let other = begin().await;
+    let other = format!("state={}&oauth_token=u&oauth_verifier=v", other.as_str().unwrap());
+    let other = app.call("GET", &format!("/auth/v1/callback?{other}")).send().await;
+    assert_eq!(told(&other)["error_code"], "unexpected_failure");
     let ada = user(&app, &told(&app.call("GET", &path).send().await)).await;
     assert_eq!(ada["user_metadata"]["user_name"], "ada");
     assert_eq!(ada["identities"][0]["identity_id"].as_str().map(str::len), Some(36));

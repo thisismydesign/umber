@@ -222,7 +222,7 @@ export async function startProvider() {
       case "/x/2/users/me":
         return { data: { id, name, username: name.toLowerCase(), confirmed_email: email, profile_image_url: picture, url: "https://gil.test", created_at: "2020" } }; // prettier-ignore
       case "/zoom/v2/users/me":
-        return { id, first_name: name, last_name: "Smith", email, verified: Number(verified), login_type: "100", pic_url: picture }; // prettier-ignore
+        return { id, first_name: name, last_name: "Smith", email, verified: Number(verified), login_type: "100", login_types: [100], pic_url: picture }; // prettier-ignore
       case "/gitlab/api/v4/user":
         return { id: Number(id), name, email, avatar_url: `${url}/${id}.png`, confirmed_at: verified ? "2020-01-01" : null }; // prettier-ignore
       case "/gitlab/api/v4/user/emails":

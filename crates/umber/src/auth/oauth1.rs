@@ -70,20 +70,25 @@ impl Provider {
         token.ok_or_else(|| format!("{path} gives no token"))
     }
 
-    /// Where a browser goes to sign in, and the secret of what it takes there.
+    /// Where a browser goes to sign in, and what it takes there with the secret of it.
     pub async fn request(&self, web: &Web, back: &str) -> Result<(String, String), Problem> {
         let (token, secret) =
             self.token(web, "request_token", ("", ""), ("oauth_callback", back)).await?;
-        Ok((format!("{}/oauth/authenticate?oauth_token={}", self.url, escaped(&token)), secret))
+        Ok((
+            format!("{}/oauth/authenticate?oauth_token={}", self.url, escaped(&token)),
+            format!("{token} {secret}"),
+        ))
     }
 
-    /// Trades what the browser came back with, and that secret.
+    /// Trades what the browser came back with, if it is what it took there.
     pub async fn redeem(
         &self,
         web: &Web,
-        token: Token<'_>,
+        (token, taken): (&str, &str),
         verifier: &str,
     ) -> Result<Tokens, Problem> {
+        let token = taken.split_once(' ').filter(|(taken, _)| *taken == token);
+        let token = token.ok_or("another token came back")?;
         let own = ("oauth_verifier", verifier);
         let (access, secret) = self.token(web, "access_token", token, own).await?;
         Ok(Tokens { access, refresh: String::new(), told: json!({ "secret": secret }) })

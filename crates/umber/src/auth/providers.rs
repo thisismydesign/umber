@@ -417,16 +417,13 @@ impl Provider {
             Apple
                 | Bitbucket
                 | Facebook
-                | Figma
                 | Fly
                 | LinkedIn
                 | LinkedInOidc
                 | Notion
                 | Slack
                 | SlackOidc
-                | Snapchat
                 | WorkOs
-                | Zoom
         )
     }
 

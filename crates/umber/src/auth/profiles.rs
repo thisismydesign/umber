@@ -210,12 +210,13 @@ impl Profile {
                     "" => text(sub),
                     everywhere => format!("global_user_id:{everywhere}"),
                 };
+                let checked = claims.get("user_email_verified").is_none_or(is_true);
                 Self::new(
                     json!({
                         "iss": iss, "sub": sub, "provider_id": sub, "name": claims["user_name"],
                         "picture": claims["user_avatar_url"],
                     }),
-                    vec![(&claims["user_email"], true, true)],
+                    vec![(&claims["user_email"], checked, true)],
                 )
             }
             _ => {
@@ -370,7 +371,9 @@ impl Provider {
                 };
                 let team = "https://slack.com/team_id";
                 let more = json!({ "custom_claims": { team: text(&user[team]) } });
-                let checked = self.kind == Kind::Slack || is_true(&user["email_verified"]);
+                let told = &user["email_verified"];
+                // The older of the two need not say.
+                let checked = is_true(told) || self.kind == Kind::Slack && told.is_null();
                 of.with(more, vec![(&user["email"], checked, true)])
             }
             Kind::Snapchat => {
@@ -473,8 +476,13 @@ impl Provider {
                     name: &json!(name),
                     picture: &user["pic_url"],
                 };
-                // Only one that Zoom itself signs in with a password may be unchecked.
-                let checked = text(&user["login_type"]) != "100" || number(&user["verified"]) != 0;
+                // Only one that Zoom itself signs in with a password may be unchecked. Its documentation has the
+                // field in the singular, its answers have a list.
+                let ways = user["login_types"].as_array().into_iter().flatten();
+                let mut ways = ways.chain([&user["login_type"]]).filter(|way| !way.is_null());
+                let elsewhere = ways.next().is_some_and(|way| text(way) != "100")
+                    && ways.all(|way| text(way) != "100");
+                let checked = elsewhere || number(&user["verified"]) != 0;
                 of.with(json!({}), vec![(&user["email"], checked, true)])
             }
             Kind::GitHub => {

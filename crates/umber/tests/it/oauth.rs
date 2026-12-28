@@ -1741,9 +1741,14 @@ async fn adds_any_other_provider_while_it_runs() {
     assert_eq!(go(&app, "custom:plain").await["error_code"], "unexpected_failure");
     let heard = acme.heard("/trade");
     assert!(heard[0].starts_with("/trade true ") && heard[1].starts_with("/trade false "));
+    acme.say("/trade", json!({ "error": "invalid_client" }));
+    assert_eq!(go(&app, "custom:plain").await["error_code"], "unexpected_failure");
+    assert_eq!(acme.heard("/trade").len(), 4);
     acme.say("/trade", json!({ "access_token": "for them" }));
+    acme.say("/me", json!([{ "id": 7 }]));
+    assert_eq!(go(&app, "custom:plain").await["error_code"], "unexpected_failure");
     acme.say("/me", json!({ "id": 7, "mail": "ada@x.test", "email_verified": true }));
-    let ada = user(&app, &go(&app, "custom:plain").await).await;
+    let ada = user(&app, &go(&app, "custom:Plain").await).await;
     let known = &ada["identities"][0]["identity_data"];
     assert_eq!((&known["sub"], &known["slug"]), (&json!("7"), &json!(7)));
     assert_eq!(known["email_verified"], true);

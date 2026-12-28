@@ -15,8 +15,8 @@ use crate::config::ConfigError;
 #[derive(Clone, Default)]
 pub struct OAuthProviders {
     all: Vec<Arc<Provider>>,
-    /// Made when it is first needed, unless there are any.
-    web: Arc<OnceLock<Web>>,
+    /// Made when they are first needed, unless there are any. The first does not reach private addresses.
+    webs: Arc<[OnceLock<Web>; 2]>,
     trusted: Vec<CertificateDer<'static>>,
 }
 
@@ -366,18 +366,19 @@ impl OAuthProviders {
         let providers = Self { all, ..Self::default() };
         if !providers.all.is_empty() {
             let web = Web::new().map_err(|e| invalid(format!("no certificates to trust: {e}")))?;
-            providers.web.get_or_init(|| web);
+            providers.webs[1].get_or_init(|| web);
         }
         Ok(providers)
     }
 
     /// Has them believed with these certificates too, beside those the machine trusts.
     pub fn trusting(self, certificates: Vec<CertificateDer<'static>>) -> Self {
-        Self { web: Arc::default(), trusted: certificates, ..self }
+        Self { webs: Arc::default(), trusted: certificates, ..self }
     }
 
-    pub(super) fn web(&self) -> Web {
-        self.web.get_or_init(|| Web::trusting(&self.trusted)).clone()
+    pub(super) fn web(&self, private_addresses: bool) -> Web {
+        let web = &self.webs[usize::from(private_addresses)];
+        web.get_or_init(|| Web::trusting(&self.trusted, private_addresses)).clone()
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -576,7 +577,8 @@ impl Provider {
         if basic || unsure {
             told = web.post(&url, &form, Some((id, secret))).await;
         }
-        if !basic && told.is_err() {
+        // Some refuse it with a 200.
+        if !basic && !told.as_ref().is_ok_and(|told| told["access_token"].is_string()) {
             form.extend([("client_id", id), ("client_secret", secret)]);
             told = web.post(&url, &form, None).await;
         }

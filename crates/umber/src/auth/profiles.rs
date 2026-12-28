@@ -603,7 +603,8 @@ impl Provider {
                             let issuer = self.discover(web).await.map_err(|e| e.to_string())?;
                             at = issuer.userinfo.clone();
                         }
-                        Ok(web.get(&at, &[("authorization", &bearer)]).await?)
+                        let claims = web.get(&at, &[("authorization", &bearer)]).await?;
+                        claims.is_object().then_some(Ok(claims)).ok_or("no claims")?
                     }
                 };
                 self.told(claims.map_err(|e| e.to_string())?)

@@ -95,11 +95,18 @@ impl Auth {
     }
 
     async fn provider(&self, name: &str) -> Result<(Arc<Provider>, Web), AuthError> {
-        let found = self.named(name).await?.filter(|provider| provider.is_enabled());
+        let found = self.named(&name.to_lowercase()).await?;
+        let found = found.filter(|provider| provider.is_enabled());
         let provider = found.ok_or_else(|| {
             AuthError::invalid(format!("Unsupported provider: {name} is not enabled"))
         })?;
-        Ok((provider, self.providers.web()))
+        let web = self.web_for(&provider);
+        Ok((provider, web))
+    }
+
+    /// What an added one says of its addresses is not the operator's word.
+    fn web_for(&self, provider: &Provider) -> Web {
+        self.providers.web(provider.own.is_none() || self.private_addresses)
     }
 
     /// Where `asked` sends the browser, having noted what it comes back to.
@@ -359,7 +366,7 @@ impl Auth {
             let message = format!("Custom provider {name:?} is disabled");
             return Err(AuthError::new(StatusCode::BAD_REQUEST, "provider_disabled", message));
         }
-        let web = &self.providers.web();
+        let web = &self.web_for(provider);
         let claims = provider.read(web, token, given("access_token")).await;
         let claims = claims.map_err(|refused| match refused {
             Refused::Token(problem) => {

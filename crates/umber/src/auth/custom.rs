@@ -325,11 +325,12 @@ impl Auth {
         let failed = |problem: &str| {
             AuthError::invalid(format!("OIDC discovery from {at:?} failed: {problem}"))
         };
-        let document = self.providers.web().get(&at, &[]).await.map_err(|problem| {
-            tracing::warn!(problem, "OIDC discovery failed");
-            // What it said may be for nobody else.
-            failed("no discovery document")
-        })?;
+        let document =
+            self.providers.web(self.private_addresses).get(&at, &[]).await.map_err(|problem| {
+                tracing::warn!(problem, "OIDC discovery failed");
+                // What it said may be for nobody else.
+                failed("no discovery document")
+            })?;
         if document["issuer"] != issuer {
             let named = &document["issuer"];
             return Err(failed(&format!("issuer mismatch, expected {issuer:?} got {named}")));

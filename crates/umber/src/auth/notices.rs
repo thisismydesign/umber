@@ -40,10 +40,10 @@ pub static KINDS: [Kind; 7] = [
     kind!("password_changed", "Your password was changed"),
     kind!("email_changed", "Your email address was changed"),
     kind!("phone_changed", "Your phone number was changed"),
-    kind!("identity_linked", "A new way to sign in was added to your account"),
-    kind!("identity_unlinked", "A way to sign in was removed from your account"),
-    kind!("mfa_factor_enrolled", "A second factor was added to your account"),
-    kind!("mfa_factor_unenrolled", "A second factor was removed from your account"),
+    kind!("identity_linked", "A new sign-in method was linked to your account"),
+    kind!("identity_unlinked", "A sign-in method was removed from your account"),
+    kind!("mfa_factor_enrolled", "A new verification method was added to your account"),
+    kind!("mfa_factor_unenrolled", "A verification method was removed from your account"),
 ];
 
 /// Those a deployment wants sent, by the names Supabase's `config.toml` has for them, or `all`.

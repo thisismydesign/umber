@@ -277,8 +277,10 @@ impl Auth {
         let spend = || self.spend(kind, hashes, device, pkce);
         let (opened, before) = self.settle(device, spend).await?;
         if kind == "email_change" && !before.email.is_empty() && !matches!(opened, Opened::Half) {
-            let now = self.again(&before).await?;
-            self.notify(&now, &before.email, Notice::Email { old: &before.email }, device).await;
+            let notice = Notice::Email { old: &before.email };
+            if let Ok(now) = self.again(&before).await {
+                self.notify(&now, &before.email, notice, device).await;
+            }
         }
         Ok(opened)
     }

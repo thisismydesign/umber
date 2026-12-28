@@ -346,6 +346,8 @@ pub async fn verify(
 ) -> Result<Response, AuthError> {
     let SignedIn { user, session, .. } = &signed_in;
     let session = *session;
+    // An id may be written in more than one way.
+    let factor = factor.parse::<Uuid>().map_or(factor, |id| id.to_string());
     let by_password = sessions::by_password(&mut *auth.pool.acquire().await?, session).await?;
     if by_password {
         // Not those who are in by mail, or somebody with the password in the same house could keep them from a code.

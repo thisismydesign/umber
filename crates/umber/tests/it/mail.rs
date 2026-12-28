@@ -9,6 +9,8 @@ use umber::sqlx;
 use umber::{AccountNotices, Caller, Mail, Sms};
 use umber_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY};
 
+use crate::factors::{Person, code};
+
 const PASSWORD: &str = "a long password";
 
 /// The mails given to a server that takes everything, and all it was told.
@@ -1053,7 +1055,13 @@ async fn tells_people_what_changed_about_their_account() {
     mine("PUT", "/user", json!({ "password": "another password" })).await;
     assert!(last().contains("Subject: Your password was changed"), "{}", last());
     mine("PUT", "/user", json!({ "phone": "15550100001" })).await;
-    assert!(last().contains(&format!("your account {email} with phone.")), "{}", last());
+    assert!(
+        last().contains(&format!(
+            "Your phone account was linked as a new sign-in method for {email}."
+        )),
+        "{}",
+        last()
+    );
     mine("PUT", "/user", json!({ "phone": "15550100002" })).await;
     assert!(last().contains("from 15550100001 to 15550100002."), "{}", last());
     let user = mine("GET", "/user", Value::Null).await.json();
@@ -1061,11 +1069,11 @@ async fn tells_people_what_changed_about_their_account() {
     let phone = identities.iter().find(|identity| identity["provider"] == "phone").unwrap();
     let phone = phone["identity_id"].as_str().unwrap();
     mine("DELETE", &format!("/user/identities/{phone}"), Value::Null).await;
-    assert!(last().contains("no longer sign in"), "{}", last());
+    assert!(last().contains("Your phone account was removed"), "{}", last());
     let factor = mine("POST", "/factors", json!({ "factor_type": "totp" })).await.json();
     let factor = factor["id"].as_str().unwrap();
     mine("DELETE", &format!("/factors/{factor}"), Value::Null).await;
-    assert!(last().contains("was removed: totp."), "{}", last());
+    assert!(last().contains("verification method totp was removed"), "{}", last());
 
     let new = json!({ "type": "email_change_new", "email": email, "new_email": "eve@x.test" });
     let link = async |body: Value| {
@@ -1095,4 +1103,16 @@ async fn tells_people_what_changed_about_their_account() {
     assert_eq!(sink.all().len(), before + 1);
     let lines = sink.lines.lock().unwrap().clone();
     assert_eq!(lines.matches("RCPT TO:<refused@x.test>").count(), 4);
+}
+
+#[tokio::test]
+async fn tells_of_a_factor_however_its_id_is_written() {
+    let sink = Sink::default();
+    let all = |mail: &mut Mail| mail.notices = AccountNotices::parse("all").unwrap();
+    let app = app(&sink, all).await;
+    let ada = Person::new(&app).await;
+    let (factor, secret) = ada.enroll("phone").await;
+    let verified = ada.verify(&factor.to_uppercase(), &code(&secret, 0)).await;
+    assert_eq!(verified.status, StatusCode::OK);
+    assert!(sink.all().pop().unwrap().contains("verification method totp was added"));
 }

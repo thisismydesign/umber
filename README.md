@@ -2,34 +2,29 @@
 
 A Supabase-compatible backend written in Rust.
 
-## What works
+## Features
 
-Existing Supabase clients, migrations and Edge Functions run as they are, but for [the gaps](#what-does-not) and the differences in [Compatibility](docs/compatibility.md). Some features are off until configured.
+| Feature | Supabase module | What is supported |
+| --- | --- | --- |
+| Auth | `auth-js` | Passwords, magic links and codes by mail or phone, anonymous users, OAuth providers, passkeys, wallets, MFA, captcha, hooks, user administration, OAuth server |
+| REST | `postgrest-js` | Filters, embedding, database functions, OpenAPI |
+| GraphQL | `pg_graphql` | Collections, relationships, mutations |
+| Realtime | `realtime-js` | Broadcast, presence, private channels, table changes |
+| Storage | `storage-js` | Public and private buckets, signed links, resumable uploads, image transformation, S3 |
+| Edge Functions | `functions-js` | TypeScript on Deno, or [Rust](docs/functions-in-rust.md) |
+| Cron | `pg_cron` | Scheduled SQL jobs |
+| Webhooks | `pg_net` | Database webhooks, HTTP requests from SQL |
+| Queues | `pgmq` | Message queues in PostgreSQL |
+| Vault | `supabase_vault` | Encrypted secrets |
+| Schema API | `postgres-meta` | Reading and changing the schema over HTTP |
+| Dashboard | Studio | A smaller one: tables, SQL, users, files, jobs, queues, audit log |
+| CLI | `supabase` | Migrations, TypeScript types |
 
-The modules of [`supabase-js`](https://github.com/supabase/supabase-js), each tested against Supabase too:
+GraphQL, Cron, Webhooks, Queues and Vault are PostgreSQL extensions on Supabase. Umber has them built in, so any PostgreSQL will do, with nothing to install in it.
 
-| Module | What is supported |
-| --- | --- |
-| `auth-js` | Passwords, magic links and codes by mail or phone, guests, Google, GitHub and other providers, passkeys, wallets, authenticator apps, captcha, hooks, user administration, "Sign in with" your own application |
-| `postgrest-js` | PostgREST's dialect: filters, embedding, functions |
-| `realtime-js` | Broadcast, presence, private channels, changes to tables |
-| `storage-js` | Public and private buckets, signed links, image transformation; resumable uploads (`tus-js-client`) and S3 for other clients |
-| `functions-js` | A `supabase/functions` directory on Deno, or [in Rust](docs/functions-in-rust.md), or some of each |
+Row-level security applies to REST, GraphQL, Realtime and Storage, as on Supabase.
 
-What Supabase adds to PostgreSQL, on one without these extensions:
-
-| Extension | What is supported |
-| --- | --- |
-| `pg_graphql` | Collections, relationships and mutations, at `/graphql/v1` |
-| `pg_cron` | Jobs |
-| `pg_net` | HTTP requests from SQL, and database webhooks |
-| `pgmq` | Queues |
-| `supabase_vault` | Secrets |
-
-And around them:
-
-- **Row security:** PostgreSQL's policies decide who sees what in REST, GraphQL, Realtime and Storage.
-- **Tools:** a small dashboard, TypeScript types, an OpenAPI description, the schema API of `postgres-meta`, a script to move over from Supabase.
+[Gaps and compatibility](docs/compatibility.md)
 
 ## Benchmarks
 
@@ -61,9 +56,9 @@ Measured on 2026-12-27, some of it again since: AMD Ryzen 9 9900X 12-Core Proces
 
 Umber is one binary beside PostgreSQL, and a library for a server of your own. [Huddle](examples/huddle) is a small application to try it with: `examples/huddle/run.sh`.
 
-See [`docs/deploy.md`](docs/deploy.md) to deploy, [`docs/technical.md`](docs/technical.md) for how it is put together and [`AGENTS.md`](AGENTS.md) to work on it.
+See [`docs/deploy.md`](docs/deploy.md) to deploy or to [move from Supabase](docs/deploy.md#moving-from-supabase), [`docs/technical.md`](docs/technical.md) for how it is put together and [`AGENTS.md`](AGENTS.md) to work on it.
 
-## What does not
+## Not supported
 
 - **SAML** single sign-on.
 - **Supabase's Studio**; the dashboard here is a smaller one of its own.

@@ -25,6 +25,8 @@ pub struct Gateway {
     pub url: String,
     /// What each message was asked for with, its `path` and `authorization` among it.
     sent: Arc<Mutex<Sent>>,
+    /// How many codes it was asked about.
+    asked: Arc<Mutex<usize>>,
     failing: Arc<Mutex<bool>>,
     /// While true, messages are under way: how many.
     holding: Arc<Mutex<(bool, usize)>>,
@@ -47,6 +49,7 @@ impl Gateway {
         Form(mut form): Form<HashMap<String, String>>,
     ) -> (StatusCode, Json<Value>) {
         if uri.path().ends_with("Check") {
+            *own.asked.lock().unwrap() += 1;
             if form["Code"] == "404404" {
                 return (StatusCode::NOT_FOUND, Json(json!({ "message": "Never heard of it" })));
             }
@@ -219,6 +222,12 @@ async fn opens_by_what_twilio_verify_says_while_it_can_know() {
     app.database.run(&age("601 seconds")).await;
     assert_eq!(verify(&app, ADA, "424242").await.status, StatusCode::FORBIDDEN);
     app.database.run(&age("-10 seconds")).await;
+    // A code works once there, so nobody asks for people of another audience.
+    let asked = *gateway.asked.lock().unwrap();
+    app.database.run("update auth.users set aud = 'apps'").await;
+    assert_eq!(verify(&app, ADA, "424242").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(*gateway.asked.lock().unwrap(), asked);
+    app.database.run("update auth.users set aud = null").await;
     let session = verify(&app, ADA, "424242").await.json();
     let token = session["access_token"].as_str().unwrap();
     assert_eq!(verify(&app, ADA, "424242").await.status, StatusCode::FORBIDDEN);

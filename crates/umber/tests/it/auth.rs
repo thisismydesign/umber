@@ -1,4 +1,4 @@
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use serde_json::{Value, json};
 use umber_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY, sign};
 
@@ -666,7 +666,10 @@ async fn refuses_what_it_would_have_to_pass_over() {
 
 #[tokio::test]
 async fn keeps_the_people_of_each_audience_apart() {
-    let app = App::with(|config| config.enable_signup = true, |app| app).await;
+    let settings = |config: &mut umber::Config| {
+        (config.enable_signup, config.enable_manual_linking) = (true, true);
+    };
+    let app = App::with(settings, |app| app).await;
     let theirs = async |method: &str, path: &str, key: &str, body: Value| {
         let call = app.call(method, &format!("/auth/v1{path}")).key(key);
         call.header("x-jwt-aud", "apps").json(body).send().await
@@ -685,13 +688,18 @@ async fn keeps_the_people_of_each_audience_apart() {
     let identity = text(&session["user"]["identities"][0]["identity_id"]);
     let identity = format!("/auth/v1/user/identities/{identity}");
     for (audience, seen, unlinked) in [
-        ("apps", refused(200, ""), refused(404, "manual_linking_disabled")),
-        ("", refused(200, ""), refused(404, "manual_linking_disabled")),
+        ("apps", refused(200, ""), refused(422, "single_identity_not_deletable")),
+        ("", refused(200, ""), refused(422, "single_identity_not_deletable")),
         ("authenticated", refused(400, "validation_failed"), refused(403, "unexpected_audience")),
     ] {
         assert_eq!(refusal(&call("GET", "/auth/v1/user", audience).await), seen);
         assert_eq!(refusal(&call("DELETE", &identity, audience).await), unlinked);
     }
+    // Whatever it is, it is not the usual one.
+    let odd = HeaderValue::from_bytes(b"caf\xe9").unwrap();
+    let odd =
+        app.call("GET", "/auth/v1/admin/users").key(SECRET_KEY).header_value("x-jwt-aud", odd);
+    assert_eq!(odd.send().await.json()["aud"], "caf\u{fffd}");
 
     // One made by SQL, which says nothing of it.
     app.new_user("bob@x.test").await;

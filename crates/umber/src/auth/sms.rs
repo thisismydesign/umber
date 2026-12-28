@@ -516,6 +516,19 @@ impl Auth {
         if !texter.codes.tried(phone, device.address, Instant::now()) {
             return Err(expired());
         }
+        // Asking the gateway spends the code.
+        let waits: bool = sqlx::query_scalar(
+            "select exists (select from auth.users
+             where case $1 when 'sms' then phone else phone_change end = $2 and coalesce(aud, 'authenticated') = $3)",
+        )
+        .bind(kind)
+        .bind(phone)
+        .bind(device.audience())
+        .fetch_one(&self.pool)
+        .await?;
+        if !waits {
+            return Err(expired());
+        }
         let approval = self.approval(phone, Purpose::Confirmation, code).await;
         if approval == Some(false) {
             return Err(expired());

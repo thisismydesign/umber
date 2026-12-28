@@ -576,13 +576,13 @@ impl<S: Send + Sync> FromRequestParts<S> for Device {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let text = |name: &str| {
-            let value = parts.headers.get(name).and_then(|value| value.to_str().ok());
-            value.filter(|value| !value.is_empty()).map(str::to_owned)
-        };
+        let user_agent = parts.headers.get(header::USER_AGENT);
+        let asked = parts.headers.get("x-jwt-aud");
+        let asked = asked.map(|asked| String::from_utf8_lossy(asked.as_bytes()).into_owned());
         Ok(Self {
-            user_agent: text("user-agent"),
-            asks_for: text("x-jwt-aud"),
+            user_agent: user_agent.and_then(|value| value.to_str().ok()).map(str::to_owned),
+            // Whatever it is, never passed over.
+            asks_for: asked.filter(|audience| !audience.is_empty()),
             address: parts.extensions.get().copied(),
             ..Self::default()
         })

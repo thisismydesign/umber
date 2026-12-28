@@ -507,10 +507,10 @@ pub async fn unlink(
     Path(id): Path<String>,
     device: Device,
 ) -> Result<Response, AuthError> {
+    auth.may_link(&signed_in)?;
     if !device.means(&signed_in.user) {
         return Err(AuthError::new(StatusCode::FORBIDDEN, "unexpected_audience", OTHERS));
     }
-    auth.may_link(&signed_in)?;
     let id: Uuid = id.parse().map_err(|_| {
         let message = "identity_id must be an UUID";
         AuthError::new(StatusCode::NOT_FOUND, "validation_failed", message)

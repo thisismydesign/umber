@@ -16,6 +16,7 @@ use super::error::AuthError;
 use super::hooks::{Point, decision};
 use super::links::ReturnTo;
 use super::mail::{CONFIRMATION, EMAIL_CHANGE};
+use super::notices::Notice;
 use super::passwords::Passwords;
 use super::pkce::{self, Challenge};
 use super::requests::by_phone;
@@ -64,6 +65,13 @@ pub trait Ending {
 impl Ending for Issued {
     fn issued(&mut self) -> Option<&mut Issued> {
         Some(self)
+    }
+}
+
+/// With something to remember of it.
+impl<E: Ending, T> Ending for (E, T) {
+    fn issued(&mut self) -> Option<&mut Issued> {
+        self.0.issued()
     }
 }
 
@@ -800,6 +808,7 @@ pub async fn update_self(
     Input(body): Input,
 ) -> Result<Response, AuthError> {
     let SignedIn { mut user, session, aal2 } = signed_in;
+    let before = user.clone();
     let given = |field: &str| body[field].as_str().filter(|given| !given.is_empty());
     let phone = given("phone").map(number).transpose()?.filter(|phone| *phone != user.phone);
     let channel = auth.channel(&body)?;
@@ -914,6 +923,10 @@ pub async fn update_self(
     let user = user.reload(&mut tx).await?;
     auth.note(&mut tx, Actor::User(&user), "user_modified", Value::Null).await?;
     tx.commit().await?;
+    if password.is_some() {
+        auth.notify(&user, &before.email, Notice::Password, &device).await;
+    }
+    auth.tell_of_number(&before, &user, &device).await;
     Ok(Json(user).into_response())
 }
 

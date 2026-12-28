@@ -14,6 +14,7 @@ mod identities;
 mod limiter;
 mod links;
 mod mail;
+mod notices;
 mod oauth;
 mod oidc;
 mod pages;
@@ -67,6 +68,7 @@ pub use captcha::Captcha;
 pub use consent::ELSEWHERE;
 pub use hooks::AuthHooks;
 pub use mail::Mail;
+pub use notices::AccountNotices;
 pub use passwords::LeakedPasswords;
 pub use providers::OAuthProviders;
 pub use rules::{AuthRules, OAuthServer, RecoveryCodes, SessionRules};
@@ -214,14 +216,7 @@ impl Auth {
             .route("/user", get(sessions::read_self).put(sessions::update_self))
             .route("/factors/{id}/challenge", post(factors::challenge))
             .route("/callback", get(oauth::callback).post(oauth::callback))
-            .route_layer(from_fn(requests::to_the_end))
-            .route("/authorize", get(oauth::authorize))
-            .route("/user/identities/authorize", get(oauth::link))
             .route("/user/identities/{id}", delete(identities::unlink))
-            .route("/health", get(health))
-            .route("/settings", get(settings))
-            .route("/.well-known/jwks.json", get(public_keys))
-            .route("/logout", post(sessions::logout))
             .route(
                 "/verify",
                 get(links::follow)
@@ -229,6 +224,19 @@ impl Auth {
                     .head(async || StatusCode::METHOD_NOT_ALLOWED)
                     .post(links::verify),
             )
+            .route(
+                "/factors/recovery-codes",
+                get(recovery::status).post(recovery::generate).delete(recovery::remove),
+            )
+            .route("/factors/{id}", delete(factors::unenroll))
+            .route("/factors/{id}/verify", post(factors::verify))
+            .route_layer(from_fn(requests::to_the_end))
+            .route("/authorize", get(oauth::authorize))
+            .route("/user/identities/authorize", get(oauth::link))
+            .route("/health", get(health))
+            .route("/settings", get(settings))
+            .route("/.well-known/jwks.json", get(public_keys))
+            .route("/logout", post(sessions::logout))
             .route("/admin/users", get(users::list).post(users::create))
             .route("/admin/users/{id}", get(users::read).put(users::update).delete(users::delete))
             .route("/admin/users/{id}/factors", get(factors::list))
@@ -240,14 +248,8 @@ impl Auth {
             .route("/admin/generate_link", post(links::generate))
             .route("/admin/audit", get(audit::list))
             .route("/factors", post(factors::enroll))
-            .route(
-                "/factors/recovery-codes",
-                get(recovery::status).post(recovery::generate).delete(recovery::remove),
-            )
             .route("/factors/recovery-codes/regenerate", post(recovery::regenerate))
-            .route("/factors/recovery-codes/verify", post(recovery::verify))
-            .route("/factors/{id}", delete(factors::unenroll))
-            .route("/factors/{id}/verify", post(factors::verify));
+            .route("/factors/recovery-codes/verify", post(recovery::verify));
         for path in ["/admin/custom-providers", "/admin/custom-providers/{*rest}"] {
             let refuse = async || AuthError::unsupported("Changing providers while running");
             router = router.route(path, any(refuse));

@@ -14,6 +14,7 @@ use super::audit::Actor;
 use super::error::AuthError;
 use super::hooks::Point;
 use super::mail::CONFIRMATION;
+use super::notices::Notice;
 use super::providers::{Profile, Provider};
 use super::sessions::{self, Device, banned};
 use super::users::{NewUser, User};
@@ -484,6 +485,9 @@ pub async fn unlink(
         user.end_pending(&mut tx).await?;
     }
     user.update_providers(&mut tx).await?;
+    let now = user.reload(&mut tx).await?;
     tx.commit().await?;
+    let provider = gone[0]["provider"].as_str().unwrap_or_default();
+    auth.notify(&now, &user.email, Notice::Unlinked { provider }, &device).await;
     Ok(Json(json!({})).into_response())
 }

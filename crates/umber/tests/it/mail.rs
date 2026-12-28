@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use umber::sqlx;
-use umber::{Caller, Mail};
+use umber::{AccountNotices, Caller, Mail, Sms};
 use umber_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY};
 
 const PASSWORD: &str = "a long password";
@@ -1017,4 +1017,82 @@ async fn opens_only_what_went_to_the_address_there_is() {
     assert!(open(&app, &sink.link()).await.contains("error_code=otp_expired"));
     app.database.run("update auth.users set email = 'ada@x.test'").await;
     assert!(open(&app, &sink.link()).await.contains("#access_token="));
+}
+
+#[tokio::test]
+async fn tells_people_what_changed_about_their_account() {
+    let sink = Sink::default();
+    let url = format!("smtp://{}?tls=none", sink.listen().await);
+    let mut mail = Mail::new(&url, "An App <noreply@app.example>").unwrap();
+    (mail.frequency, mail.rate_limit) = (0, 10);
+    mail.notices = AccountNotices::parse("all").unwrap();
+    let sms = |name: &str| {
+        let vars = [
+            ("UMBER_SMS_PROVIDER", "vonage"),
+            ("UMBER_SMS_ACCOUNT", "a"),
+            ("UMBER_SMS_SECRET", "b"),
+            ("UMBER_SMS_FROM", "App"),
+            ("UMBER_SMS_AUTOCONFIRM", "true"),
+        ];
+        vars.iter().find(|(known, _)| *known == name).map(|(_, value)| (*value).to_owned())
+    };
+    let settings = |config: &mut umber::Config| {
+        (config.mail, config.sms) = (Some(mail), Sms::from_vars(sms).unwrap());
+        config.enable_manual_linking = true;
+    };
+    let app = App::with(settings, |app| app).await;
+    let email = "ada@x.test";
+    app.context.create_user(email, PASSWORD).await.unwrap();
+    let token = app.context.mint_session(email).await.unwrap().access_token;
+    let mine = async |method: &str, path: &str, body: Value| {
+        let path = format!("/auth/v1{path}");
+        app.call(method, &path).key(PUBLISHABLE_KEY).token(&token).json(body).send().await
+    };
+    let last = || sink.all().pop().unwrap_or_default().replace("=\r\n", "");
+
+    mine("PUT", "/user", json!({ "password": "another password" })).await;
+    assert!(last().contains("Subject: Your password was changed"), "{}", last());
+    mine("PUT", "/user", json!({ "phone": "15550100001" })).await;
+    assert!(last().contains(&format!("your account {email} with phone.")), "{}", last());
+    mine("PUT", "/user", json!({ "phone": "15550100002" })).await;
+    assert!(last().contains("from 15550100001 to 15550100002."), "{}", last());
+    let user = mine("GET", "/user", Value::Null).await.json();
+    let identities = user["identities"].as_array().unwrap();
+    let phone = identities.iter().find(|identity| identity["provider"] == "phone").unwrap();
+    let phone = phone["identity_id"].as_str().unwrap();
+    mine("DELETE", &format!("/user/identities/{phone}"), Value::Null).await;
+    assert!(last().contains("no longer sign in"), "{}", last());
+    let factor = mine("POST", "/factors", json!({ "factor_type": "totp" })).await.json();
+    let factor = factor["id"].as_str().unwrap();
+    mine("DELETE", &format!("/factors/{factor}"), Value::Null).await;
+    assert!(last().contains("was removed: totp."), "{}", last());
+
+    let new = json!({ "type": "email_change_new", "email": email, "new_email": "eve@x.test" });
+    let link = async |body: Value| {
+        let made = app.call("POST", "/auth/v1/admin/generate_link").key(SECRET_KEY).json(body);
+        made.send().await.json()["hashed_token"].clone()
+    };
+    let half = link(new.clone()).await;
+    let mut other = new;
+    other["type"] = json!("email_change_current");
+    let whole = link(other).await;
+    let before = sink.all().len();
+    for (hash, mails) in [(half, 0), (whole, 1)] {
+        let body = json!({ "type": "email_change", "token_hash": hash });
+        assert_eq!(ask(&app, "/verify", body).await.status, StatusCode::OK);
+        assert_eq!(sink.all().len(), before + mails);
+    }
+    assert!(last().contains(&format!("To: {email}")), "{}", last());
+    assert!(last().contains(&format!("from {email} to eve@x.test.")), "{}", last());
+
+    // Six went and four are left; the change is made all the same.
+    app.database.run("update auth.users set email = 'refused@x.test'").await;
+    let token = app.context.mint_session("refused@x.test").await.unwrap().access_token;
+    for n in 0..6 {
+        let password = json!({ "password": format!("password number {n}") });
+        assert_eq!(change(&app, &token, password).await.status, StatusCode::OK);
+    }
+    assert_eq!(sink.all().len(), before + 1);
+    let lines = sink.lines.lock().unwrap().clone();
+    assert_eq!(lines.matches("RCPT TO:<refused@x.test>").count(), 4);
 }

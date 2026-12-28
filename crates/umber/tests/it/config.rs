@@ -164,6 +164,7 @@ fn reads_how_mail_is_sent() {
         ("UMBER_MAIL_DOUBLE_CONFIRM", "false"),
         ("UMBER_MAIL_FREQUENCY", "5"),
         ("UMBER_MAIL_RATE_LIMIT", "0"),
+        ("UMBER_MAIL_NOTIFICATIONS", "email_changed, password_changed"),
         ("UMBER_MAIL_TEMPLATES", directory),
     ];
     let mail = read(&all).ok().unwrap().mail.unwrap();
@@ -239,6 +240,11 @@ fn says_what_is_wrong_with_how_mail_is_sent() {
         ("UMBER_MAIL_DOUBLE_CONFIRM", "yes", "`true` or `false`"),
         ("UMBER_MAIL_FREQUENCY", "1m", "invalid digit"),
         ("UMBER_MAIL_RATE_LIMIT", "-1", "invalid digit"),
+        (
+            "UMBER_MAIL_NOTIFICATIONS",
+            "all,deleted",
+            "entry 2: want all, or some of password_changed,",
+        ),
         ("UMBER_MAIL_TEMPLATES", "/nowhere", "UMBER_MAIL_TEMPLATES: No such file"),
     ] {
         let error = error(&[SMTP, FROM, (name, value)]);

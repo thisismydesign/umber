@@ -25,6 +25,7 @@ use super::error::AuthError;
 use super::hooks::Point;
 use super::limiter::Limiter;
 use super::links::Token;
+use super::notices::{self, AccountNotices};
 use super::pkce::Challenge;
 use super::sessions::Device;
 use super::templates::Template;
@@ -49,6 +50,8 @@ pub struct Mail {
     pub frequency: u32,
     /// Mails an hour, to anyone; 0 is no limit.
     pub rate_limit: u32,
+    /// Which changes to an account its owner is told of.
+    pub notices: AccountNotices,
     /// None where a hook sends it.
     server: Option<(AsyncSmtpTransport<Tokio1Executor>, Mailbox)>,
     templates: Arc<HashMap<&'static str, (Template, Template)>>,
@@ -56,13 +59,13 @@ pub struct Mail {
 
 /// A mail there is a template for, and the token it brings.
 pub struct Kind {
-    template: &'static str,
-    /// The kind of token it brings.
+    pub(super) template: &'static str,
+    /// The kind of token it brings, or what a hook is told that it is.
     pub token: &'static str,
     /// In GoTrue's words, for when it could not be sent.
-    name: &'static str,
-    subject: &'static str,
-    body: &'static str,
+    pub(super) name: &'static str,
+    pub(super) subject: &'static str,
+    pub(super) body: &'static str,
 }
 
 pub const CONFIRMATION: Kind = Kind {
@@ -140,7 +143,7 @@ impl Mail {
             let password = decoded(url.password().unwrap_or_default());
             server = server.credentials(Credentials::new(decoded(url.username()), password));
         }
-        let defaults = KINDS.map(|kind| {
+        let defaults = KINDS.into_iter().chain(&notices::KINDS).map(|kind| {
             let read = |template: Result<Template, String>| template.expect("the default is read");
             let subject = read(Template::plain(kind.subject));
             (kind.template, (subject, read(Template::html(kind.body))))
@@ -150,8 +153,9 @@ impl Mail {
             double_confirm: true,
             frequency: 60,
             rate_limit: 30,
+            notices: AccountNotices::default(),
             server: Some((server.build(), from)),
-            templates: Arc::new(defaults.into()),
+            templates: Arc::new(defaults.collect()),
         })
     }
 
@@ -163,6 +167,7 @@ impl Mail {
             double_confirm: true,
             frequency: 60,
             rate_limit: 30,
+            notices: AccountNotices::default(),
             server: None,
             templates,
         }
@@ -264,7 +269,17 @@ impl Mailer {
         }
     }
 
-    async fn send(&self, kind: &Kind, to: &str, values: &Value) -> Result<(), AuthError> {
+    /// Counts one more against the hour's, which is one counter for everyone.
+    pub(super) fn has_room(&self, now: Instant) -> bool {
+        self.sent.allows((), now)
+    }
+
+    pub(super) async fn send(
+        &self,
+        kind: &Kind,
+        to: &str,
+        values: &Value,
+    ) -> Result<(), AuthError> {
         let address = to.parse().map_err(|_| {
             let message = format!("Email address {to:?} is invalid");
             AuthError::new(StatusCode::BAD_REQUEST, "email_address_invalid", message)
@@ -343,8 +358,7 @@ impl Auth {
     ) -> Result<Sent, AuthError> {
         let mailer = self.mailer()?;
         mailer.pace(user, kind)?;
-        // One counter for everyone.
-        if !mailer.sent.allows((), Instant::now()) {
+        if !mailer.has_room(Instant::now()) {
             return Err(too_many("email rate limit exceeded"));
         }
         let recipients = match kind.token == EMAIL_CHANGE.token {

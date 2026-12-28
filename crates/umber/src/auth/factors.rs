@@ -15,6 +15,7 @@ use super::audit::Actor;
 use super::error::AuthError;
 use super::guesses::Guesser;
 use super::hooks::{Point, decision};
+use super::notices::Notice;
 use super::sessions::{self, Device, TOTP};
 use super::sms::{Errand, Purpose, number};
 use super::users::{self, User};
@@ -368,7 +369,13 @@ pub async fn verify(
     if !wrong && !matches!(&checked, Err(error) if error.code == WRONG) {
         auth.guesses.refund(who, session);
     }
-    Ok(auth.answer(&checked?))
+    let issued = checked?;
+    let new = |known: &&Value| known["id"] == *factor && known["status"] != "verified";
+    if let Some(new) = user.factors().find(new) {
+        let notice = Notice::Enrolled { factor: new["factor_type"].as_str().unwrap_or_default() };
+        auth.notify(&issued.user, &issued.user.email, notice, &device).await;
+    }
+    Ok(auth.answer(&issued))
 }
 
 pub(super) const WRONG: &str = "mfa_verification_failed";
@@ -414,8 +421,7 @@ impl Auth {
         device: &Device,
         valid: bool,
     ) -> Result<(), AuthError> {
-        let mine = user.factors.as_ref().and_then(Value::as_array).into_iter().flatten();
-        let kind = mine.into_iter().find(|known| known["id"] == *factor);
+        let kind = user.factors().find(|known| known["id"] == *factor);
         let asked = json!({
             "user_id": user.id, "factor_id": factor, "valid": valid,
             "factor_type": kind.map(|known| &known["factor_type"]),
@@ -590,6 +596,8 @@ pub async fn unenroll(
     let action = "factor_unenrolled";
     auth.note_from(&mut tx, Actor::User(&user), action, traits, device.address).await?;
     tx.commit().await?;
+    let notice = Notice::Unenrolled { factor: &factor.factor_type };
+    auth.notify(&user, &user.email, notice, &device).await;
     Ok(Json(json!({ "id": factor.id })).into_response())
 }
 
@@ -617,8 +625,7 @@ pub async fn delete(
     let action = "factor_deleted";
     auth.note_from(&mut tx, Actor::User(&user), action, traits, device.address).await?;
     tx.commit().await?;
-    let all = user.factors.as_ref().and_then(Value::as_array).into_iter().flatten();
-    let gone = all.into_iter().find(|shown| shown["id"] == json!(factor.id));
+    let gone = user.factors().find(|shown| shown["id"] == json!(factor.id));
     Ok(Json(gone).into_response())
 }
 

@@ -522,14 +522,18 @@ impl Auth {
             let mut tx = self.pool.begin().await?;
             let user = self.spend_text(&mut tx, kind, phone, known).await?.ok_or_else(expired)?;
             let issued = self.open_session(&mut tx, &user, OTP, device).await?;
-            Ok((tx, issued))
+            Ok((tx, (issued, user)))
         };
-        let issued = self.settle(device, open).await?;
+        let (issued, before): (Issued, _) = self.settle(device, open).await?;
+        if kind == "phone_change" {
+            self.tell_of_number(&before, &issued.user, device).await;
+        }
         texter.codes.done(phone);
         Ok(issued)
     }
 
-    /// Spends the code with this `hash`, or without one the last that was sent, and whatever else its user has.
+    /// Spends the code with this `hash`, or without one the last that was sent, and whatever else its user has. Gives
+    /// them as they were.
     async fn spend_text(
         &self,
         db: &mut PgConnection,

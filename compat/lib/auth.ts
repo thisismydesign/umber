@@ -53,6 +53,8 @@ export type AuthSettings = {
     perHour?: number;
     /** A change of address needs both addresses to agree; GoTrue's default. */
     doubleConfirm?: boolean;
+    /** People hear by mail of what changes about their account. */
+    notices?: boolean;
     /** By name, such as `confirmation`. */
     templates?: Record<string, Template>;
   };
@@ -70,6 +72,12 @@ type Services = {
   sms?: SmsServer;
   url: string;
 };
+
+/** Changes to an account that its owner may be told of. */
+export const NOTICES = [
+  ...["password_changed", "email_changed", "phone_changed", "identity_linked"],
+  ...["identity_unlinked", "mfa_factor_enrolled", "mfa_factor_unenrolled"],
+];
 
 export type Hook =
   | "custom_access_token"
@@ -158,6 +166,7 @@ function umber(
     env.UMBER_MAIL_FREQUENCY = String(mail.frequency ?? 1);
     env.UMBER_MAIL_RATE_LIMIT = String(mail.perHour ?? 1000);
     env.UMBER_MAIL_DOUBLE_CONFIRM = String(mail.doubleConfirm ?? true);
+    if (mail.notices) env.UMBER_MAIL_NOTIFICATIONS = "all";
     if (mail.templates) env.UMBER_MAIL_TEMPLATES = at.directory;
   }
   return { ...env, ...own.umber };
@@ -248,6 +257,9 @@ function gotrue(
     env.GOTRUE_RATE_LIMIT_EMAIL_SENT = String(mail.perHour ?? 1000);
     env.GOTRUE_MAILER_OTP_EXP = "3600";
     env.GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED = String(mail.doubleConfirm ?? true);
+    for (const notice of mail.notices ? NOTICES : []) {
+      env[`GOTRUE_MAILER_NOTIFICATIONS_${notice.toUpperCase()}_ENABLED`] = "true";
+    }
     for (const [name, { subject }] of Object.entries(mail.templates ?? {})) {
       env[`GOTRUE_MAILER_SUBJECTS_${name.toUpperCase()}`] = subject;
       env[`GOTRUE_MAILER_TEMPLATES_${name.toUpperCase()}`] = `${at.pages}/${name}`;

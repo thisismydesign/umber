@@ -16,6 +16,7 @@ use super::error::AuthError;
 use super::factors::{Factor, denied};
 use super::guesses::Guesser;
 use super::hashes::{self, Hash};
+use super::notices::Notice;
 use super::sessions::{self, Device, Issued};
 use super::users::User;
 use super::{Auth, Input, Shared, SignedIn, too_often};
@@ -163,6 +164,7 @@ pub async fn generate(
     let action = "recovery_codes_generated";
     auth.note_from(&mut tx, Actor::User(&user), action, traits, device.address).await?;
     tx.commit().await?;
+    auth.notify(&user, &user.email, Notice::Enrolled { factor: KIND }, &device).await;
     Ok(told(factor, name, codes))
 }
 
@@ -220,6 +222,7 @@ pub async fn remove(
     let (traits, action) = (json!({ "factor_id": factor }), "recovery_codes_deleted");
     auth.note_from(&mut tx, Actor::User(&user), action, traits, device.address).await?;
     tx.commit().await?;
+    auth.notify(&user, &user.email, Notice::Unenrolled { factor: KIND }, &device).await;
     Ok(Json(json!({ "id": factor })).into_response())
 }
 

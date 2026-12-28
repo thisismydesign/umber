@@ -17,10 +17,12 @@ use uuid::Uuid;
 
 use super::error::{AuthError, Told};
 use super::links::{ReturnTo, with_query};
+use super::notices::Notice;
 use super::oidc::Refused;
 use super::pkce::Challenge;
 use super::providers::{Kind, Provider};
 use super::sessions::{Device, Issued, OAUTH};
+use super::users::User;
 use super::web::Web;
 use super::{Auth, Shared, SignedIn};
 
@@ -239,6 +241,7 @@ impl Auth {
             .await?;
             let code = code.ok_or_else(over)?;
             tx.commit().await?;
+            self.tell_of_link(provider, flow.target, &user, device).await;
             return Ok(with_query(&flow.return_to, &[("code", code)]));
         }
         let open = || async {
@@ -251,6 +254,7 @@ impl Auth {
             Ok((tx, issued))
         };
         let issued: Issued = self.settle(device, open).await?;
+        self.tell_of_link(provider, flow.target, &issued.user, device).await;
         let mut told = vec![
             ("access_token", issued.access_token),
             ("expires_at", issued.expires_at.to_string()),
@@ -334,7 +338,22 @@ impl Auth {
             Ok((tx, issued))
         };
         let issued = self.settle(&device, open).await?;
+        self.tell_of_link(provider, account, &issued.user, &device).await;
         Ok(self.answer(&issued))
+    }
+
+    /// Only somebody signed in adds a provider; whoever comes in by one has shown that the address is theirs.
+    async fn tell_of_link(
+        &self,
+        provider: &Provider,
+        target: Option<Uuid>,
+        user: &User,
+        device: &Device,
+    ) {
+        if target.is_some() {
+            let notice = Notice::Linked { provider: &provider.name };
+            self.notify(user, &user.email, notice, device).await;
+        }
     }
 }
 

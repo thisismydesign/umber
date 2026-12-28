@@ -32,7 +32,7 @@ The larger gaps; the tables below have the smaller ones.
 | `generateLink` for magic links, recovery, sign-up and invitations; `verifyOtp` by hash or code; opening the link | yes |
 | Public sign-up | off unless `UMBER_ENABLE_SIGNUP`; without mail, addresses count as confirmed |
 | Mail: confirming a sign-up, `signInWithOtp`, `resetPasswordForEmail`, `resend`, `inviteUserByEmail`; templates; limits | with `UMBER_SMTP_URL`, else `501` |
-| Mail about changes to an account, off in Supabase by default | no |
+| Mail about changes to an account: password, address, number, providers, second factors | off unless `UMBER_MAIL_NOTIFICATIONS` |
 | Changing one's address, with the old one's agreement or without; `reauthenticate` before changing a password | with `UMBER_SMTP_URL`, else `501` |
 | PKCE for every link that is mailed; `exchangeCodeForSession` | yes |
 | Guests: `signInAnonymously`, and keeping the account with `updateUser` | off unless `UMBER_ENABLE_ANONYMOUS`; never deleted by themselves |

@@ -102,8 +102,16 @@ impl User {
 
     /// Whether they have a second factor that works.
     pub fn has_factor(&self) -> bool {
-        let factors = self.factors.as_ref().and_then(Value::as_array).into_iter().flatten();
-        factors.into_iter().any(|factor| factor["status"] == "verified")
+        self.factors().any(|factor| factor["status"] == "verified")
+    }
+
+    pub fn has_identity(&self, provider: &str) -> bool {
+        let all = self.identities.as_ref().and_then(Value::as_array).into_iter().flatten();
+        all.into_iter().any(|identity| identity["provider"] == provider)
+    }
+
+    pub fn factors(&self) -> impl Iterator<Item = &Value> {
+        self.factors.as_ref().and_then(Value::as_array).into_iter().flatten()
     }
 
     pub async fn by_id(db: &mut PgConnection, id: Uuid) -> Result<Option<Self>, sqlx::Error> {

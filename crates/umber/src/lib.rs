@@ -51,8 +51,8 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 
 pub use auth::{
-    AuthHooks, AuthRules, Captcha, Chain, EncryptionKeys, LeakedPasswords, Mail, OAuthProviders,
-    OAuthServer, RecoveryCodes, RelyingParty, SessionRules, Sms,
+    AccountNotices, AuthHooks, AuthRules, Captcha, Chain, EncryptionKeys, LeakedPasswords, Mail,
+    OAuthProviders, OAuthServer, RecoveryCodes, RelyingParty, SessionRules, Sms,
 };
 pub use bootstrap::{Applied, MigrateError, bootstrap, migrate, migrate_with};
 pub use client::{Context, ServiceError, Session, User};

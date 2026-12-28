@@ -9,7 +9,8 @@ use axum::http::Uri;
 use url::Url;
 
 use crate::auth::{
-    AuthHooks, AuthRules, Captcha, Chain, EncryptionKeys, Mail, OAuthProviders, RelyingParty, Sms,
+    AccountNotices, AuthHooks, AuthRules, Captcha, Chain, EncryptionKeys, Mail, OAuthProviders,
+    RelyingParty, Sms,
 };
 use crate::functions::{EdgeFunctions, read_secrets};
 use crate::signing::SigningKeys;
@@ -516,6 +517,7 @@ fn mail(var: &impl Fn(&'static str) -> Option<String>) -> Result<Option<Mail>, C
             "UMBER_MAIL_AUTOCONFIRM",
             "UMBER_MAIL_DOUBLE_CONFIRM",
             "UMBER_MAIL_FREQUENCY",
+            "UMBER_MAIL_NOTIFICATIONS",
             "UMBER_MAIL_RATE_LIMIT",
             "UMBER_MAIL_TEMPLATES",
         ];
@@ -540,6 +542,9 @@ fn mail(var: &impl Fn(&'static str) -> Option<String>) -> Result<Option<Mail>, C
     }
     if let Some(value) = var("UMBER_MAIL_RATE_LIMIT") {
         mail.rate_limit = parse("UMBER_MAIL_RATE_LIMIT", &value)?;
+    }
+    if let Some(value) = var("UMBER_MAIL_NOTIFICATIONS") {
+        mail.notices = AccountNotices::parse(&value)?;
     }
     if let Some(directory) = var("UMBER_MAIL_TEMPLATES") {
         if hooked {

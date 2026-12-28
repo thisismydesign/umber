@@ -43,7 +43,7 @@ fn texted(posted: Result<(), AuthError>) -> Result<Response, AuthError> {
     }
 }
 
-/// Goes on when the client hangs up, so that a mail that left is recorded.
+/// Goes on when the client hangs up, so that a mail that left is recorded, and a change is told of.
 pub async fn to_the_end(request: Request, next: Next) -> Response {
     tokio::spawn(next.run(request)).await.expect("handlers do not panic")
 }

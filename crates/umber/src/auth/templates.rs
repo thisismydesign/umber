@@ -5,11 +5,16 @@ use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode
 use serde_json::Value;
 
 /// What a template may name; `Data` is the user's own metadata, and goes deeper.
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 14] = [
     "ConfirmationURL",
     "Data",
     "Email",
+    "FactorType",
     "NewEmail",
+    "OldEmail",
+    "OldPhone",
+    "Phone",
+    "Provider",
     "RedirectTo",
     "SendingTo",
     "SiteURL",

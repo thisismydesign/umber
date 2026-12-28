@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::audit::Actor;
 use super::error::AuthError;
+use super::notices::Notice;
 use super::oauth::in_fragment;
 use super::pkce::{self, PREFIX};
 use super::sessions::{Device, Ending, Issued, OTP, banned};
@@ -273,16 +274,23 @@ impl Auth {
         device: &Device,
         pkce: bool,
     ) -> Result<Opened, AuthError> {
-        self.settle(device, || self.spend(kind, hashes, device, pkce)).await
+        let spend = || self.spend(kind, hashes, device, pkce);
+        let (opened, before) = self.settle(device, spend).await?;
+        if kind == "email_change" && !before.email.is_empty() && !matches!(opened, Opened::Half) {
+            let now = self.again(&before).await?;
+            self.notify(&now, &before.email, Notice::Email { old: &before.email }, device).await;
+        }
+        Ok(opened)
     }
 
+    /// Gives the user as they were, too.
     async fn spend(
         &self,
         kind: &str,
         hashes: &[&str],
         device: &Device,
         pkce: bool,
-    ) -> Result<(Transaction<'static, Postgres>, Opened), AuthError> {
+    ) -> Result<(Transaction<'static, Postgres>, (Opened, User)), AuthError> {
         let mut tx = self.pool.begin().await?;
         // Before any token, here and wherever tokens change, so that two at once take turns. Rows that refer to the
         // user do not wait for this, nor this for them.
@@ -316,7 +324,7 @@ impl Auth {
         if kind == "email_change" {
             if self.double_confirms() && !user.email.is_empty() && !user.half_changed() {
                 user.agree_to_change(&mut tx, &stored).await?;
-                return Ok((tx, Opened::Half));
+                return Ok((tx, (Opened::Half, user)));
             }
             self.note(&mut tx, Actor::User(&user), "user_modified", Value::Null).await?;
             user.change_address(&mut tx, &user.new_email, true).await?;
@@ -337,7 +345,7 @@ impl Auth {
         } else {
             Opened::Session(Box::new(self.open_session(&mut tx, &user, OTP, device).await?))
         };
-        Ok((tx, opened))
+        Ok((tx, (opened, user)))
     }
 
     /// Whether `code` is the one the user was sent to show it is still them; it works once. `approved` says that the

@@ -145,6 +145,7 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_MAIL_DOUBLE_CONFIRM` | `true` | Changing an address takes a link from the old one as well as from the new one |
 | `UMBER_MAIL_FREQUENCY` | `60` | Seconds before the same user gets another mail |
 | `UMBER_MAIL_RATE_LIMIT` | `30` | Mails an hour, to anyone; `0` is no limit |
+| `UMBER_MAIL_NOTIFICATIONS` | | Changes to an account that its owner is told of, or `all`; see [Mail](#mail) |
 | `UMBER_MAIL_TEMPLATES` | | A directory; see [Mail](#mail) |
 | `UMBER_SMS_…` | | Accounts by phone; see [Text messages](#text-messages) |
 | `UMBER_AUTH_RATE_LIMIT` | `30` | Sign-ins, sign-ups, verifications, requests for mail and changes of password or address per address in five minutes; `0` is no limit. Ten times as many people may be sent here by other applications. An IPv6 /64 counts as one address, and all of a /48 get ten times as many. Behind a proxy it needs `UMBER_TRUST_FORWARDED_FOR`, or everyone shares one address |
@@ -191,6 +192,8 @@ Whoever signs a message with the key of an Ethereum or Solana address is signed 
 With `UMBER_SMTP_URL` set, signing up waits for the address to be confirmed, and links to sign in, recover a password, change an address and accept an invitation are sent.
 
 `UMBER_MAIL_TEMPLATES` names a directory whose files take the place of Supabase's defaults: `confirmation`, `invite`, `magic_link`, `recovery`, `email_change` and `reauthentication`, each as `<name>.html`, `<name>.subject.txt` or both. They are read at start, and hold what Supabase's templates hold: `{{ .ConfirmationURL }}`, `{{ .Token }}`, `{{ .TokenHash }}`, `{{ .SiteURL }}`, `{{ .RedirectTo }}`, `{{ .Email }}`, `{{ .NewEmail }}`, `{{ .Data.name }}` and `{{ if … }}`. [Compatibility](compatibility.md) lists what they may not.
+
+`UMBER_MAIL_NOTIFICATIONS` lists the changes to an account that its owner hears of afterwards: `password_changed`, `email_changed` (at the old address), `phone_changed`, `identity_linked`, `identity_unlinked`, `mfa_factor_enrolled`, `mfa_factor_unenrolled`, or `all`. Their templates are named `<change>_notification` and know `{{ .OldEmail }}`, `{{ .Phone }}`, `{{ .OldPhone }}`, `{{ .Provider }}` and `{{ .FactorType }}` too. What an administrator changes is not told. A notice counts against `UMBER_MAIL_RATE_LIMIT`, and one that does not go is in the log.
 
 ## Providers
 

@@ -106,8 +106,8 @@ test("GoTrue and PostgREST take over the database, and hand it back", async () =
 test("passkeys and security keys work wherever they were made", async () => {
   const [id, name, origins] = ["localhost", "Compat", "http://localhost:3000"];
   const env = {
-    ...{ FERRUMBASE_ENABLE_PASSKEYS: "true", FERRUMBASE_MFA_WEBAUTHN_ENROLL: "true" },
-    ...{ FERRUMBASE_MFA_WEBAUTHN_VERIFY: "true", FERRUMBASE_WEBAUTHN_RP_NAME: name },
+    ...{ UMBER_ENABLE_PASSKEYS: "true", UMBER_MFA_WEBAUTHN_ENROLL: "true" },
+    ...{ UMBER_MFA_WEBAUTHN_VERIFY: "true", UMBER_WEBAUTHN_RP_NAME: name },
   };
   const made: { email: string; passkey: Passkey; key: Passkey; factorId: string }[] = [];
   const webauthn = { rpId: id, rpOrigins: [origins] };
@@ -175,8 +175,8 @@ test("a code made here opens in GoTrue, and only once", async () => {
 
 test("GoTrue reads every kind of second factor made here", async () => {
   await stack.restart(BACKEND, {
-    FERRUMBASE_MFA_PHONE_ENROLL: "true",
-    FERRUMBASE_MFA_RECOVERY_CODES_ENROLL: "true",
+    UMBER_MFA_PHONE_ENROLL: "true",
+    UMBER_MFA_RECOVERY_CODES_ENROLL: "true",
   });
   const { email } = await settle();
   const auth = { ...options.auth, experimental: { recoveryCodes: true } };
@@ -201,7 +201,7 @@ test("GoTrue reads every kind of second factor made here", async () => {
 });
 
 test("an application goes on with GoTrue, and comes back", async () => {
-  await stack.restart(BACKEND, settings("FERRUMBASE"));
+  await stack.restart(BACKEND, settings("UMBER"));
   const { email } = await settle();
   const db = client();
   await db.auth.signInWithPassword({ email, password });
@@ -209,7 +209,7 @@ test("an application goes on with GoTrue, and comes back", async () => {
   await stack.restart("gotrue_postgrest", {}, settings("GOTRUE"));
   await application.go(stack.url);
   assert.equal((await db.auth.oauth.listGrants()).data![0].client.id, application.id);
-  await stack.restart(BACKEND, settings("FERRUMBASE"));
+  await stack.restart(BACKEND, settings("UMBER"));
   await application.go(stack.url);
 });
 
@@ -235,7 +235,7 @@ test("signing keys come, change and go without anybody being refused", async () 
   const db = client();
   assert.equal((await db.auth.signInWithPassword({ email, password })).error, null);
   for (const [step, keys] of lists.entries()) {
-    await stack.restart(BACKEND, keys && { FERRUMBASE_JWT_KEYS: JSON.stringify(keys) });
+    await stack.restart(BACKEND, keys && { UMBER_JWT_KEYS: JSON.stringify(keys) });
     // With the token from before, as clients have it until its hour is over, and with the next.
     for (const refreshed of [false, true]) {
       if (refreshed) assert.equal((await db.auth.refreshSession()).error, null);
@@ -252,12 +252,12 @@ test("signing keys come, change and go without anybody being refused", async () 
 test("a new signing secret leaves sessions and links alone until they expire", async () => {
   const account = await settle();
   await stack.restart(BACKEND, {
-    FERRUMBASE_JWT_SECRET: "another-secret-that-is-just-as-long-as-the-first",
-    FERRUMBASE_PREVIOUS_JWT_SECRETS: "super-secret-jwt-token-with-at-least-32-characters-long",
+    UMBER_JWT_SECRET: "another-secret-that-is-just-as-long-as-the-first",
+    UMBER_PREVIOUS_JWT_SECRETS: "super-secret-jwt-token-with-at-least-32-characters-long",
   });
   await check(account);
   await stack.restart(BACKEND, {
-    FERRUMBASE_JWT_SECRET: "another-secret-that-is-just-as-long-as-the-first",
+    UMBER_JWT_SECRET: "another-secret-that-is-just-as-long-as-the-first",
   });
   assert.equal((await fetch(account.link)).status, 400);
 });
@@ -267,8 +267,8 @@ test("a key taken off the list stops working", async () => {
   const status = async (key: string) =>
     (await fetch(`${url}/rest/v1/rpc/whoami`, { headers: { apikey: key } })).status;
   await stack.restart(BACKEND, {
-    FERRUMBASE_PUBLISHABLE_KEYS: `sb_publishable_new,${publishableKey}`,
-    FERRUMBASE_SECRET_KEYS: "sb_secret_new",
+    UMBER_PUBLISHABLE_KEYS: `sb_publishable_new,${publishableKey}`,
+    UMBER_SECRET_KEYS: "sb_secret_new",
   });
   assert.deepEqual([await status(publishableKey), await status("sb_publishable_new")], [200, 200]);
   assert.deepEqual([await status(secretKey), await status("sb_secret_new")], [401, 200]);

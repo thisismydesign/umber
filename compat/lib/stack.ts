@@ -71,7 +71,7 @@ const SERVICE_PASSWORD = "disposable";
 
 export async function start(backend: Backend, options: Options = {}): Promise<Stack> {
   const services = BACKENDS[backend];
-  return services ? startFerrumbase(services, options) : startReference();
+  return services ? startUmber(services, options) : startReference();
 }
 
 async function startReference(): Promise<Stack> {
@@ -118,13 +118,13 @@ async function answers(url: string, child: ChildProcess) {
   throw new Error(`${child.spawnfile} never answered at ${url}`);
 }
 
-async function startFerrumbase(
+async function startUmber(
   services: { auth: string; rest: string },
   options: Options,
 ): Promise<Stack> {
   const adminUrl = process.env.TEST_DATABASE_URL;
   if (!adminUrl) throw new Error("Set TEST_DATABASE_URL to a PostgreSQL superuser's URL");
-  const binary = options.binary ?? join(ROOT, "target/release/ferrumbase");
+  const binary = options.binary ?? join(ROOT, "target/release/umber");
   const database = `compat_${randomUUID().replaceAll("-", "")}`;
   const as = (user: string, password: string) => {
     const url = new URL(adminUrl);
@@ -133,7 +133,7 @@ async function startFerrumbase(
   };
   const { username, password } = new URL(adminUrl);
   const databaseUrl = as(username, password);
-  const storage = await mkdtemp(join(tmpdir(), "ferrumbase-storage-"));
+  const storage = await mkdtemp(join(tmpdir(), "umber-storage-"));
   const port = options.port ?? (await freePort());
   const url = `http://127.0.0.1:${port}`;
   const processes: Record<string, number> = {};
@@ -197,7 +197,7 @@ async function startFerrumbase(
         },
         `http://127.0.0.1:${at}/health`,
       );
-      upstream.FERRUMBASE_AUTH_URL = `http://127.0.0.1:${at}`;
+      upstream.UMBER_AUTH_URL = `http://127.0.0.1:${at}`;
     }
     if (services.rest === "postgrest") {
       const [at, adminAt] = [await freePort(), await freePort()];
@@ -206,7 +206,7 @@ async function startFerrumbase(
         [],
         {
           PGRST_DB_URI: env.DATABASE_URL,
-          PGRST_DB_SCHEMAS: options.env?.FERRUMBASE_SCHEMAS ?? "public",
+          PGRST_DB_SCHEMAS: options.env?.UMBER_SCHEMAS ?? "public",
           PGRST_DB_EXTRA_SEARCH_PATH: "public,extensions",
           PGRST_DB_MAX_ROWS: "1000",
           PGRST_DB_ANON_ROLE: "anon",
@@ -217,31 +217,31 @@ async function startFerrumbase(
         },
         `http://127.0.0.1:${adminAt}/ready`,
       );
-      upstream.FERRUMBASE_REST_URL = `http://127.0.0.1:${at}`;
+      upstream.UMBER_REST_URL = `http://127.0.0.1:${at}`;
     }
-    processes.ferrumbase = await launch(
+    processes.umber = await launch(
       binary,
       ["serve"],
       {
         DATABASE_URL: env.DATABASE_URL,
-        FERRUMBASE_LISTEN: `127.0.0.1:${port}`,
-        FERRUMBASE_PUBLIC_URL: url,
-        FERRUMBASE_SITE_URL: "http://localhost:3000",
-        FERRUMBASE_REDIRECT_URLS: "http://localhost:4000/*",
-        FERRUMBASE_JWT_SECRET: JWT_SECRET,
-        FERRUMBASE_PUBLISHABLE_KEYS: PUBLISHABLE_KEY,
-        FERRUMBASE_SECRET_KEYS: SECRET_KEY,
-        FERRUMBASE_STORAGE_DIR: storage,
-        FERRUMBASE_S3_ACCESS_KEY_ID: S3_KEY.accessKeyId,
-        FERRUMBASE_S3_SECRET_ACCESS_KEY: S3_KEY.secretAccessKey,
-        FERRUMBASE_REFRESH_REUSE_INTERVAL: "1",
-        FERRUMBASE_AUTH_RATE_LIMIT: "0",
+        UMBER_LISTEN: `127.0.0.1:${port}`,
+        UMBER_PUBLIC_URL: url,
+        UMBER_SITE_URL: "http://localhost:3000",
+        UMBER_REDIRECT_URLS: "http://localhost:4000/*",
+        UMBER_JWT_SECRET: JWT_SECRET,
+        UMBER_PUBLISHABLE_KEYS: PUBLISHABLE_KEY,
+        UMBER_SECRET_KEYS: SECRET_KEY,
+        UMBER_STORAGE_DIR: storage,
+        UMBER_S3_ACCESS_KEY_ID: S3_KEY.accessKeyId,
+        UMBER_S3_SECRET_ACCESS_KEY: S3_KEY.secretAccessKey,
+        UMBER_REFRESH_REUSE_INTERVAL: "1",
+        UMBER_AUTH_RATE_LIMIT: "0",
         ...(options.functions && {
-          FERRUMBASE_FUNCTIONS_DIR: options.functions,
-          FERRUMBASE_DENO: deno(),
+          UMBER_FUNCTIONS_DIR: options.functions,
+          UMBER_DENO: deno(),
           HOME: process.env.HOME,
         }),
-        ...(options.sql && { FERRUMBASE_META_DATABASE_URL: databaseUrl }),
+        ...(options.sql && { UMBER_META_DATABASE_URL: databaseUrl }),
         ...upstream,
         ...options.env,
         ...extra,

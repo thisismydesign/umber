@@ -36,11 +36,11 @@ before(async () => {
     migrations: join(root, "compat/zoo"),
     sql: true,
     env: {
-      FERRUMBASE_STUDIO: "true",
+      UMBER_STUDIO: "true",
       // Fewer than a page would have.
-      FERRUMBASE_MAX_ROWS: "40",
-      FERRUMBASE_SMTP_URL: `smtp://127.0.0.1:${mail.port}?tls=none`,
-      FERRUMBASE_MAIL_FROM: "Zoo <zoo@example.test>",
+      UMBER_MAX_ROWS: "40",
+      UMBER_SMTP_URL: `smtp://127.0.0.1:${mail.port}?tls=none`,
+      UMBER_MAIL_FROM: "Zoo <zoo@example.test>",
     },
   });
   await query(`
@@ -953,7 +953,7 @@ test("tells what is served and how", async () => {
   await dialog().getByText("CREATE OR REPLACE FUNCTION public.feed").waitFor();
   await dialog().getByRole("button", { name: "Close" }).click();
   await section("Server");
-  await row("FERRUMBASE_SMTP_URL").getByText("set", { exact: true }).waitFor();
+  await row("UMBER_SMTP_URL").getByText("set", { exact: true }).waitFor();
   await shot("server");
   const all = await page.content();
   const secrets = [stack.secretKey, "disposable", "super-secret-jwt-token"];

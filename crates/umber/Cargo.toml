@@ -1,0 +1,79 @@
+[package]
+name = "umber"
+description = "A Supabase-compatible backend as a Rust library, backed by PostgreSQL"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+aes.workspace = true
+argon2.workspace = true
+axum.workspace = true
+base64.workspace = true
+bcrypt.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+ctr.workspace = true
+fast_image_resize.workspace = true
+futures-util.workspace = true
+gif.workspace = true
+graphql-parser.workspace = true
+hmac.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
+image.workspace = true
+image-webp.workspace = true
+jpeg-encoder.workspace = true
+jsonwebtoken.workspace = true
+k256.workspace = true
+lettre.workspace = true
+md-5.workspace = true
+minicbor.workspace = true
+moxcms.workspace = true
+percent-encoding.workspace = true
+postrust-auth.workspace = true
+postrust-core.workspace = true
+postrust-engine.workspace = true
+qrcodegen.workspace = true
+quick-xml.workspace = true
+rand.workspace = true
+ring.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+scrypt.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+sha3.workspace = true
+socket2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+toml.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+webp.workspace = true
+
+[dev-dependencies]
+umber-testing.workspace = true
+futures-util.workspace = true
+image = { workspace = true, features = ["webp"] }
+rcgen.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
+tokio-tungstenite = { workspace = true, features = ["connect"] }
+
+[lints]
+workspace = true

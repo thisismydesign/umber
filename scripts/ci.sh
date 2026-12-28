@@ -17,7 +17,7 @@ test) # Unit and integration tests; every line must run.
 app) # Supabase's own client asks the server, then people use the example application and the dashboard in a browser.
   # Optimised less than a release, which takes several times as long to build and behaves the same.
   export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
-  cargo build --release -p ferrumbase-server -p huddle
+  cargo build --release -p umber-server -p huddle
   scripts/fetch-services.sh
   pnpm install --frozen-lockfile
   pnpm run compat native

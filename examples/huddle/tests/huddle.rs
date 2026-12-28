@@ -4,10 +4,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ferrumbase::{AuthHooks, Config, EncryptionKeys, Ferrumbase};
-use ferrumbase_testing::{App, PUBLISHABLE_KEY, SECRET_KEY, answer, config, sign};
 use huddle::Offers;
 use serde_json::{Value, json};
+use umber::{AuthHooks, Config, EncryptionKeys, Umber};
+use umber_testing::{App, PUBLISHABLE_KEY, SECRET_KEY, answer, config, sign};
 
 async fn huddle() -> App {
     let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
@@ -343,7 +343,7 @@ async fn tells_a_calendar_what_is_due() {
 
 #[tokio::test]
 async fn serves_its_page_beside_the_api() {
-    let backend = Ferrumbase::new(config("postgres://nobody@127.0.0.1:1/none")).unwrap();
+    let backend = Umber::new(config("postgres://nobody@127.0.0.1:1/none")).unwrap();
     let site = huddle::extend(backend, Offers { deno: true, ..Offers::default() }).router();
     let ask = async |path: &str| {
         let request = Request::get(path).body(Body::empty()).unwrap();
@@ -357,7 +357,7 @@ async fn serves_its_page_beside_the_api() {
     assert!(ask("/style.css").await.contains(".avatar"));
     assert!(ask("/config.json").await.contains(PUBLISHABLE_KEY));
     assert!(!ask("/supabase.js").await.is_empty());
-    assert!(ask("/auth/v1/health").await.contains("Ferrumbase"));
+    assert!(ask("/auth/v1/health").await.contains("Umber"));
 }
 
 #[tokio::test]
@@ -367,7 +367,7 @@ async fn puts_a_name_in_the_token() {
     let settings = |config: &mut Config| {
         config.enable_signup = true;
         let hooks = AuthHooks::from_vars(|name| {
-            (name == "FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN").then(|| hook.into())
+            (name == "UMBER_HOOK_CUSTOM_ACCESS_TOKEN").then(|| hook.into())
         });
         config.auth_hooks = hooks.ok().unwrap();
     };
@@ -401,7 +401,7 @@ async fn removes_the_photos_of_tasks_that_are_gone() {
     same.storage_dir = app.storage.path().into();
     // It runs the job as well.
     same.encryption_keys = keys;
-    tokio::spawn(Ferrumbase::new(same).unwrap().serve(listener));
+    tokio::spawn(Umber::new(same).unwrap().serve(listener));
     for _ in 0..2 {
         huddle::fill_vault(&app.context, SECRET_KEY).await.unwrap();
     }

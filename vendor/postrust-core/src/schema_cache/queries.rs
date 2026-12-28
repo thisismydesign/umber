@@ -1038,7 +1038,7 @@ pub async fn load_routines<T: Tx>(tx: &mut T, schemas: &[String]) -> Result<Rout
                 AND NOT p.proretset
                 AND (dt.typname ~ '^[A-Za-z0-9.-]+/[A-Za-z0-9.+-]+$'
                      OR dt.typname = '*/*')) as media_base_type,
-            -- Ferrumbase: see `Routine::settings`.
+            -- Umber: see `Routine::settings`.
             (SELECT jsonb_object_agg(split_part(s, '=', 1), substr(s, strpos(s, '=') + 1))
                FROM unnest(p.proconfig) s
               WHERE split_part(s, '=', 1) IN ('statement_timeout', 'default_transaction_isolation',

@@ -15,9 +15,9 @@ const settings = {
     GOTRUE_RATE_LIMIT_WEB3: "1000",
     GOTRUE_URI_ALLOW_LIST: "http://localhost:4000/**,https://app.test/**",
   },
-  ferrumbase: {
-    FERRUMBASE_WALLETS: "ethereum,solana",
-    FERRUMBASE_REDIRECT_URLS: "http://localhost:4000/*,https://app.test/*",
+  umber: {
+    UMBER_WALLETS: "ethereum,solana",
+    UMBER_REDIRECT_URLS: "http://localhost:4000/*,https://app.test/*",
   },
 };
 
@@ -176,7 +176,7 @@ onBoth(
   "one kind of wallet",
   {
     gotrue: { GOTRUE_EXTERNAL_WEB3_SOLANA_ENABLED: "true" },
-    ferrumbase: { FERRUMBASE_WALLETS: "solana" },
+    umber: { UMBER_WALLETS: "solana" },
   },
   (bench) =>
     test("lets no other in, nor anybody new", async () => {

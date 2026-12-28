@@ -1,27 +1,27 @@
 # Benchmarks
 
-Ferrumbase and Supabase with the same features, on one machine, with the same rows and the same requests. One command builds, measures and writes the tables here and in the README:
+Umber and Supabase with the same features, on one machine, with the same rows and the same requests. One command builds, measures and writes the tables here and in the README:
 
 ```bash
 scripts/bench.sh               # all of it
-scripts/bench.sh ferrumbase    # one of them, printed and written nowhere
-scripts/bench.sh --load graphql ferrumbase    # one load of it, by a part of its name; also written nowhere
-scripts/bench.sh --load graphql --write ferrumbase ferrumbase_basic    # that load again, into the tables
+scripts/bench.sh umber    # one of them, printed and written nowhere
+scripts/bench.sh --load graphql umber    # one load of it, by a part of its name; also written nowhere
+scripts/bench.sh --load graphql --write umber umber_basic    # that load again, into the tables
 ```
 
-It needs Linux, Docker, the Supabase CLI, Deno and what builds Ferrumbase; the versions are in `.tool-versions`. It waits for processors and disk to be idle, and repeats what others disturbed. `BENCH_BUSY` is how busy others may keep either, in percent; 5 unless given. A change that may affect size or speed SHOULD come with new results: of all four, or with `--write` of the loads it can affect. Those then have a date of their own, and need the same machine and versions as the rest.
+It needs Linux, Docker, the Supabase CLI, Deno and what builds Umber; the versions are in `.tool-versions`. It waits for processors and disk to be idle, and repeats what others disturbed. `BENCH_BUSY` is how busy others may keep either, in percent; 5 unless given. A change that may affect size or speed SHOULD come with new results: of all four, or with `--write` of the loads it can affect. Those then have a date of their own, and need the same machine and versions as the rest.
 
 <!-- bench: machine -->
 
 - Machine: AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic. The load generator shares it.
-- Date: 2026-12-27; *Read 30 rows over GraphQL* of *Ferrumbase* on 2026-12-28; *Read 30 rows over GraphQL* of *Ferrumbase, basic* on 2026-12-28.
-- Ferrumbase as a release build of the commit each result came with, with PostgreSQL 17.12 and Deno 2.9.8.
+- Date: 2026-12-27; *Read 30 rows over GraphQL* of *Umber* on 2026-12-28; *Read 30 rows over GraphQL* of *Umber, basic* on 2026-12-28.
+- Umber as a release build of the commit each result came with, with PostgreSQL 17.12 and Deno 2.9.8.
 - Supabase CLI 2.122.0, with the images it brings.
 - oha 1.17.0: the median of 3 rounds of 5 seconds, 16 connections, 4 for signing in and for photos.
 
 <!-- /bench -->
 
-- *Ferrumbase* and *Supabase* have on all that both do: Auth, REST, GraphQL, Storage with image transformation, Realtime, Edge Functions and a dashboard. Ferrumbase's is a smaller one. Supabase's analytics and test mailbox are off, since Ferrumbase has neither.
+- *Umber* and *Supabase* have on all that both do: Auth, REST, GraphQL, Storage with image transformation, Realtime, Edge Functions and a dashboard. Umber's is a smaller one. Supabase's analytics and test mailbox are off, since Umber has neither.
 - *Basic* is Auth, REST, GraphQL and Storage alone, with the one migration that needs no more.
 
 ## Size and memory
@@ -30,7 +30,7 @@ MiB, services + PostgreSQL.
 
 <!-- bench: sizes -->
 
-| | Ferrumbase | Supabase | Ferrumbase, basic | Supabase, basic |
+| | Umber | Supabase | Umber, basic | Supabase, basic |
 | --- | ---: | ---: | ---: | ---: |
 | Memory, idle | 18 + 66 | 1,142 + 100 | 19 + 61 | 373 + 88 |
 | Memory, peak under load | 223 + 159 | 2,097 + 250 | 47 + 155 | 763 + 213 |
@@ -42,7 +42,7 @@ MiB, services + PostgreSQL.
 
 - Memory is proportional set size, so shared pages count once.
 - Idle is after the rows were made and 15 seconds of rest. A function has its process only while it is in use, so Deno is in the peak alone.
-- Download is compressed: an image's layers, and `xz` for the `ferrumbase` and `deno` binaries. Deno is only for Edge Functions.
+- Download is compressed: an image's layers, and `xz` for the `umber` and `deno` binaries. Deno is only for Edge Functions.
 - The first answer comes after PostgreSQL has started and all migrations have run, with every image already there. It is measured once.
 
 ## Requests
@@ -51,7 +51,7 @@ Requests per second, then p50 / p95 in milliseconds.
 
 <!-- bench: requests -->
 
-| | Ferrumbase | Supabase | Ferrumbase, basic | Supabase, basic |
+| | Umber | Supabase | Umber, basic | Supabase, basic |
 | --- | ---: | ---: | ---: | ---: |
 | Read one row | 16,844<br>0.9 / 1.51 | 18,782<br>0.74 / 1.75 | 16,761<br>0.9 / 1.51 | 19,157<br>0.72 / 1.73 |
 | Read 100 rows | 5,468<br>2.78 / 4.37 | 8,841<br>1.26 / 4.67 | 5,546<br>2.77 / 4.05 | 8,471<br>1.28 / 4.78 |
@@ -75,9 +75,9 @@ MiB, with all features on.
 
 | | Idle | Peak | Download | Installed |
 | --- | ---: | ---: | ---: | ---: |
-| Ferrumbase: ferrumbase | 18 | 117 | 6 | 19 |
-| Ferrumbase: deno | 0 | 106 | 29 | 92 |
-| Ferrumbase: postgres | 66 | 159 | 160 | 450 |
+| Umber: umber | 18 | 117 | 6 | 19 |
+| Umber: deno | 0 | 106 | 29 | 92 |
+| Umber: postgres | 66 | 159 | 160 | 450 |
 | Supabase: studio | 216 | 219 | 339 | 1,244 |
 | Supabase: pg_meta | 130 | 132 | 109 | 391 |
 | Supabase: edge_runtime | 127 | 651 | 375 | 699 |

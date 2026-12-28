@@ -8,11 +8,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
-repository = "https://github.com/thisismydesign/ferrumbase"
+repository = "https://github.com/thisismydesign/umber"
 
 [workspace.dependencies]
-ferrumbase = { path = "crates/ferrumbase" }
-ferrumbase-testing = { path = "crates/ferrumbase-testing" }
+umber = { path = "crates/umber" }
+umber-testing = { path = "crates/umber-testing" }
 aes = "0.9"
 anyhow = "1"
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }

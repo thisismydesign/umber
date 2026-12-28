@@ -70,7 +70,7 @@ const made = async (bench: Bench, more: object = {}) => {
 
 onBoth(
   "applications",
-  { keys: [signing], ferrumbase: settings("FERRUMBASE"), gotrue: settings("GOTRUE") },
+  { keys: [signing], umber: settings("UMBER"), gotrue: settings("GOTRUE") },
   (bench) => {
     test("are entered, changed and removed by an administrator", async () => {
       const { id, secret, data } = await made(bench, { client_uri: "https://app.example" });

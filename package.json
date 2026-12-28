@@ -1,10 +1,10 @@
 {
-  "name": "ferrumbase-compat",
+  "name": "umber-compat",
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Black-box tests: the same requests against Supabase and Ferrumbase.",
+  "description": "Black-box tests: the same requests against Supabase and Umber.",
   "packageManager": "pnpm@11.8.0",
   "engines": {
     "node": ">=24"
@@ -20,8 +20,8 @@
     "compat:differential": "node --test compat/differential.test.ts",
     "compat:graphql": "node --test compat/graphql/differential.test.ts",
     "compat:meta": "node --test compat/meta/differential.test.ts",
-    "lint": "prettier --check bench compat examples/huddle crates/ferrumbase/src/functions/worker.js crates/ferrumbase/src/studio package.json",
-    "lint:fix": "prettier --write bench compat examples/huddle crates/ferrumbase/src/functions/worker.js crates/ferrumbase/src/studio package.json",
+    "lint": "prettier --check bench compat examples/huddle crates/umber/src/functions/worker.js crates/umber/src/studio package.json",
+    "lint:fix": "prettier --write bench compat examples/huddle crates/umber/src/functions/worker.js crates/umber/src/studio package.json",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

@@ -8,9 +8,9 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{NaiveDate, Utc};
-use ferrumbase::sqlx;
-use ferrumbase::{Access, Caller, Context, Ferrumbase};
 use serde_json::json;
+use umber::sqlx;
+use umber::{Access, Caller, Context, Umber};
 use uuid::Uuid;
 
 /// What depends on how the server is set up.
@@ -23,7 +23,7 @@ pub struct Offers {
 }
 
 /// Mounts the page, and the calendar at `/functions/v1/calendar/<token>`.
-pub fn extend(app: Ferrumbase, offers: Offers) -> Ferrumbase {
+pub fn extend(app: Umber, offers: Offers) -> Umber {
     let site = site(app.context(), offers);
     let app = app.site(site).function("calendar", Access::Public, |context| {
         Router::new().route("/{token}", get(calendar)).with_state(context)
@@ -123,7 +123,7 @@ fn feed(name: &str, tasks: &[Due]) -> String {
     let mut lines = vec![
         "BEGIN:VCALENDAR".into(),
         "VERSION:2.0".into(),
-        "PRODID:-//Ferrumbase//Huddle//EN".into(),
+        "PRODID:-//Umber//Huddle//EN".into(),
         format!("X-WR-CALNAME:{}", escaped(name)),
     ];
     for (id, title, notes, day) in tasks {

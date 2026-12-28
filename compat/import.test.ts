@@ -20,7 +20,7 @@ const email = "ada@example.test";
 const password = "a long password";
 const secret = "JBSWY3DPEHPK3PXP";
 const PNG = new Blob(["png"], { type: "image/png" });
-const files = mkdtempSync(join(tmpdir(), "ferrumbase-import-"));
+const files = mkdtempSync(join(tmpdir(), "umber-import-"));
 const stacks: Stack[] = [];
 
 after(async () => {
@@ -71,7 +71,7 @@ test("users, sessions, rows, files and links come along", async () => {
 
   const ours = await start("native");
   stacks.push(ours);
-  const volume = "supabase_storage_ferrumbase-reference:/mnt/stub/stub/.";
+  const volume = "supabase_storage_umber-reference:/mnt/stub/stub/.";
   execFileSync("docker", ["cp", volume, files]);
   execFileSync(join(ROOT, "scripts/import-from-supabase.sh"), {
     env: {
@@ -131,9 +131,9 @@ test("recovery codes and applications move over from GoTrue", async () => {
   stacks.push(theirs);
   const ours = await start("native", {
     env: {
-      FERRUMBASE_MFA_RECOVERY_CODES_ENROLL: "true",
-      FERRUMBASE_MFA_RECOVERY_CODES_VERIFY: "true",
-      ...settings("FERRUMBASE"),
+      UMBER_MFA_RECOVERY_CODES_ENROLL: "true",
+      UMBER_MFA_RECOVERY_CODES_VERIFY: "true",
+      ...settings("UMBER"),
     },
   });
   stacks.push(ours);

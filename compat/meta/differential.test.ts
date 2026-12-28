@@ -1,4 +1,4 @@
-// Asks postgres-meta and this server's `/pg` the same things, and has the Supabase CLI and `ferrumbase gen types` write
+// Asks postgres-meta and this server's `/pg` the same things, and has the Supabase CLI and `umber gen types` write
 // the types of the same databases: `pnpm run compat:meta`. Needs Docker and the CLI. With RECORD set, the CLI's types
 // become what the Rust tests expect.
 
@@ -103,12 +103,12 @@ describe("types", () => {
           const reference = await run("supabase", [...cli, "--schema", schemas], { cwd: ROOT });
           const own = ["gen", "types", "typescript", "--schema", schemas];
           const env = { ...process.env, ADMIN_DATABASE_URL: url };
-          const written = await run(join(ROOT, "target/release/ferrumbase"), own, { env });
+          const written = await run(join(ROOT, "target/release/umber"), own, { env });
           assert.equal(written.stdout, reference.stdout);
           const query = `included_schemas=${schemas}&detect_one_to_one_relationships=true`;
           const served = await side.ask("GET", `/generators/typescript?${query}`);
           assert.equal(served.body, reference.stdout);
-          const kept = join(ROOT, `crates/ferrumbase/tests/it/types/${name}.txt`);
+          const kept = join(ROOT, `crates/umber/tests/it/types/${name}.txt`);
           if (process.env.RECORD && lists[0] === schemas && ["zoo", "awkward"].includes(name))
             await writeFile(kept, reference.stdout);
         });

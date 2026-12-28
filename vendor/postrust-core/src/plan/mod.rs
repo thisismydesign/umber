@@ -539,7 +539,7 @@ fn create_db_plan(
     }
 }
 
-/// Ferrumbase: a value has no columns to select, ask about or order by; naming
+/// Umber: a value has no columns to select, ask about or order by; naming
 /// one was passed over, and every value came.
 fn refuse_columns(request: &ApiRequest, function: &str) -> Result<()> {
     use crate::api_request::{LogicTree, OrderTerm, SelectItem};
@@ -573,7 +573,7 @@ fn refuse_columns(request: &ApiRequest, function: &str) -> Result<()> {
     Err(refusal("42703", format!("column {function}.{column} does not exist")))
 }
 
-/// Ferrumbase: as the database would say it.
+/// Umber: as the database would say it.
 pub fn refusal(code: &str, message: String) -> crate::error::Error {
     let error = crate::error::DatabaseError {
         code: code.into(),

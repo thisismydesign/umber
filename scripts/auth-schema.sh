@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Regenerates crates/ferrumbase/sql/auth.sql: runs GoTrue's own migrations on an empty database and dumps the result.
+# Regenerates crates/umber/sql/auth.sql: runs GoTrue's own migrations on an empty database and dumps the result.
 # Needs TEST_DATABASE_URL (a superuser), psql and pg_dump.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/fetch-services.sh
 
 base=${TEST_DATABASE_URL%/*}
-db=ferrumbase_auth_schema
+db=umber_auth_schema
 query() { psql "$base/$1" -v ON_ERROR_STOP=1 -qAtc "$2"; }
 trap 'query postgres "drop database if exists $db with (force)"' EXIT
 
@@ -31,4 +31,4 @@ SQL
   pg_dump "$base/$db" -n auth --schema-only |
     sed -E '/^--/d; /^$/d; /^SET /d; /^\\(un)?restrict/d; /^SELECT pg_catalog.set_config/d'
   query "$db" "select 'INSERT INTO auth.schema_migrations (version) VALUES ' || string_agg('(' || quote_literal(version) || ')', ', ' order by version) || ';' from auth.schema_migrations"
-} > crates/ferrumbase/sql/auth.sql
+} > crates/umber/sql/auth.sql

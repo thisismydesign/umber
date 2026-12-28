@@ -257,7 +257,7 @@ test("secrets sealed by one server open in the other", async () => {
   const [old, now] = [7, 9].map((byte) => Buffer.alloc(32, byte).toString("base64url"));
   const bench = new Bench("native");
   bench.stack = await start("native", {
-    env: { FERRUMBASE_ENCRYPTION_KEYS: `now=${now},old=${old}` },
+    env: { UMBER_ENCRYPTION_KEYS: `now=${now},old=${old}` },
     gotrue: {
       GOTRUE_SECURITY_DB_ENCRYPTION_ENCRYPT: "true",
       GOTRUE_SECURITY_DB_ENCRYPTION_ENCRYPTION_KEY_ID: "old",

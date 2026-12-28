@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Copies an application from a self-hosted or local Supabase to a database `ferrumbase migrate` has prepared, with
+# Copies an application from a self-hosted or local Supabase to a database `umber migrate` has prepared, with
 # the application's own migrations applied and nothing in its tables yet. Reads the source, never writes to it.
 #
 #   SOURCE_DATABASE_URL  a superuser on Supabase's database
 #   TARGET_DATABASE_URL  a superuser on the prepared one
 #   SOURCE_STORAGE_DIR   storage-api's files, down to its bucket: …/volumes/storage/stub/stub; leave out for none
-#   TARGET_STORAGE_DIR   FERRUMBASE_STORAGE_DIR
+#   TARGET_STORAGE_DIR   UMBER_STORAGE_DIR
 #   SCHEMAS              the application's schemas, space-separated; default "public"
 #   TRUST_CONFIRMED_ADDRESSES=1  lets people who confirmed by mail add a provider without another step; read
 #                        docs/deploy.md first

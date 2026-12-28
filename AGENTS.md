@@ -1,4 +1,4 @@
-# Ferrumbase
+# Umber
 
 A Supabase-compatible backend: a Rust library, and a thin server around it, over PostgreSQL.
 
@@ -11,16 +11,16 @@ A Supabase-compatible backend: a Rust library, and a thin server around it, over
 ## Layout
 
 ```
-crates/ferrumbase/          the library: gateway, auth, rest, graphql, meta, studio, storage, realtime, functions, jobs and webhooks, database bootstrap
-crates/ferrumbase/sql/      what a plain database needs; auth.sql is generated, see scripts/auth-schema.sh
-crates/ferrumbase/tests/it/ integration tests, each on a disposable database
-crates/ferrumbase-server/   the `ferrumbase` binary
-crates/ferrumbase-testing/  the harness those tests and the examples share
-examples/                   applications on the library; anything about one application belongs here
-compat/                     black-box tests in TypeScript with the real client, run against Supabase and every backend
-bench/                      footprint and speed next to Supabase
-vendor/                     Two of Postrust's crates, patched; see docs/technical.md. Other changes there SHOULD NOT be made
-scripts/                    coverage gate, reference service binaries, generators
+crates/umber/          the library: gateway, auth, rest, graphql, meta, studio, storage, realtime, functions, jobs and webhooks, database bootstrap
+crates/umber/sql/      what a plain database needs; auth.sql is generated, see scripts/auth-schema.sh
+crates/umber/tests/it/ integration tests, each on a disposable database
+crates/umber-server/   the `umber` binary
+crates/umber-testing/  the harness those tests and the examples share
+examples/              applications on the library; anything about one application belongs here
+compat/                black-box tests in TypeScript with the real client, run against Supabase and every backend
+bench/                 footprint and speed next to Supabase
+vendor/                Two of Postrust's crates, patched; see docs/technical.md. Other changes there SHOULD NOT be made
+scripts/               coverage gate, reference service binaries, generators
 ```
 
 ## Commands
@@ -28,7 +28,7 @@ scripts/                    coverage gate, reference service binaries, generator
 Rust comes from `rust-toolchain.toml` through rustup; `mise install` brings the rest, but for `cargo install cargo-llvm-cov` for the coverage gate and `pnpm exec playwright-core install chromium` for the tests in a browser. Tests need Deno and a PostgreSQL superuser:
 
 ```bash
-docker run -d --name ferrumbase-pg --shm-size 256m -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5433:5432 postgres:17 -c wal_level=logical -c fsync=off -c max_connections=400 -c max_replication_slots=50
+docker run -d --name umber-pg --shm-size 256m -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5433:5432 postgres:17 -c wal_level=logical -c fsync=off -c max_connections=400 -c max_replication_slots=50
 export TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/postgres
 cargo test --workspace                         # unit and integration
 scripts/coverage.sh                            # the same, and fails on a line that never ran; --html to look

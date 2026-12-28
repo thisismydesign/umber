@@ -16,9 +16,9 @@ if (!backend || !(external || backend in BACKENDS)) {
 
 const functions = resolve(import.meta.dirname, "supabase/functions");
 const env = {
-  FERRUMBASE_SCHEMAS: "public,pgmq_public",
+  UMBER_SCHEMAS: "public,pgmq_public",
   // GoTrue would need them as well.
-  ...(backend === "native" && { FERRUMBASE_ENCRYPTION_KEYS: ENCRYPTION_KEYS }),
+  ...(backend === "native" && { UMBER_ENCRYPTION_KEYS: ENCRYPTION_KEYS }),
 };
 const stack = external ? undefined : await start(backend as Backend, { functions, env });
 const files = patterns.length ? patterns : globSync("compat/tests/*.test.ts").sort();

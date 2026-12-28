@@ -10,12 +10,12 @@ import { GetObjectCommand, S3Client, paginateListObjectsV2 } from "@aws-sdk/clie
 
 const [directory] = process.argv.slice(2);
 const {
-  FERRUMBASE_PUBLIC_URL: url = "http://127.0.0.1:8000",
-  FERRUMBASE_S3_ACCESS_KEY_ID: accessKeyId,
-  FERRUMBASE_S3_SECRET_ACCESS_KEY: secretAccessKey,
+  UMBER_PUBLIC_URL: url = "http://127.0.0.1:8000",
+  UMBER_S3_ACCESS_KEY_ID: accessKeyId,
+  UMBER_S3_SECRET_ACCESS_KEY: secretAccessKey,
 } = process.env;
 if (!directory || !accessKeyId || !secretAccessKey)
-  throw new Error("Name a directory, and set FERRUMBASE_S3_ACCESS_KEY_ID and _SECRET_ACCESS_KEY");
+  throw new Error("Name a directory, and set UMBER_S3_ACCESS_KEY_ID and _SECRET_ACCESS_KEY");
 
 const client = new S3Client({
   endpoint: `${url}/storage/v1/s3`,

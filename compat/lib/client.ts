@@ -20,7 +20,7 @@ export const SECRET_KEY = required("COMPAT_SECRET_KEY");
 export const ANON_KEY = process.env.COMPAT_ANON_KEY ?? PUBLISHABLE_KEY;
 export const PASSWORD = "a long password";
 
-/** Where Ferrumbase differs from the local stack on purpose; docs/compatibility.md says why. */
+/** Where Umber differs from the local stack on purpose; docs/compatibility.md says why. */
 export const onSupabase = BACKEND === "supabase";
 
 /** The same address for the database, or for whoever makes requests for it. */

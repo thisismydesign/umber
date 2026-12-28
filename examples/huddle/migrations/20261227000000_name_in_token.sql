@@ -1,5 +1,5 @@
 -- The name somebody goes by, in their token, so that a page can greet them before it has asked for anything. Auth calls
--- this for every token when FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN names it.
+-- this for every token when UMBER_HOOK_CUSTOM_ACCESS_TOKEN names it.
 create function public.name_in_token(event jsonb) returns jsonb
 language sql stable security definer set search_path = ''
 as $$

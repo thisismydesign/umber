@@ -12,31 +12,31 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Read and change the signed-in user: password, metadata | yes |
 | Administration: create, read, list, filter, change, ban, delete users; softly, which leaves a trace of nobody; hashes from elsewhere: bcrypt, Argon2, Firebase's scrypt | yes |
 | `generateLink` for magic links, recovery, sign-up and invitations; `verifyOtp` by hash or code; opening the link | yes |
-| Public sign-up | off unless `FERRUMBASE_ENABLE_SIGNUP`; without mail, addresses count as confirmed |
-| Mail: confirming a sign-up, `signInWithOtp`, `resetPasswordForEmail`, `resend`, `inviteUserByEmail`; templates; limits | with `FERRUMBASE_SMTP_URL`, else `501` |
+| Public sign-up | off unless `UMBER_ENABLE_SIGNUP`; without mail, addresses count as confirmed |
+| Mail: confirming a sign-up, `signInWithOtp`, `resetPasswordForEmail`, `resend`, `inviteUserByEmail`; templates; limits | with `UMBER_SMTP_URL`, else `501` |
 | Mail about changes to an account, off in Supabase by default | no |
-| Changing one's address, with the old one's agreement or without; `reauthenticate` before changing a password | with `FERRUMBASE_SMTP_URL`, else `501` |
+| Changing one's address, with the old one's agreement or without; `reauthenticate` before changing a password | with `UMBER_SMTP_URL`, else `501` |
 | PKCE for every link that is mailed; `exchangeCodeForSession` | yes |
-| Guests: `signInAnonymously`, and keeping the account with `updateUser` | off unless `FERRUMBASE_ENABLE_ANONYMOUS`; never deleted by themselves |
+| Guests: `signInAnonymously`, and keeping the account with `updateUser` | off unless `UMBER_ENABLE_ANONYMOUS`; never deleted by themselves |
 | Second factor: authenticator apps (TOTP) to enroll, challenge, verify and unenroll; `aal` and `amr` in the token; administration | yes |
-| A code by text as a second factor | off unless `FERRUMBASE_MFA_PHONE_ENROLL` and `FERRUMBASE_MFA_PHONE_VERIFY` |
-| Second factor: security keys, and devices that can be one (`mfa.webauthn`) | off unless `FERRUMBASE_MFA_WEBAUTHN_ENROLL` and `_VERIFY` |
-| Recovery codes | off unless `FERRUMBASE_MFA_RECOVERY_CODES_ENROLL` and `FERRUMBASE_MFA_RECOVERY_CODES_VERIFY` |
-| Passkeys: `signInWithPasskey`, `registerPasskey`, listing, naming and deleting them, by their owner and by an administrator | off unless `FERRUMBASE_ENABLE_PASSKEYS` |
-| `signInWithWeb3` with Ethereum (EIP-4361) and Solana, also from a Ledger | off unless `FERRUMBASE_WALLETS` |
-| Captcha: hCaptcha and Turnstile, where GoTrue asks for one | with `FERRUMBASE_CAPTCHA_PROVIDER` |
+| A code by text as a second factor | off unless `UMBER_MFA_PHONE_ENROLL` and `UMBER_MFA_PHONE_VERIFY` |
+| Second factor: security keys, and devices that can be one (`mfa.webauthn`) | off unless `UMBER_MFA_WEBAUTHN_ENROLL` and `_VERIFY` |
+| Recovery codes | off unless `UMBER_MFA_RECOVERY_CODES_ENROLL` and `UMBER_MFA_RECOVERY_CODES_VERIFY` |
+| Passkeys: `signInWithPasskey`, `registerPasskey`, listing, naming and deleting them, by their owner and by an administrator | off unless `UMBER_ENABLE_PASSKEYS` |
+| `signInWithWeb3` with Ethereum (EIP-4361) and Solana, also from a Ledger | off unless `UMBER_WALLETS` |
+| Captcha: hCaptcha and Turnstile, where GoTrue asks for one | with `UMBER_CAPTCHA_PROVIDER` |
 | What a password must have, and not be: characters, leaked passwords; sessions that end by age, by rest, without the second factor or for a newer one | see [Deploy](deploy.md#variables) |
-| The audit log, `auth.audit_log_entries` and `/admin/audit` | off with `FERRUMBASE_AUDIT_LOG=false` |
-| `signInWithOAuth` with Apple, Azure, Discord, Facebook, GitHub, GitLab, Google, Keycloak and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session | with `FERRUMBASE_OAUTH_PROVIDERS` |
+| The audit log, `auth.audit_log_entries` and `/admin/audit` | off with `UMBER_AUDIT_LOG=false` |
+| `signInWithOAuth` with Apple, Azure, Discord, Facebook, GitHub, GitLab, Google, Keycloak and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session | with `UMBER_OAUTH_PROVIDERS` |
 | `signInWithIdToken` for those that make ID tokens: Apple, Azure, Facebook, Google, Keycloak and `custom:<name>` | yes |
-| `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `FERRUMBASE_ENABLE_MANUAL_LINKING` |
-| Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `FERRUMBASE_JWT_KEYS` |
+| `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `UMBER_ENABLE_MANUAL_LINKING` |
+| Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `UMBER_JWT_KEYS` |
 | Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `send_sms`, `before_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
 | Hook `after_user_created` | refused at start |
 | Another audience than `authenticated` (`X-JWT-AUD`, `aud`) | `501` |
 | Other providers, changing them while the server runs (`admin.customProviders`), an invitation accepted with one, an administrator changing a second factor | refused |
-| Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `FERRUMBASE_SMS_PROVIDER`, else refused |
-| Other applications that sign people in with this server, once they agree: OAuth 2.1 with PKCE, OpenID Connect, discovery, refresh, userinfo; `auth.oauth.*`, `auth.admin.oauth.*`, and applications that enter themselves; `client_id` in their tokens | off unless `FERRUMBASE_OAUTH_SERVER_ENABLED`; see [Deploy](deploy.md#other-applications) |
+| Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `UMBER_SMS_PROVIDER`, else refused |
+| Other applications that sign people in with this server, once they agree: OAuth 2.1 with PKCE, OpenID Connect, discovery, refresh, userinfo; `auth.oauth.*`, `auth.admin.oauth.*`, and applications that enter themselves; `client_id` in their tokens | off unless `UMBER_OAUTH_SERVER_ENABLED`; see [Deploy](deploy.md#other-applications) |
 | Single sign-on with SAML: `signInWithSSO`, `/sso`, `/admin/sso` | `501`; [why](technical.md#decisions), and what to do instead |
 
 ## REST
@@ -74,7 +74,7 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 
 ## Schema and types
 
-`/pg` is [postgres-meta](https://github.com/supabase/postgres-meta), for a secret key only, as self-hosted Supabase has it. Changes and SQL are off unless `FERRUMBASE_META_DATABASE_URL` says as whom.
+`/pg` is [postgres-meta](https://github.com/supabase/postgres-meta), for a secret key only, as self-hosted Supabase has it. Changes and SQL are off unless `UMBER_META_DATABASE_URL` says as whom.
 
 | | |
 | --- | --- |
@@ -88,7 +88,7 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 
 ## Dashboard
 
-A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, instead of Supabase's Studio: rows, columns, policies, indexes, SQL, users, files, functions, webhooks and their answers, jobs, queues, the audit log, settings. It makes no tables, policies or webhooks, but by SQL.
+A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead of Supabase's Studio: rows, columns, policies, indexes, SQL, users, files, functions, webhooks and their answers, jobs, queues, the audit log, settings. It makes no tables, policies or webhooks, but by SQL.
 
 ## Storage
 
@@ -121,7 +121,7 @@ A small one of its own at `/studio/`, off unless `FERRUMBASE_STUDIO` is on, inst
 
 ## Edge Functions
 
-A `supabase/functions` directory runs as it is, on a Deno beside this server; Edge Runtime 1.77.8 is the reference. Without `FERRUMBASE_FUNCTIONS_DIR` there is nothing of this. A function may be [written in Rust](functions-in-rust.md) instead, which Supabase does not have.
+A `supabase/functions` directory runs as it is, on a Deno beside this server; Edge Runtime 1.77.8 is the reference. Without `UMBER_FUNCTIONS_DIR` there is nothing of this. A function may be [written in Rust](functions-in-rust.md) instead, which Supabase does not have.
 
 | | |
 | --- | --- |
@@ -143,8 +143,8 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 | Database webhooks: `supabase_functions.http_request`, `supabase_functions.hooks` | yes |
 | `pg_cron`: `cron.schedule`, `unschedule`, `alter_job`, `schedule_in_database`; `cron.job`, `cron.job_run_details`; seconds, `@daily` and the like | yes |
 | `pgmq`: `create`, `create_unlogged`, `send`, `send_batch`, `read`, `read_with_poll`, `pop`, `set_vt`, `archive`, `delete`, `purge_queue`, `drop_queue`, `list_queues`, `metrics` | yes |
-| `pgmq_public` for clients | with it in `FERRUMBASE_SCHEMAS`, and a queue's tables granted to them. A database with the real `pgmq` needs the SQL Supabase's dashboard makes it with |
-| `supabase_vault`: `vault.create_secret`, `update_secret`, `decrypted_secrets` | with `FERRUMBASE_ENCRYPTION_KEYS`, else refused |
+| `pgmq_public` for clients | with it in `UMBER_SCHEMAS`, and a queue's tables granted to them. A database with the real `pgmq` needs the SQL Supabase's dashboard makes it with |
+| `supabase_vault`: `vault.create_secret`, `update_secret`, `decrypted_secrets` | with `UMBER_ENCRYPTION_KEYS`, else refused |
 | `pgjwt`: `sign`, `verify` and the rest, in the schema `extensions` | yes |
 | `create extension`, `alter extension` and `comment on extension` for these in a migration, also within a `do $$` block, where PostgreSQL does not have them | left out, and `migrate` says so; not what `execute` is given as a text. `pg_extension` does not list them |
 | `drop extension if exists` for these | `migrate` stops at `pg_cron`, `pgmq`, `supabase_vault` and `pg_graphql`, which would go on working, and names what does the same. `pg_net` and `pgjwt` do nothing by themselves; it says that they stay |
@@ -160,7 +160,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - A client that takes less than 128 KiB of an answer in a minute is cut off, sooner while memory is short; see [Deploy](deploy.md#what-it-needs). The gateway before Supabase cuts off one that takes nothing for a minute.
 - `PATCH` and `DELETE` without a filter answer `400` with code `21000`, as Supabase's `safeupdate` has it, for every role.
 - Object names may not have empty, `.` or `..` parts, or parts over 255 bytes. Supabase takes a name that ends in `/`.
-- A resumable upload lasts `FERRUMBASE_RESUMABLE_EXPIRY`, a day unless set, and says so in `Upload-Expires`. What all of them may take on disk is limited, for one caller too; past that they are refused with `429`, and one that nobody has touched for a while may make way. [Deploy](deploy.md) has the figures.
+- A resumable upload lasts `UMBER_RESUMABLE_EXPIRY`, a day unless set, and says so in `Upload-Expires`. What all of them may take on disk is limited, for one caller too; past that they are refused with `429`, and one that nobody has touched for a while may make way. [Deploy](deploy.md) has the figures.
 - When the last piece has arrived and the object could not be made, `HEAD` says that a byte is missing, so that the client asks again. Supabase says that all is there, and the client takes the file for stored. Refused for good, the upload is gone.
 - A finished resumable upload is remembered for an hour, less if the caller finishes over a hundred, and `HEAD` no longer tells its metadata. Asked for again it answers success, where Supabase says `409` without `x-upsert`.
 - An object that was uploaded resumably has an `ETag` of its version, not a digest.
@@ -188,7 +188,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - A lossless WebP of more than about 2.8 MB cannot be transformed, nor one whose transparency alone takes that much; less if it is large in pixels too. Its codes may unpack to 180 times their size.
 - CMYK images without a colour profile come out brighter.
 
-- Without `FERRUMBASE_JWT_KEYS` sessions are signed with the shared secret, so `/.well-known/jwks.json` is empty and `getClaims` asks the server. With it, API roles and storage links are still signed with the secret.
+- Without `UMBER_JWT_KEYS` sessions are signed with the shared secret, so `/.well-known/jwks.json` is empty and `getClaims` asks the server. With it, API roles and storage links are still signed with the secret.
 - Signing keys are for ES256, RS256 or HS256; ES512, RS512, EdDSA and keys in AWS KMS stop the server at start. The secret is accepted beside them without being among them; GoTrue then wants it in the list.
 - What a hook elsewhere refuses leaves nothing behind, and nothing in the database waits for it: what it is asked about has been tried and undone. An account that keeps changing meanwhile is `409`. So is every new one if a trigger gives it something else each time, such as a random id in `raw_app_meta_data`: with a token hook over HTTP, set that in the hook, in an `after insert` trigger, or from the user's own id. GoTrue keeps its transaction open.
 - An HTTP hook MUST have a secret. Its signatures are separated by a space, as Standard Webhooks has it; GoTrue puts a comma too, with which the first of two does not verify. A call that is repeated keeps its `webhook-id`.
@@ -214,7 +214,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token, other names for a type. Status and code agree.
 - `response.headers` and `response.status` count for nothing in what GraphQL calls, and a role's `default_transaction_isolation` only for REST.
 - What a role has set, and `pgrst.…` of `authenticator`, count from a notice on `pgrst`, as there, but whatever it says. GraphQL may heed a change without one: it reads them when a role first asks, and again after some minutes without a request.
-- GraphQL shows the schemas in `FERRUMBASE_SCHEMAS`, not those on a search path.
+- GraphQL shows the schemas in `UMBER_SCHEMAS`, not those on a search path.
 - A GraphQL request is refused when it asks for too much: 10,000 fields, 500 collections and records, 1.6 MB of SQL, or so much of each as adds up to that, also by repeating fragments and variables. So is one with a query of more than 200 kB, more than 100,000 values, or 65,535 in one change, fragments that lead to others 100 times over, or an answer of more than 32 MB. Depth ends at 32 on both.
 - Where a role may not read a table's primary key, GraphQL offers no `nodeId`, and refuses cursors. pg_graphql fails.
 - `rpc("graphql", …, { get: true })` is refused; Supabase answers it.
@@ -243,17 +243,17 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - `current_password` in `updateUser` is not checked, as in GoTrue unless its settings say so.
 - `/magiclink`, which clients no longer call, answers as `/otp` does.
 - Changing a password or an address, by its owner or an administrator, ends a change of address that was asked for before, and a PKCE code that nobody traded yet; signing out everywhere ends the code too. GoTrue leaves the code, and with a new password the change, so that whoever asked, from a session since ended, may still get the account.
-- A change of address takes both agreements also when addresses confirm themselves, unless `FERRUMBASE_MAIL_DOUBLE_CONFIRM` is off; GoTrue then takes either one.
+- A change of address takes both agreements also when addresses confirm themselves, unless `UMBER_MAIL_DOUBLE_CONFIRM` is off; GoTrue then takes either one.
 - A PKCE code lasts five minutes from when its link is opened. GoTrue counts from when the link was asked for, except to sign in, so a sign-up confirmed later brings a code that no longer works.
 - `hashed_token` of an `email_change_new` link opens that link's token; GoTrue's opens nothing.
-- A code from an authenticator works once, and ends those before it; GoTrue takes it again as long as it is shown. Ten wrong ones from one session in five minutes are too many; for one person, from anywhere, a hundred a day are free and the rest are looked at one every thirty seconds. That leaves whoever has the password under 1% a day to guess one. Sessions opened by password and those opened by mail are counted apart, so that nobody uses up the owner's way in without their mailbox. Without `FERRUMBASE_SMTP_URL` that way is a link an administrator makes with `generateLink`. GoTrue counts by address alone: 15 a minute, over 6% a day for each address.
+- A code from an authenticator works once, and ends those before it; GoTrue takes it again as long as it is shown. Ten wrong ones from one session in five minutes are too many; for one person, from anywhere, a hundred a day are free and the rest are looked at one every thirty seconds. That leaves whoever has the password under 1% a day to guess one. Sessions opened by password and those opened by mail are counted apart, so that nobody uses up the owner's way in without their mailbox. Without `UMBER_SMTP_URL` that way is a link an administrator makes with `generateLink`. GoTrue counts by address alone: 15 a minute, over 6% a day for each address.
 - Once a session has used a second factor, its tokens from before do not rise with it: refresh tokens are unknown, and access tokens still count as `aal1` where a factor is asked for. With GoTrue a copy of either can change the password and remove the factor.
 - A second factor that was enrolled and not finished takes another to finish once there is one that works. With GoTrue whoever has the password can begin one early, and finish it past the owner's.
-- `FERRUMBASE_SESSION_ALLOW_LOW_AAL` ends access tokens as well as sessions; with GoTrue one from before lasts its hour.
+- `UMBER_SESSION_ALLOW_LOW_AAL` ends access tokens as well as sessions; with GoTrue one from before lasts its hour.
 - When the factor a session last used is removed, the session falls to `aal1`, also if it had used another before. GoTrue goes on signing `aal2`.
 - Somebody with a second factor who came in by password and has not used it ends only their own session when signing out, whatever the scope. GoTrue lets the password alone end every other one.
 - The authenticator's QR code is drawn coarser, as one shape; its address is the same.
-- With `FERRUMBASE_ENCRYPTION_KEYS`, the secrets of authenticators are sealed the way GoTrue seals them. Password hashes GoTrue sealed are read; those written here are not sealed.
+- With `UMBER_ENCRYPTION_KEYS`, the secrets of authenticators are sealed the way GoTrue seals them. Password hashes GoTrue sealed are read; those written here are not sealed.
 - Text messages are limited by number, and by thousand numbers in a row, besides the hour's total, and may be kept to some countries. A message that a provider refuses, or that never left, still counts.
 - A code by text is worth nothing after ten wrong ones from the address that asked for it, or ten from all others; GoTrue counts by address alone.
 - A code by text is good for its number only. GoTrue takes its hash wherever it takes one from a mail, and then holds the account's address for confirmed.
@@ -261,7 +261,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - A password that was imported as Argon2 or scrypt, or as bcrypt weaker than cost 10, is hashed anew with bcrypt when its owner signs in, unless it is longer than the 72 bytes bcrypt reads; GoTrue keeps the old hash. Scrypt may use up to 1 GiB, as Argon2 may on both, and hashes over 64 MiB are checked one at a time.
 - A wrong recovery code counts whatever a hook says to it. Too many of them stop only sessions opened by password: whoever came in by mail goes on, held to ten wrong ones in five minutes, so that nobody keeps the owner from their codes. GoTrue stops both.
 - Recovery codes are hashed with less work than GoTrue gives them, which it reads all the same: they hold 65 random bits or more. Making them counts against the limit for second factors.
-- With `FERRUMBASE_SESSION_SINGLE_PER_USER`, a session that has not used the second factor does not end one that has, or the password alone would do. GoTrue lets the newest win.
+- With `UMBER_SESSION_SINGLE_PER_USER`, a session that has not used the second factor does not end one that has, or the password alone would do. GoTrue lets the newest win.
 - Until somebody whose password was imported as Argon2 has signed in here, the time a wrong one takes may tell that they have an account. Signing up tells as much, on both.
 - The limits that GoTrue counts for each request apart are one for all unless they have a variable of their own; refreshing has none by itself. A session has no tags.
 - An administrator reads, lists and deletes a user who was deleted softly, but changes nothing about them.
@@ -276,7 +276,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - Keys for ES512 are not offered. What an authenticator's maker says of it (attestation) is neither asked for nor checked, also when it comes all the same. A new passkey is named after the more common password managers; GoTrue knows some 300 makes.
 - A security key as a second factor is asked for alone, not beside the person's others. A wrong answer is `422`, `mfa_verification_failed`, where GoTrue says `500`, and the hook `mfa_verification_attempt` hears of it. The last answer (`last_webauthn_challenge_data`) is neither kept nor shown.
 - A wallet's message counts once; GoTrue takes it again for ten minutes. Its domain is that of its page on `localhost` too, `Expiration Time` counts without `Not Before`, no field may be there twice, and an Ethereum address is one account in whatever case it is written.
-- Linking and unlinking takes the second factor of whoever has one, and a link that is under way ends with a new password, a second factor or signing out everywhere. An ID token links only where `FERRUMBASE_ENABLE_MANUAL_LINKING` allows it. A guest cannot link an account whose address its provider does not vouch for; GoTrue sends a mail and refuses all the same.
+- Linking and unlinking takes the second factor of whoever has one, and a link that is under way ends with a new password, a second factor or signing out everywhere. An ID token links only where `UMBER_ENABLE_MANUAL_LINKING` allows it. A guest cannot link an account whose address its provider does not vouch for; GoTrue sends a mail and refuses all the same.
 - Unlinking never gives an account an address that is not verified.
 - Every provider but Apple and Facebook is sent a PKCE challenge; GoTrue does so only for some. Azure, Google and Keycloak are asked for `openid email profile`, and need no scopes to be named. A parameter given twice is sent once. `redirect_to` is not passed on to them.
 - Azure is told apart by the tenant in the token, and a tenant may be configured by its domain. Tokens of its version 1 are refused.
@@ -284,24 +284,24 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - A code from a provider is tried once: when that fails, signing in starts over.
 - An application that somebody let in reads who they are and signs itself out. It changes nothing about the account: no address, password, second factor or provider, and it lets no other application in. GoTrue takes its token for the person's own.
 - Whoever has a second factor lets an application in only once they have used it; with GoTrue the password is enough. An application that was let in stays when the password changes, as there.
-- Requests of applications are counted by address, as many as `FERRUMBASE_AUTH_RATE_LIMIT` allows. `state`, `nonce`, `resource` and `scope` hold 2048 bytes together, and so does the address to return to.
+- Requests of applications are counted by address, as many as `UMBER_AUTH_RATE_LIMIT` allows. `state`, `nonce`, `resource` and `scope` hold 2048 bytes together, and so does the address to return to.
 - An ID token made for an application is refused wherever an access token belongs. Supabase lets it in as a visitor whom `auth.uid()` knows, and so does this server with one that GoTrue made, for its hour.
 - An application whose address is not HTTPS, such as one on a phone, asks each time: anything there may listen in its place. GoTrue lets it through once somebody has agreed.
-- `openid` needs a key in `FERRUMBASE_JWT_KEYS`. An application's address holds no bare comma, and `client_uri` and `logo_uri` are web addresses.
-- Deleting an application ends its sessions, and a new password ends the codes it has not traded yet. With `FERRUMBASE_SESSION_SINGLE_PER_USER` an application and its user do not end each other's sessions.
+- `openid` needs a key in `UMBER_JWT_KEYS`. An application's address holds no bare comma, and `client_uri` and `logo_uri` are web addresses.
+- Deleting an application ends its sessions, and a new password ends the codes it has not traded yet. With `UMBER_SESSION_SINGLE_PER_USER` an application and its user do not end each other's sessions.
 - Realtime runs in one process: two servers on a database do not share channels.
 - Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind. One request over HTTP brings at most 1000 broadcasts.
-- A message longer than `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB unless set, closes the connection. The reference takes 3 MB, and refuses the message alone. A broadcast from the database with a longer payload is not delivered, live or replayed; the log names it. `broadcast_changes` sends a changed row twice, as it was and as it is.
+- A message longer than `UMBER_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB unless set, closes the connection. The reference takes 3 MB, and refuses the message alone. A broadcast from the database with a longer payload is not delivered, live or replayed; the log names it. `broadcast_changes` sends a changed row twice, as it was and as it is.
 - A presence state holds at most 16 KiB, all of a channel's together as much as a message; a `track` past that is refused. One client with enough sockets can fill a channel, and keep newcomers from being seen in it. A topic and a presence key hold 255 bytes. A state's own `phx_ref` is dropped.
 - A broadcast whose payload is not an object is refused, not acknowledged and left undelivered.
 - A refused channel is told at once, not after five seconds.
-- The database's broadcasts are read from `realtime.messages`, not by logical decoding, so any `wal_level` does; what that costs is in [Deploy](deploy.md#broadcasts-from-the-database). One is told once it is committed, also if the connection to the database was lost meanwhile. A transaction's come in the order of `inserted_at`; a large one takes turns with others. Of one transaction the first 1 GiB is told, 4096 times the longest message; the log says how many were left out. `prepare transaction` fails after a broadcast while the server is asleep, as after any `notify`. The table has a column of ours, `ferrumbase_xact`.
+- The database's broadcasts are read from `realtime.messages`, not by logical decoding, so any `wal_level` does; what that costs is in [Deploy](deploy.md#broadcasts-from-the-database). One is told once it is committed, also if the connection to the database was lost meanwhile. A transaction's come in the order of `inserted_at`; a large one takes turns with others. Of one transaction the first 1 GiB is told, 4096 times the longest message; the log says how many were left out. `prepare transaction` fails after a broadcast while the server is asleep, as after any `notify`. The table has a column of ours, `umber_xact`.
 - Changes to tables cost what [Deploy](deploy.md#changes-to-tables) says. Where they differ from the reference's:
   - A client is told when some may have been missed: by a `system` message of `postgres_changes` with the status `error`, and by one with `ok` once all are told again. The reference says nothing.
-  - `Error 413: Payload Too Large` begins at `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB, and not at 1 MiB. A row over 64 times that, or what is over it of one transaction, is not told, as if missed.
+  - `Error 413: Payload Too Large` begins at `UMBER_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB, and not at 1 MiB. A row over 64 times that, or what is over it of one transaction, is not told, as if missed.
   - A channel watches at most 100 things, with 100 filters together, in 32 KiB; one connection at most 500 of each.
   - `like`, `match` and their like are matched by the server and not by PostgreSQL, whose engine can be made to think for seconds. Regular expressions are PostgreSQL's but for back references, look-around, comments, directors (`***`), options other than `(?i)` and `(?c)`, collating elements, `\0`, `\c` and `\x`, which are refused by name, as is one too large. What counts as a letter goes by Unicode, whatever the database's locale. They are for `text`, `varchar`, `char`, `name` and `citext`, and a `like` that ends in a backslash is refused at once.
-  - Matching patterns has some 40 ms for each connection and up to 100 changes, the shorter rows first. Of a change for which that is not enough, and of one whose text is longer than `FERRUMBASE_REALTIME_MAX_MESSAGE_SIZE`, whoever may see it is told that they may have missed one. A subscription ends, and its client is told so, only when its own pattern is the reason: one that takes more than 300 steps a character.
+  - Matching patterns has some 40 ms for each connection and up to 100 changes, the shorter rows first. Of a change for which that is not enough, and of one whose text is longer than `UMBER_REALTIME_MAX_MESSAGE_SIZE`, whoever may see it is told that they may have missed one. A subscription ends, and its client is told so, only when its own pattern is the reason: one that takes more than 300 steps a character.
   - Changes to one table come in the order of their commits. Between tables a large transaction lets others go ahead.
   - A generated column that is stored is told, and can be filtered on, only from PostgreSQL 18 on, whose publication has `publish_generated_columns = stored`; `migrate` sets that when it creates the publication. Else it is left out, and a filter on it refused by name.
   - A filter whose column is gone or has another type is told to its client and ends its subscription. One on a column that its client may no longer read matches nothing.
@@ -316,11 +316,11 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - It may not run programs or load libraries. Supabase words that refusal differently, and stops `Deno.env.set`, which works here.
 - One that fails before it serves answers `503`, `BOOT_ERROR`; Supabase says `500`, `WORKER_ERROR` when it threw. One that crashes while it answers gives `500`, `WORKER_ERROR`; Supabase an empty `503`.
 - `SUPABASE_DB_URL` logs in as `authenticator` and acts as `service_role`; Supabase's is `postgres`.
-- `SUPABASE_JWKS` has the keys of `FERRUMBASE_JWT_KEYS`, and none without it, since the shared secret is not for functions to know. One that verifies tokens itself SHOULD then ask `auth.getUser`.
+- `SUPABASE_JWKS` has the keys of `UMBER_JWT_KEYS`, and none without it, since the shared secret is not for functions to know. One that verifies tokens itself SHOULD then ask `auth.getUser`.
 - Computing is limited by time, not by CPU: a process that does nothing else for five seconds ends with `546`, `WORKER_LIMIT`. Supabase allows two seconds of CPU per request.
 - `os.networkInterfaces()` is refused.
 - `request.signal` aborts when the caller leaves while the answer is going out, not also when it is out.
-- Background work may go on for 400 seconds after the last request, or until its place is needed; then come `beforeunload` and five seconds. When the server stops, a function has the time `FERRUMBASE_SHUTDOWN_GRACE` says, in which it still reaches this server, but no other function.
+- Background work may go on for 400 seconds after the last request, or until its place is needed; then come `beforeunload` and five seconds. When the server stops, a function has the time `UMBER_SHUTDOWN_GRACE` says, in which it still reaches this server, but no other function.
 - `Authorization` counts only as `Bearer <token>`, and a user's token does not count as `apikey`. Unsupported algorithms, future tokens and an empty header are refused with another code of `401`.
 - A job runs inside a function of its owner's, so it cannot do what a function cannot: `VACUUM`, `CREATE INDEX CONCURRENTLY`, `BEGIN` and `COMMIT`, in a procedure too, `SET ROLE`. It fails and says so in `cron.job_run_details`; a table is vacuumed by PostgreSQL itself. Inside a job `current_user` is the owner, `session_user` is not.
 - `migrate` finds statements about extensions in SQL and in `do $$` blocks, not in what `execute` is given as a text: a `drop extension if exists` there drops nothing, and PostgreSQL says so in a notice only.
@@ -332,7 +332,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - `migrate` makes `pgmq_public` once, with `pgmq`. What an application then changes, restricts or drops there stays so, and so does what `drop schema pgmq cascade` takes from it.
 - `pgmq`'s functions look for nothing but their own, so a trigger on a queue's table has to name the application's tables in full or `set search_path`.
 - `reset all` shuts the vault for the rest of a migration, or of what `/pg/query` runs.
-- The vault opens on this server's connections and in `ferrumbase migrate` only. `psql`, an Edge Function with `SUPABASE_DB_URL` and a PostgREST in place of this server's own do not have the key, and are told so. An Edge Function reads a secret by way of a function in the database.
+- The vault opens on this server's connections and in `umber migrate` only. `psql`, an Edge Function with `SUPABASE_DB_URL` and a PostgREST in place of this server's own do not have the key, and are told so. An Edge Function reads a secret by way of a function in the database.
 - `vault.secrets` holds what this server sealed, not what pgsodium would open.
 
 ## Out of scope
@@ -341,7 +341,7 @@ Besides what the tables above refuse:
 
 - Supabase's Studio. [Dashboard](#dashboard) says what there is instead.
 - Logs and analytics (Logflare): the server writes its log to the console.
-- Storage on another object store: files are in `FERRUMBASE_STORAGE_DIR`.
+- Storage on another object store: files are in `UMBER_STORAGE_DIR`.
 - Realtime over several servers.
 - A connection pooler; [Deploy](deploy.md#connections) says what one in between must do.
 - What Supabase's platform adds and its self-hosted stack has not: the Management API, branches, read replicas, managed backups.

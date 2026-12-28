@@ -1,6 +1,6 @@
 [package]
 name = "minimal"
-description = "The smallest application on Ferrumbase: one handler that runs a query as its caller"
+description = "The smallest application on Umber: one handler that runs a query as its caller"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
-ferrumbase.workspace = true
+umber.workspace = true
 tokio.workspace = true
 
 [lints]

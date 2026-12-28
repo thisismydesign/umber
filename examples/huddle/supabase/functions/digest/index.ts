@@ -1,5 +1,5 @@
 // A list's open tasks as text to paste into a chat: what is late, what nobody has taken, and what comes next.
-// Nothing here is Ferrumbase's: it runs on Supabase as it is.
+// Nothing here is Umber's: it runs on Supabase as it is.
 
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
 import type { Database, Tables } from "../../database.types.ts";

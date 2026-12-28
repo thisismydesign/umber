@@ -121,7 +121,7 @@ pub fn parse_query_params_with(
         }
 
         match key {
-            // Ferrumbase: the first counts, as in PostgREST.
+            // Umber: the first counts, as in PostgREST.
             "select" | "columns" | "on_conflict" if !named.insert(key.to_string()) => {}
             "select" => {
                 params.select = match lenient_select {

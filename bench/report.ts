@@ -8,9 +8,9 @@ const ROOT = resolve(import.meta.dirname, "..");
 const RESULTS = join(import.meta.dirname, "results.json");
 
 export const TARGETS = {
-  ferrumbase: "Ferrumbase",
+  umber: "Umber",
   supabase: "Supabase",
-  ferrumbase_basic: "Ferrumbase, basic",
+  umber_basic: "Umber, basic",
   supabase_basic: "Supabase, basic",
 } as const;
 export type Target = keyof typeof TARGETS;
@@ -84,7 +84,7 @@ export function report(results: Results) {
     [`| | ${Object.values(TARGETS).join(" | ")} |`, "| --- |" + " ---: |".repeat(4), ...rows].join(
       "\n",
     );
-  const loads = Object.keys(results.targets.ferrumbase.load);
+  const loads = Object.keys(results.targets.umber.load);
   const size = (which: "idle" | "peak" | "download" | "installed") => (measured: Measured) =>
     `${number(servicesOf(measured[which]))} + ${number(measured[which].postgres)}`;
   const machineIs = `${machine.processor}, ${machine.threads} threads, ${machine.memoryGib} GiB, Linux ${machine.kernel}`;
@@ -104,7 +104,7 @@ export function report(results: Results) {
       }),
     ),
   );
-  const parts = (["ferrumbase", "supabase"] as const).map((target) => {
+  const parts = (["umber", "supabase"] as const).map((target) => {
     const { idle, peak, download, installed } = results.targets[target];
     const rows = Object.keys(idle).map((part) => {
       const cells = [idle, peak, download, installed].map((sizes) => number(sizes[part]));
@@ -115,7 +115,7 @@ export function report(results: Results) {
   fill("docs/benchmarks.md", "machine", [
     `- Machine: ${machineIs}. The load generator shares it.`,
     `- Date: ${[results.date, ...again(results)].join("; ")}.`,
-    `- Ferrumbase as a release build of the commit each result came with, with PostgreSQL ${versions.postgres} and Deno ${versions.deno}.`,
+    `- Umber as a release build of the commit each result came with, with PostgreSQL ${versions.postgres} and Deno ${versions.deno}.`,
     `- Supabase CLI ${versions.supabase}, with the images it brings.`,
     `- oha ${versions.oha}: the median of ${method.rounds} rounds of ${method.seconds} seconds, ${method.concurrency} connections, 4 for signing in and for photos.`,
   ]);

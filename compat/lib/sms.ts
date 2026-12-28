@@ -113,7 +113,7 @@ export async function startSms() {
     response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(said));
   }
 
-  const directory = mkdtempSync(join(tmpdir(), "ferrumbase-sms-"));
+  const directory = mkdtempSync(join(tmpdir(), "umber-sms-"));
   const [key, certificate] = [join(directory, "key.pem"), join(directory, "certificate.pem")];
   execFileSync("openssl", [
     ...["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"],

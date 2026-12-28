@@ -29,12 +29,12 @@ for (const [provider, site] of Object.entries(SITES))
         GOTRUE_EXTERNAL_WEB3_ETHEREUM_ENABLED: "true",
         ...captcha.gotrue,
       },
-      ferrumbase: {
-        FERRUMBASE_CAPTCHA_PROVIDER: provider,
-        FERRUMBASE_CAPTCHA_SECRET: CAPTCHA_SECRET,
-        FERRUMBASE_CAPTCHA_URL: captcha.url,
-        FERRUMBASE_ENABLE_PASSKEYS: "true",
-        FERRUMBASE_WALLETS: "ethereum",
+      umber: {
+        UMBER_CAPTCHA_PROVIDER: provider,
+        UMBER_CAPTCHA_SECRET: CAPTCHA_SECRET,
+        UMBER_CAPTCHA_URL: captcha.url,
+        UMBER_ENABLE_PASSKEYS: "true",
+        UMBER_WALLETS: "ethereum",
       },
     },
     (bench) => {

@@ -49,7 +49,7 @@ describe("Edge Functions", { skip: BACKEND === "external" }, () => {
     ]) {
       assert.ok(environment[name], name);
     }
-    for (const name of ["DATABASE_URL", "FERRUMBASE_JWT_SECRET", "FERRUMBASE_SECRET_KEYS"]) {
+    for (const name of ["DATABASE_URL", "UMBER_JWT_SECRET", "UMBER_SECRET_KEYS"]) {
       assert.equal(environment[name], undefined, name);
     }
   });

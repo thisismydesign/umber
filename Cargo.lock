@@ -833,101 +833,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrumbase"
-version = "0.1.0"
-dependencies = [
- "aes",
- "argon2",
- "axum",
- "base64 0.22.1",
- "bcrypt",
- "bytes",
- "chrono",
- "ctr",
- "fast_image_resize",
- "ferrumbase-testing",
- "futures-util",
- "gif",
- "graphql-parser",
- "hmac",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "image",
- "image-webp",
- "jpeg-encoder",
- "jsonwebtoken 9.3.1",
- "k256",
- "lettre",
- "md-5",
- "minicbor",
- "moxcms",
- "percent-encoding",
- "postrust-auth",
- "postrust-core",
- "postrust-engine",
- "qrcodegen",
- "quick-xml",
- "rand 0.10.5",
- "rcgen",
- "ring",
- "rustls",
- "rustls-native-certs",
- "scrypt",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2",
- "sha3",
- "socket2",
- "sqlx",
- "tempfile",
- "thiserror 2.0.24",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tokio-util",
- "toml",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "webp",
-]
-
-[[package]]
-name = "ferrumbase-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "ferrumbase",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "ferrumbase-testing"
-version = "0.1.0"
-dependencies = [
- "axum",
- "chrono",
- "ferrumbase",
- "http-body-util",
- "jsonwebtoken 9.3.1",
- "serde_json",
- "tempfile",
- "tokio",
- "tower",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1286,12 +1191,12 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
- "ferrumbase",
- "ferrumbase-testing",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "umber",
+ "umber-testing",
  "uuid",
 ]
 
@@ -1800,8 +1705,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "ferrumbase",
  "tokio",
+ "umber",
 ]
 
 [[package]]
@@ -3497,6 +3402,101 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "umber"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "argon2",
+ "axum",
+ "base64 0.22.1",
+ "bcrypt",
+ "bytes",
+ "chrono",
+ "ctr",
+ "fast_image_resize",
+ "futures-util",
+ "gif",
+ "graphql-parser",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "image",
+ "image-webp",
+ "jpeg-encoder",
+ "jsonwebtoken 9.3.1",
+ "k256",
+ "lettre",
+ "md-5",
+ "minicbor",
+ "moxcms",
+ "percent-encoding",
+ "postrust-auth",
+ "postrust-core",
+ "postrust-engine",
+ "qrcodegen",
+ "quick-xml",
+ "rand 0.10.5",
+ "rcgen",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
+ "scrypt",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "sha3",
+ "socket2",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-util",
+ "toml",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "umber-testing",
+ "url",
+ "uuid",
+ "webp",
+]
+
+[[package]]
+name = "umber-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "umber",
+]
+
+[[package]]
+name = "umber-testing"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "http-body-util",
+ "jsonwebtoken 9.3.1",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+ "umber",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "unicase"

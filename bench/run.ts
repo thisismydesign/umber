@@ -1,4 +1,4 @@
-// Measures Ferrumbase and Supabase with the same features on this machine, and writes bench/results.json and the tables
+// Measures Umber and Supabase with the same features on this machine, and writes bench/results.json and the tables
 // in the documents. `scripts/bench.sh` brings what it needs; docs/benchmarks.md has the arguments.
 
 import { execFile, execFileSync, spawnSync } from "node:child_process";
@@ -32,8 +32,8 @@ import {
 
 const ROOT = resolve(import.meta.dirname, "..");
 const POSTGRES = "postgres:17.12";
-const DATABASE = "ferrumbase-bench-postgres";
-const READER = "ferrumbase-bench-reader";
+const DATABASE = "umber-bench-postgres";
+const READER = "umber-bench-reader";
 const SECONDS = 5;
 const ROUNDS = 3;
 /** How far these may lie apart. */
@@ -197,7 +197,7 @@ const names = async (parts: Record<string, () => Promise<Size>>) => {
   return { download: of("download"), installed: of("installed") };
 };
 
-const SUPABASE = "ferrumbase-bench";
+const SUPABASE = "umber-bench";
 /** The project that both serve. Without `all`, what needs no more than Auth, REST and Storage. */
 function project(all: boolean) {
   const workdir = mkdtempSync(join(tmpdir(), "bench-supabase-"));
@@ -213,7 +213,7 @@ function project(all: boolean) {
 function supabaseCli(all: boolean) {
   const { workdir } = project(all);
   const config = join(workdir, "supabase/config.toml");
-  const text = readFileSync(config, "utf8").replace("ferrumbase-reference", SUPABASE);
+  const text = readFileSync(config, "utf8").replace("umber-reference", SUPABASE);
   const extras = /\[(realtime|edge_runtime|storage\.image_transformation)\]\nenabled = true/g;
   writeFileSync(
     config,
@@ -268,9 +268,9 @@ async function supabase(all: boolean): Promise<Running & { sizes: ReturnType<typ
   return { stack, startSeconds, processes, sizes, stop };
 }
 
-async function ferrumbase(all: boolean): Promise<Running & { sizes: ReturnType<typeof names> }> {
+async function umber(all: boolean): Promise<Running & { sizes: ReturnType<typeof names> }> {
   const sizes = names({
-    ferrumbase: () => fileSize(join(ROOT, "target/release/ferrumbase")),
+    umber: () => fileSize(join(ROOT, "target/release/umber")),
     ...(all && { deno: () => fileSize(deno()) }),
     postgres: () => imageSize(POSTGRES),
   });
@@ -293,17 +293,17 @@ async function ferrumbase(all: boolean): Promise<Running & { sizes: ReturnType<t
   const stack = await start(
     "native",
     all
-      ? { functions, env: { FERRUMBASE_STUDIO: "true" } }
-      : { migrations: project(all).migrations, env: { FERRUMBASE_REALTIME_MAX_CONNECTIONS: "0" } },
+      ? { functions, env: { UMBER_STUDIO: "true" } }
+      : { migrations: project(all).migrations, env: { UMBER_REALTIME_MAX_CONNECTIONS: "0" } },
   );
   const startSeconds = await firstAnswer(stack, since);
-  const { ferrumbase } = stack.processes;
+  const { umber } = stack.processes;
   return {
     stack,
     startSeconds,
     processes: () => ({
-      ferrumbase: [ferrumbase],
-      ...(all && { deno: childrenOf(ferrumbase) }),
+      umber: [umber],
+      ...(all && { deno: childrenOf(umber) }),
       postgres: inContainer(id),
     }),
     sizes,
@@ -460,7 +460,7 @@ const chosen = (what: string) =>
 
 async function bench(name: Target): Promise<Measured> {
   const all = !name.endsWith("_basic");
-  const target = await (name.startsWith("supabase") ? supabase(all) : ferrumbase(all));
+  const target = await (name.startsWith("supabase") ? supabase(all) : umber(all));
   try {
     const loads = Object.entries(await workloads(target.stack, all));
     const wanted = loads.filter(([what]) => chosen(what));

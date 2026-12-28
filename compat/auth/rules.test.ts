@@ -22,7 +22,7 @@ onBoth(
   "passwords",
   {
     ...{ signup: true, leaks: "open" },
-    ferrumbase: { FERRUMBASE_PASSWORD_REQUIREMENTS: "lower_upper_letters_digits_symbols" },
+    umber: { UMBER_PASSWORD_REQUIREMENTS: "lower_upper_letters_digits_symbols" },
     gotrue: { GOTRUE_PASSWORD_REQUIRED_CHARACTERS: SETS },
   },
   (bench) => {
@@ -122,7 +122,7 @@ for (const [name, { ours, theirs, age, message }] of Object.entries({
   onBoth(
     `sessions with ${name}`,
     {
-      ferrumbase: seconds({ [`FERRUMBASE_SESSION_${ours}`]: "3600" }),
+      umber: seconds({ [`UMBER_SESSION_${ours}`]: "3600" }),
       gotrue: seconds({ [`GOTRUE_SESSIONS_${theirs}`]: "3600" }, "s"),
     },
     (bench) => {
@@ -139,7 +139,7 @@ for (const [name, { ours, theirs, age, message }] of Object.entries({
 onBoth(
   "one session for each",
   {
-    ferrumbase: { FERRUMBASE_SESSION_SINGLE_PER_USER: "true", FERRUMBASE_SESSION_ALLOW_LOW_AAL: "3600" }, // prettier-ignore
+    umber: { UMBER_SESSION_SINGLE_PER_USER: "true", UMBER_SESSION_ALLOW_LOW_AAL: "3600" }, // prettier-ignore
     gotrue: { GOTRUE_SESSIONS_SINGLE_PER_USER: "true", GOTRUE_SESSIONS_ALLOW_LOW_AAL: "3600s" },
   },
   (bench) => {

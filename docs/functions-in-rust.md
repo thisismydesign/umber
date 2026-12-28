@@ -9,7 +9,7 @@ What Deno gives and this does not:
 
 ## Setting up
 
-The released `ferrumbase` binary cannot load Rust, so the project builds a server of its own. `ferrumbase migrate`, `keys` and `gen` go on as before; the project's server takes the place of `ferrumbase serve` and reads [the same variables](deploy.md#variables).
+The released `umber` binary cannot load Rust, so the project builds a server of its own. `umber migrate`, `keys` and `gen` go on as before; the project's server takes the place of `umber serve` and reads [the same variables](deploy.md#variables).
 
 ```toml
 # Cargo.toml
@@ -21,36 +21,36 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 axum = "0.8"
-ferrumbase = { git = "https://github.com/thisismydesign/ferrumbase" }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+umber = { git = "https://github.com/thisismydesign/umber" }
 
 # Cargo does not take these over from a dependency, and without them REST answers wrongly in places.
 [patch.crates-io]
-postrust-core = { git = "https://github.com/thisismydesign/ferrumbase" }
-postrust-engine = { git = "https://github.com/thisismydesign/ferrumbase" }
+postrust-core = { git = "https://github.com/thisismydesign/umber" }
+postrust-engine = { git = "https://github.com/thisismydesign/umber" }
 ```
 
 ```rust
 // src/main.rs
 use axum::{Extension, Json, Router, extract::State, http::StatusCode, routing::post};
-use ferrumbase::{Access, Caller, Config, Context, Ferrumbase, sqlx};
 use serde_json::{Value, json};
 use tracing_subscriber::EnvFilter;
+use umber::{Access, Caller, Config, Context, Umber, sqlx};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,postrust_core=warn,sqlx=warn"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
-    let app = Ferrumbase::new(Config::from_env()?)?
-        // Beside those in FERRUMBASE_FUNCTIONS_DIR, and before one of the same name.
+    let app = Umber::new(Config::from_env()?)?
+        // Beside those in UMBER_FUNCTIONS_DIR, and before one of the same name.
         .function("hello", Access::Session, |context| {
             Router::new().route("/", post(hello)).with_state(context)
         });
-    let address = std::env::var("FERRUMBASE_LISTEN").unwrap_or("127.0.0.1:8000".into());
+    let address = std::env::var("UMBER_LISTEN").unwrap_or("127.0.0.1:8000".into());
     app.serve(tokio::net::TcpListener::bind(address).await?).await?;
     Ok(())
 }
@@ -82,7 +82,7 @@ It SHOULD be started with `MALLOC_TRIM_THRESHOLD_=131072`; see [what it needs](d
 | `Deno.serve(handler)` | An axum `Router`. Paths begin below the function's name: `/hello/deep` is `/deep` |
 | `verify_jwt = true`, the default | `Access::Session`, with the same refusals; who calls is in `Extension<Caller>`. The publishable key is enough, as on Deno: where somebody has to be signed in, check `caller.user_id()` |
 | `verify_jwt = false` | `Access::Public` |
-| `Deno.env.get("MINE")` | `context.secret("MINE")`, from `FERRUMBASE_FUNCTIONS_ENV_FILE`. Where `FERRUMBASE_FUNCTIONS_DIR` is set, also from `[edge_runtime.secrets]`, and from the directory's `.env` if no other file is named; never from a function's own `.env` |
+| `Deno.env.get("MINE")` | `context.secret("MINE")`, from `UMBER_FUNCTIONS_ENV_FILE`. Where `UMBER_FUNCTIONS_DIR` is set, also from `[edge_runtime.secrets]`, and from the directory's `.env` if no other file is named; never from a function's own `.env` |
 | `SUPABASE_URL` | `context.public_url` |
 | `SUPABASE_PUBLISHABLE_KEYS`, `SUPABASE_ANON_KEY` | `context.publishable_key` |
 | `SUPABASE_SECRET_KEYS`, `SUPABASE_SERVICE_ROLE_KEY` | `context.secret_key` |
@@ -93,14 +93,14 @@ It SHOULD be started with `MALLOC_TRIM_THRESHOLD_=131072`; see [what it needs](d
 | `fetch` | A client from crates.io, such as `reqwest` |
 | `console.log` | `tracing::info!`, which names the function, but for what runs in a thread or task that the handler started itself |
 
-As on Deno, a function goes on when its caller leaves, has `FERRUMBASE_FUNCTIONS_TIMEOUT` to begin its answer, answers `500`, `WORKER_ERROR` when it panics, and may finish its answers and what it does in the background when the server stops. Preflights are answered for it; any other `OPTIONS` needs credentials like the rest.
+As on Deno, a function goes on when its caller leaves, has `UMBER_FUNCTIONS_TIMEOUT` to begin its answer, answers `500`, `WORKER_ERROR` when it panics, and may finish its answers and what it does in the background when the server stops. Preflights are answered for it; any other `OPTIONS` needs credentials like the rest.
 
 What to watch for:
 
-- A transaction holds one of `FERRUMBASE_MAX_CONNECTIONS`, which all requests share. It MUST NOT stay open while the function waits for something else, such as another site.
+- A transaction holds one of `UMBER_MAX_CONNECTIONS`, which all requests share. It MUST NOT stay open while the function waits for something else, such as another site.
 - Code that computes or blocks for long MUST go to `tokio::task::spawn_blocking`: other requests share its thread, and nothing stops it after five seconds. Nothing stops it there either, and the process does not end before it, so it MUST end by itself.
 - axum takes bodies of up to 2 MB as `Json`, `Bytes` or `String`; `DefaultBodyLimit` changes that. `Json` also wants the content type to be named, which `request.json()` does not.
-- Work in the background has no limit of 400 seconds. It ends with the server, which waits for it as long as `FERRUMBASE_SHUTDOWN_GRACE` allows, and there is no `beforeunload`.
+- Work in the background has no limit of 400 seconds. It ends with the server, which waits for it as long as `UMBER_SHUTDOWN_GRACE` allows, and there is no `beforeunload`.
 - A WebSocket ends without a word when the server stops, and nothing waits for what its task does but for `wait_until`.
 - A request that does not arrive whole in time gets the function's `504`, not `408`.
 - A state in the `Router` lasts as long as the server, and all requests share it.

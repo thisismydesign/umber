@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates crates/ferrumbase/tests/it/zoo.json: PostgREST's own description of the schema in compat/zoo.
+# Regenerates crates/umber/tests/it/zoo.json: PostgREST's own description of the schema in compat/zoo.
 # Needs TEST_DATABASE_URL and a release build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +10,7 @@ node --input-type=module -e '
   const stack = await start("postgrest", { migrations: "compat/zoo" });
   try {
     const response = await fetch(`${stack.url}/rest/v1/`, { headers: { apikey: stack.secretKey } });
-    writeFileSync("crates/ferrumbase/tests/it/zoo.json", JSON.stringify(await response.json()) + "\n");
+    writeFileSync("crates/umber/tests/it/zoo.json", JSON.stringify(await response.json()) + "\n");
   } finally {
     await stack.stop();
   }

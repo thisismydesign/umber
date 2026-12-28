@@ -191,7 +191,7 @@ where
             body_bytes,
             &api_request.content_media_type,
         )?;
-        // Ferrumbase: only a function takes a body that is one value; a row of
+        // Umber: only a function takes a body that is one value; a row of
         // defaults was written, whatever it said.
         if matches!(payload, Some(postrust_core::api_request::Payload::RawPayload(_)))
             && matches!(
@@ -1330,7 +1330,7 @@ async fn execute_plan<'s, S: State>(
             // Everything for this request runs in one transaction, embedding
             // included, which also means a parent row and its children come
             // from one snapshot rather than from two separate reads.
-            // Ferrumbase: a function's own limits hold for the statement that
+            // Umber: a function's own limits hold for the statement that
             // calls it only if they are set before.
             let own: &[_] = match db_plan {
                 DbActionPlan::Call { call, .. } => &call.settings,
@@ -1883,7 +1883,7 @@ async fn describe_schema<S: State>(
 
 /// Begin a transaction and make it the caller's.
 ///
-/// Ferrumbase: with what the function it calls sets for itself, in `own`.
+/// Umber: with what the function it calls sets for itself, in `own`.
 async fn begin_as_caller<'s, S: State>(
     state: &'s S,
     api_request: &ApiRequest,
@@ -2905,7 +2905,7 @@ fn mutation_status(
     })
 }
 
-/// Ferrumbase: a column under a name that this file takes for its own would be
+/// Umber: a column under a name that this file takes for its own would be
 /// left out of the answer.
 fn refuse_our_names(
     api_request: &postrust_core::api_request::ApiRequest,
@@ -2937,7 +2937,7 @@ fn refuse_our_names(
     match named.chain(every.filter(|_| all)).map(String::as_str).find(is_taken) {
         Some(name) => Err(postrust_core::plan::refusal(
             "0A000",
-            format!("{name} beside an embedded resource, or in what a write returns, is not supported by Ferrumbase"),
+            format!("{name} beside an embedded resource, or in what a write returns, is not supported by Umber"),
         )),
         None => Ok(()),
     }

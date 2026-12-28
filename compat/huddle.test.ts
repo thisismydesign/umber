@@ -29,24 +29,24 @@ let bo: Page;
 const problems: string[] = [];
 
 const make = ["keys", "signing"];
-const signing = execFileSync(join(root, "target/release/ferrumbase"), make).toString();
+const signing = execFileSync(join(root, "target/release/umber"), make).toString();
 const huddle = (env: Record<string, string> = {}, options: Options = {}) =>
   start("native", {
     ...options,
     binary: join(root, "target/release/huddle"),
-    migrate: join(root, "target/release/ferrumbase"),
+    migrate: join(root, "target/release/umber"),
     migrations: join(root, "examples/huddle/migrations"),
     env: {
-      FERRUMBASE_ENABLE_SIGNUP: "true",
-      FERRUMBASE_ENABLE_ANONYMOUS: "true",
-      FERRUMBASE_HOOK_CUSTOM_ACCESS_TOKEN: "pg-functions://postgres/public/name_in_token",
-      FERRUMBASE_JWT_KEYS: signing,
-      FERRUMBASE_MFA_RECOVERY_CODES_ENROLL: "true",
-      FERRUMBASE_MFA_RECOVERY_CODES_VERIFY: "true",
-      FERRUMBASE_ENCRYPTION_KEYS: ENCRYPTION_KEYS,
-      FERRUMBASE_OAUTH_SERVER_ENABLED: "true",
-      FERRUMBASE_OAUTH_SERVER_AUTHORIZATION_PATH: "/consent",
-      FERRUMBASE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION: "true",
+      UMBER_ENABLE_SIGNUP: "true",
+      UMBER_ENABLE_ANONYMOUS: "true",
+      UMBER_HOOK_CUSTOM_ACCESS_TOKEN: "pg-functions://postgres/public/name_in_token",
+      UMBER_JWT_KEYS: signing,
+      UMBER_MFA_RECOVERY_CODES_ENROLL: "true",
+      UMBER_MFA_RECOVERY_CODES_VERIFY: "true",
+      UMBER_ENCRYPTION_KEYS: ENCRYPTION_KEYS,
+      UMBER_OAUTH_SERVER_ENABLED: "true",
+      UMBER_OAUTH_SERVER_AUTHORIZATION_PATH: "/consent",
+      UMBER_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION: "true",
       ...env,
     },
   });
@@ -195,9 +195,9 @@ test("has its photos backed up over S3, each once", async () => {
   const backUp = async () => {
     const env = {
       ...process.env,
-      FERRUMBASE_PUBLIC_URL: stack.url,
-      FERRUMBASE_S3_ACCESS_KEY_ID: S3_KEY.accessKeyId,
-      FERRUMBASE_S3_SECRET_ACCESS_KEY: S3_KEY.secretAccessKey,
+      UMBER_PUBLIC_URL: stack.url,
+      UMBER_S3_ACCESS_KEY_ID: S3_KEY.accessKeyId,
+      UMBER_S3_SECRET_ACCESS_KEY: S3_KEY.secretAccessKey,
     };
     const script = join(root, "examples/huddle/backup.ts");
     const { stdout } = await promisify(execFile)(process.execPath, [script, directory], { env });
@@ -571,8 +571,8 @@ test("lets somebody in with a passkey", async () => {
   const port = await freePort();
   // Browsers have none for an address without a name.
   const site = `http://localhost:${port}`;
-  const env = { FERRUMBASE_PUBLIC_URL: site, FERRUMBASE_SITE_URL: site };
-  const other = await huddle({ ...env, FERRUMBASE_ENABLE_PASSKEYS: "true" }, { port });
+  const env = { UMBER_PUBLIC_URL: site, UMBER_SITE_URL: site };
+  const other = await huddle({ ...env, UMBER_ENABLE_PASSKEYS: "true" }, { port });
   try {
     const eve = await visit("Eve", site);
     const devtools = await eve.context().newCDPSession(eve);
@@ -625,9 +625,9 @@ test("lets somebody in by mail alone", async () => {
   const port = await freePort();
   const site = `http://127.0.0.1:${port}`;
   const mailing = {
-    FERRUMBASE_SITE_URL: site,
-    FERRUMBASE_SMTP_URL: `smtp://127.0.0.1:${mail.port}?tls=none`,
-    FERRUMBASE_MAIL_FROM: "Huddle <huddle@example.test>",
+    UMBER_SITE_URL: site,
+    UMBER_SMTP_URL: `smtp://127.0.0.1:${mail.port}?tls=none`,
+    UMBER_MAIL_FROM: "Huddle <huddle@example.test>",
   };
   const other = await huddle(mailing, { port });
   try {
@@ -686,12 +686,12 @@ test("lets somebody in whom another provider knows", async () => {
   const site = `http://127.0.0.1:${port}`;
   const other = await huddle(
     {
-      FERRUMBASE_SITE_URL: site,
-      FERRUMBASE_ENABLE_MANUAL_LINKING: "true",
-      FERRUMBASE_OAUTH_PROVIDERS: "github",
-      FERRUMBASE_OAUTH_GITHUB_CLIENT_ID: CLIENT,
-      FERRUMBASE_OAUTH_GITHUB_CLIENT_SECRET: SECRET,
-      FERRUMBASE_OAUTH_GITHUB_URL: `${provider.url}/github`,
+      UMBER_SITE_URL: site,
+      UMBER_ENABLE_MANUAL_LINKING: "true",
+      UMBER_OAUTH_PROVIDERS: "github",
+      UMBER_OAUTH_GITHUB_CLIENT_ID: CLIENT,
+      UMBER_OAUTH_GITHUB_CLIENT_SECRET: SECRET,
+      UMBER_OAUTH_GITHUB_URL: `${provider.url}/github`,
     },
     { port },
   );
@@ -734,7 +734,7 @@ test("lets another application read somebody's lists, once they agree", async ()
   const port = await freePort();
   const site = `http://127.0.0.1:${port}`;
   const home = await freePort();
-  const other = await huddle({ FERRUMBASE_SITE_URL: `http://127.0.0.1:${home}` }, { port: home });
+  const other = await huddle({ UMBER_SITE_URL: `http://127.0.0.1:${home}` }, { port: home });
   const env = { ...process.env, PORT: String(port) };
   const script = join(root, "examples/huddle/postcard.ts");
   const postcard = spawn(process.execPath, [script, other.url], {
@@ -788,7 +788,7 @@ test("lets another application read somebody's lists, once they agree", async ()
 test("has the types of its database", async () => {
   const env = { ...process.env, ADMIN_DATABASE_URL: stack.databaseUrl };
   const types = ["gen", "types", "typescript"];
-  const { stdout } = await run(join(root, "target/release/ferrumbase"), types, { env });
+  const { stdout } = await run(join(root, "target/release/umber"), types, { env });
   const file = join(root, "examples/huddle/supabase/database.types.ts");
   const current = await format(stdout, { ...(await resolveConfig(file)), parser: "typescript" });
   if (process.env.RECORD) await writeFile(file, current);

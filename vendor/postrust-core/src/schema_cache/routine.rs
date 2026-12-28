@@ -30,7 +30,7 @@ pub struct Routine {
     pub isolation_level: Option<String>,
     /// Function-level GUC settings
     ///
-    /// Ferrumbase: those that only count for a statement or transaction that
+    /// Umber: those that only count for a statement or transaction that
     /// begins with them, so not when the function sets them for itself.
     pub settings: Vec<(String, String)>,
     /// Whether this is a procedure (vs function)

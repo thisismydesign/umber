@@ -18,25 +18,25 @@
     "concurrency": 16
   },
   "targets": {
-    "ferrumbase": {
+    "umber": {
       "startSeconds": 2.1,
       "idle": {
-        "ferrumbase": 17.8,
+        "umber": 17.8,
         "deno": 0,
         "postgres": 66.3
       },
       "peak": {
-        "ferrumbase": 117,
+        "umber": 117,
         "deno": 106,
         "postgres": 159.1
       },
       "download": {
-        "ferrumbase": 6,
+        "umber": 6,
         "deno": 29.4,
         "postgres": 159.7
       },
       "installed": {
-        "ferrumbase": 18.7,
+        "umber": 18.7,
         "deno": 91.6,
         "postgres": 450.4
       },
@@ -193,22 +193,22 @@
         }
       }
     },
-    "ferrumbase_basic": {
+    "umber_basic": {
       "startSeconds": 1.7,
       "idle": {
-        "ferrumbase": 18.6,
+        "umber": 18.6,
         "postgres": 61.1
       },
       "peak": {
-        "ferrumbase": 47.1,
+        "umber": 47.1,
         "postgres": 155
       },
       "download": {
-        "ferrumbase": 6,
+        "umber": 6,
         "postgres": 159.7
       },
       "installed": {
-        "ferrumbase": 18.7,
+        "umber": 18.7,
         "postgres": 450.4
       },
       "load": {

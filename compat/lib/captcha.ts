@@ -28,7 +28,7 @@ export type Captcha = {
 
 /** Takes any token that begins with `good`, once. */
 export async function startCaptcha(): Promise<Captcha> {
-  const directory = mkdtempSync(join(tmpdir(), "ferrumbase-captcha-"));
+  const directory = mkdtempSync(join(tmpdir(), "umber-captcha-"));
   const [key, cert] = [join(directory, "key.pem"), join(directory, "cert.pem")];
   const names = Object.values(SITES).map((site) => `DNS:${new URL(site).host}`);
   execFileSync(

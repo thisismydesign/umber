@@ -1,6 +1,6 @@
 [package]
 name = "huddle"
-description = "Shared task lists: a small application that uses what Ferrumbase offers"
+description = "Shared task lists: a small application that uses what Umber offers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ publish = false
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
-ferrumbase.workspace = true
+umber.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -19,7 +19,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
-ferrumbase-testing.workspace = true
+umber-testing.workspace = true
 
 [lints]
 workspace = true

@@ -58,7 +58,7 @@ export type AuthSettings = {
   };
   /** Whatever only one of them needs. */
   gotrue?: Record<string, string>;
-  ferrumbase?: Record<string, string>;
+  umber?: Record<string, string>;
 };
 
 type Services = {
@@ -93,7 +93,7 @@ const pairs = (all: Record<string, string>, between: string) =>
 const hookAt = (name: string, kind: "postgres" | "http", at: Services) =>
   kind === "http" ? `${at.hooks.url}/${name}` : `pg-functions://postgres/public/${name}`;
 
-function ferrumbase(
+function umber(
   {
     signup,
     mail,
@@ -111,56 +111,56 @@ function ferrumbase(
   at: Services,
 ) {
   const env: Record<string, string> = {
-    FERRUMBASE_ENABLE_SIGNUP: String(signup ?? false),
-    FERRUMBASE_ENABLE_ANONYMOUS: String(anonymous ?? false),
-    FERRUMBASE_SECURE_PASSWORD_CHANGE: String(securePasswordChange ?? false),
-    FERRUMBASE_MFA_TOTP_ENROLL: String(totp?.enroll ?? true),
-    FERRUMBASE_MFA_TOTP_VERIFY: String(totp?.verify ?? true),
-    FERRUMBASE_ENABLE_MANUAL_LINKING: String(linking ?? false),
-    FERRUMBASE_OAUTH_PROVIDERS: (providers ?? []).join(),
+    UMBER_ENABLE_SIGNUP: String(signup ?? false),
+    UMBER_ENABLE_ANONYMOUS: String(anonymous ?? false),
+    UMBER_SECURE_PASSWORD_CHANGE: String(securePasswordChange ?? false),
+    UMBER_MFA_TOTP_ENROLL: String(totp?.enroll ?? true),
+    UMBER_MFA_TOTP_VERIFY: String(totp?.verify ?? true),
+    UMBER_ENABLE_MANUAL_LINKING: String(linking ?? false),
+    UMBER_OAUTH_PROVIDERS: (providers ?? []).join(),
   };
   for (const provider of providers ?? []) {
-    const name = `FERRUMBASE_OAUTH_${provider.replace(":", "_").toUpperCase()}`;
+    const name = `UMBER_OAUTH_${provider.replace(":", "_").toUpperCase()}`;
     env[`${name}_CLIENT_ID`] = CLIENT;
     env[`${name}_CLIENT_SECRET`] = SECRET;
     env[`${name}_URL`] = `${at.provider.url}/${provider.replace("custom:", "")}`;
   }
   if (sms) {
-    env.FERRUMBASE_SMS_AUTOCONFIRM = String(sms.autoconfirm ?? false);
-    env.FERRUMBASE_SMS_FREQUENCY = String(sms.frequency ?? 1);
-    env.FERRUMBASE_SMS_RATE_LIMIT = String(sms.perHour ?? 1000);
+    env.UMBER_SMS_AUTOCONFIRM = String(sms.autoconfirm ?? false);
+    env.UMBER_SMS_FREQUENCY = String(sms.frequency ?? 1);
+    env.UMBER_SMS_RATE_LIMIT = String(sms.perHour ?? 1000);
     // GoTrue has no such limit.
-    env.FERRUMBASE_SMS_NUMBER_LIMIT = "0";
-    env.FERRUMBASE_SMS_TEST_OTP = pairs(sms.test ?? {}, "=");
-    env.FERRUMBASE_MFA_PHONE_ENROLL = env.FERRUMBASE_MFA_PHONE_VERIFY = String(sms.factor ?? false);
-    if (sms.template) env.FERRUMBASE_SMS_TEMPLATE = sms.template;
+    env.UMBER_SMS_NUMBER_LIMIT = "0";
+    env.UMBER_SMS_TEST_OTP = pairs(sms.test ?? {}, "=");
+    env.UMBER_MFA_PHONE_ENROLL = env.UMBER_MFA_PHONE_VERIFY = String(sms.factor ?? false);
+    if (sms.template) env.UMBER_SMS_TEMPLATE = sms.template;
     if (sms.by) {
-      env.FERRUMBASE_SMS_PROVIDER = sms.by;
-      if (!["messagebird", "textlocal"].includes(sms.by)) env.FERRUMBASE_SMS_ACCOUNT = SMS.account;
-      env.FERRUMBASE_SMS_SECRET = SMS.secret;
-      env.FERRUMBASE_SMS_FROM = SMS.from;
-      env.FERRUMBASE_SMS_URL = at.sms!.url;
+      env.UMBER_SMS_PROVIDER = sms.by;
+      if (!["messagebird", "textlocal"].includes(sms.by)) env.UMBER_SMS_ACCOUNT = SMS.account;
+      env.UMBER_SMS_SECRET = SMS.secret;
+      env.UMBER_SMS_FROM = SMS.from;
+      env.UMBER_SMS_URL = at.sms!.url;
     }
   }
   if (leaks) {
-    env.FERRUMBASE_LEAKED_PASSWORDS = leaks === "closed" ? "fail_closed" : "true";
-    env.FERRUMBASE_LEAKED_PASSWORDS_URL = at.sms!.url;
+    env.UMBER_LEAKED_PASSWORDS = leaks === "closed" ? "fail_closed" : "true";
+    env.UMBER_LEAKED_PASSWORDS_URL = at.sms!.url;
   }
   for (const [name, kind] of Object.entries(hooks ?? {})) {
-    env[`FERRUMBASE_HOOK_${name.toUpperCase()}`] = hookAt(name, kind, at);
-    if (kind === "http") env[`FERRUMBASE_HOOK_${name.toUpperCase()}_SECRETS`] = HOOK_SECRET;
+    env[`UMBER_HOOK_${name.toUpperCase()}`] = hookAt(name, kind, at);
+    if (kind === "http") env[`UMBER_HOOK_${name.toUpperCase()}_SECRETS`] = HOOK_SECRET;
   }
-  if (keys) env.FERRUMBASE_JWT_KEYS = JSON.stringify(keys);
+  if (keys) env.UMBER_JWT_KEYS = JSON.stringify(keys);
   if (mail) {
-    env.FERRUMBASE_SMTP_URL = `smtp://127.0.0.1:${at.mail.port}?tls=none`;
-    env.FERRUMBASE_MAIL_FROM = "Compat Ünit <noreply@example.test>";
-    env.FERRUMBASE_MAIL_AUTOCONFIRM = String(mail.autoconfirm ?? false);
-    env.FERRUMBASE_MAIL_FREQUENCY = String(mail.frequency ?? 1);
-    env.FERRUMBASE_MAIL_RATE_LIMIT = String(mail.perHour ?? 1000);
-    env.FERRUMBASE_MAIL_DOUBLE_CONFIRM = String(mail.doubleConfirm ?? true);
-    if (mail.templates) env.FERRUMBASE_MAIL_TEMPLATES = at.directory;
+    env.UMBER_SMTP_URL = `smtp://127.0.0.1:${at.mail.port}?tls=none`;
+    env.UMBER_MAIL_FROM = "Compat Ünit <noreply@example.test>";
+    env.UMBER_MAIL_AUTOCONFIRM = String(mail.autoconfirm ?? false);
+    env.UMBER_MAIL_FREQUENCY = String(mail.frequency ?? 1);
+    env.UMBER_MAIL_RATE_LIMIT = String(mail.perHour ?? 1000);
+    env.UMBER_MAIL_DOUBLE_CONFIRM = String(mail.doubleConfirm ?? true);
+    if (mail.templates) env.UMBER_MAIL_TEMPLATES = at.directory;
   }
-  return { ...env, ...own.ferrumbase };
+  return { ...env, ...own.umber };
 }
 
 function gotrue(
@@ -307,7 +307,7 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
   for (const backend of ["gotrue_postgrest", "native"] as const) {
     describe(`${name}, ${backend}`, () => {
       const bench = new Bench(backend);
-      const directory = mkdtempSync(join(tmpdir(), "ferrumbase-templates-"));
+      const directory = mkdtempSync(join(tmpdir(), "umber-templates-"));
       let pages: Server;
       before(async () => {
         bench.mail = await startMail();
@@ -336,7 +336,7 @@ export function onBoth(name: string, settings: AuthSettings, tests: (bench: Benc
           ...{ pages: `http://127.0.0.1:${port}`, url: `http://127.0.0.1:${at}` },
         };
         bench.stack = await start(backend, {
-          env: ferrumbase(settings, services),
+          env: umber(settings, services),
           gotrue: gotrue(settings, services),
           jwks: settings.keys && verifying(settings.keys),
           port: at,

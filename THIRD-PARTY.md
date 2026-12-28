@@ -1,10 +1,10 @@
 # What comes from others
 
-Ferrumbase is under the [MIT License](LICENSE). It does what Supabase's services do, and some of its text is theirs or follows theirs closely, so that clients, migrations and people find what they expect. Most of it was rewritten or shortened on the way; none of these projects had a part in that.
+Umber is under the [MIT License](LICENSE). It does what Supabase's services do, and some of its text is theirs or follows theirs closely, so that clients, migrations and people find what they expect. Most of it was rewritten or shortened on the way; none of these projects had a part in that.
 
 | From | What | Where | Licence |
 | --- | --- | --- | --- |
-| [Postrust](https://github.com/postrust/postrust) | Two crates whole, with changes marked `Ferrumbase:` | `vendor/` | MIT |
+| [Postrust](https://github.com/postrust/postrust) | Two crates whole, with changes marked `Umber:` | `vendor/` | MIT |
 | [GoTrue](https://github.com/supabase/auth) | The `auth` schema, as its migrations leave it, and `auth.uid()` and its like; the mails; the words of errors | `sql/auth.sql`, `sql/schemas.sql`, `src/auth/` | MIT |
 | [PostgREST](https://github.com/PostgREST/postgrest) | The words of errors and of the OpenAPI description | `src/rest/` | MIT |
 | [storage-api](https://github.com/supabase/storage) | The shape of the `storage` schema, and the signatures of its functions; the words of errors | `sql/schemas.sql`, `src/storage/` | Apache 2.0 |
@@ -18,7 +18,7 @@ Ferrumbase is under the [MIT License](LICENSE). It does what Supabase's services
 | [pgmq](https://github.com/pgmq/pgmq) | Its types and tables, and its shorter functions | `sql/queues.sql` | PostgreSQL |
 | [pg_cron](https://github.com/citusdata/pg_cron) | Its tables, and the signatures and errors of its functions | `sql/cron.sql` | PostgreSQL |
 
-`sql/` and `src/` are those of `crates/ferrumbase/`. The tests compare with the services themselves and hold some of what those answered.
+`sql/` and `src/` are those of `crates/umber/`. The tests compare with the services themselves and hold some of what those answered.
 
 The crates that are linked into the binary have licences of their own: `scripts/licences.sh` prints them, and a release has them in `LICENCES-OF-CRATES.txt`. Two bring more than their own code:
 

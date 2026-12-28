@@ -1167,7 +1167,7 @@ impl QueryBuilder {
                 frag.push(&format!(" OFFSET {}", tree.root.range.offset));
             }
         } else {
-            // Ferrumbase: plain values have pages too; all of them came.
+            // Umber: plain values have pages too; all of them came.
             if let Some(limit) = plan.range.limit {
                 frag.push(&format!(" LIMIT {limit}"));
             }

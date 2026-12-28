@@ -76,10 +76,10 @@ pub struct CallPlan {
     /// rather than one value of it.
     #[serde(default)]
     pub variadic_params: Vec<String>,
-    /// Ferrumbase: which of the rows, where no read plan says so.
+    /// Umber: which of the rows, where no read plan says so.
     #[serde(default)]
     pub range: crate::api_request::Range,
-    /// Ferrumbase: what the function has set before it is called.
+    /// Umber: what the function has set before it is called.
     #[serde(default)]
     pub settings: Vec<(String, String)>,
 }

@@ -101,7 +101,7 @@ let theirs: string;
 let ours: Stack;
 const recorded: Record<string, (Ask & { answer: Answer })[]> = {};
 after(async () => {
-  const file = join(import.meta.dirname, "../../crates/ferrumbase/tests/it/graphql.json");
+  const file = join(import.meta.dirname, "../../crates/umber/tests/it/graphql.json");
   if (process.env.RECORD) await writeFile(file, `${JSON.stringify(recorded, null, 1)}\n`);
 });
 

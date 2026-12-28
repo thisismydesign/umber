@@ -215,7 +215,7 @@ pub async fn describe_uploads(
 
 /// The description lists every table, so only a secret key may read it.
 pub async fn guard_description(request: Request, next: Next) -> Response {
-    let root = matches!(request.uri().path(), "/rest/v1" | "/rest/v1/");
+    let root = request.uri().path().trim_end_matches('/') == "/rest/v1";
     if root && request.extensions().get() != Some(&KeyRole::Service) {
         return refuse(
             "Access to schema is forbidden",

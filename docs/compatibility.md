@@ -50,7 +50,7 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Embedding along foreign keys and computed relationships, inner joins, spreads, filters and order inside | yes |
 | Functions by `POST` and `GET`, defaults, overloads, variadics, filters on their rows | yes |
 | PostgREST's error codes and statuses; PostgreSQL's errors in its own words | yes |
-| OpenAPI 2 description, equal to PostgREST's | yes |
+| OpenAPI 2 description, as PostgREST's | yes |
 | Schema reload when the schema changes, or on `notify pgrst` | yes |
 | Aggregates | refused, as Supabase's default has it, unless `pgrst.db_aggregates_enabled` is on |
 | `alter role authenticator set pgrst.…`: `db_pre_request`, `db_max_rows`, `db_aggregates_enabled`, `db_extra_search_path` | yes; `db_pre_request` goes before GraphQL and the description too. With any other REST answers `501`, naming it |
@@ -197,9 +197,10 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.
 - A request holds at most 50 MiB for REST, 3 MiB for `/pg`, as there, and 2 MiB for Auth and GraphQL.
 - PostgreSQL's JIT is off for every connection of the server, whatever the database or role sets, since `statement_timeout` does not end it. Sums over millions of rows take 10 to 50% longer.
-- Decimals come with zeros up to four places, `4.5000` for `4.50`, and whole floats as `-2.0`. They are the same JSON numbers.
-- CSV writes timestamps, lists and objects as JSON does, not as PostgreSQL does. A list written so cannot be read back by PostgreSQL. A decimal loses the zeros at its end: `12.50` is `12.5`. Without rows it is empty, not a line break.
-- A function that returns one value runs, then answers `406` when asked for CSV; PostgREST answers the value.
+- Whole floats come as `-2.0`, the same JSON number.
+- CSV quotes a value only where it has to; PostgREST also one with a space, a bracket or a backslash, which it doubles. Embedded resources are written without spaces. Without rows it is empty, not a line break. CSV that a function writes itself loses a line break at its end.
+- An exposed schema that does not exist has nothing in it; PostgREST then answers nothing at all.
+- The REST API's description names PostgREST 16.1 as its version, not 16.5, and leaves out a column that no API role may use.
 - An upsert takes the right to read the primary key, also when `on_conflict` names other columns.
 - A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).
 - `in` works on a column that holds a list, and quotes within a quoted value of `or` need no backslash; PostgREST refuses both.
@@ -210,8 +211,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - `is.null` on an embedded resource of which only `count` is selected finds the rows that have none; PostgREST finds that a count is always there.
 - A value with a NUL in it is refused, and in a name it is a `503`; PostgREST cuts it off there. Columns named `pgrst_join_…`, `pgrst_where_…`, `pgrst_order_…`, `pgrst_spread_…`, `pgrst_location_…`, `pgrst_parent_row` or `pgrst_inserted` are refused beside an embedded resource and in what a write returns. A write with an empty `select=` answers whole rows, PostgREST the key.
 - `!inner` with a page of its own keeps the rows whose page is empty.
-- JSON within CSV is written without spaces.
-- Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token. Status and code agree.
+- Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token, other names for a type. Status and code agree.
 - `response.headers` and `response.status` count for nothing in what GraphQL calls, and a role's `default_transaction_isolation` only for REST.
 - GraphQL shows the schemas in `FERRUMBASE_SCHEMAS`, not those on a search path.
 - A GraphQL request is refused when it asks for too much: 10,000 fields, 500 collections and records, 1.6 MB of SQL, or so much of each as adds up to that, also by repeating fragments and variables. So is one with a query of more than 200 kB, more than 100,000 values, or 65,535 in one change, fragments that lead to others 100 times over, or an answer of more than 32 MB. Depth ends at 32 on both.

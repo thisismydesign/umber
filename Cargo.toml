@@ -43,9 +43,9 @@ moxcms = { version = "0.8", default-features = false }
 percent-encoding = "2"
 quick-xml = "0.43"
 # Exact, since a minor release may change what a request is answered; see docs/technical.md before moving.
-postrust-auth = "=4.0.1"
-postrust-core = { version = "=4.0.1", features = ["compat-key-order"] }
-postrust-engine = "=4.0.1"
+postrust-auth = "=5.1.0"
+postrust-core = { version = "=5.1.0", features = ["compat-key-order"] }
+postrust-engine = "=5.1.0"
 qrcodegen = "1"
 rand = "0.10"
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
@@ -79,7 +79,6 @@ webp = { version = "0.3", default-features = false }
 [patch.crates-io]
 postrust-core = { path = "vendor/postrust-core" }
 postrust-engine = { path = "vendor/postrust-engine" }
-postrust-sql = { path = "vendor/postrust-sql" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

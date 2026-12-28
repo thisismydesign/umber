@@ -46,31 +46,17 @@ client ── /auth/v1 ──────┐
   Separate programs would each bring the runtime, TLS and the database driver again.
 - **Deno beside the server, not V8 in it.** Embedding a JavaScript engine would make the binary some ten times larger for those who have no Edge Functions. A process per function takes some 41 MiB while somebody calls and nothing otherwise, and the operating system and Deno's permissions keep it apart. Each listens on loopback and answers only requests with a secret it shares with the server.
 - **Functions in Rust are part of the server.** All they lack beside Deno is walls, and code of the project's own needs none. A program for each would keep a crash apart, but takes a protocol and a crate for its other side; WebAssembly would have walls too, but adds a large runtime to every binary and shuts out much of what Rust is wanted for, such as sqlx. Both kinds of function pass one check of credentials, and a handler runs in a task of its own, so that it does what the same function on Deno would when its caller leaves, it panics or the server stops.
-- **Postrust answers REST.** [Postrust](https://github.com/postrust/postrust) is a PostgREST in Rust whose engine takes a request and gives a response, with the database, schema and settings supplied by its host. That is the half worth not writing: a parser, a planner and an embedding compiler. Weighed at 4.0.1:
+- **Postrust answers REST.** [Postrust](https://github.com/postrust/postrust) is a PostgREST in Rust whose engine takes a request and gives a response, with the database, schema and settings supplied by its host. That is the half worth not writing: a parser, a planner and an embedding compiler. Weighed at 5.1.0:
   - *Compatibility* — its own replay of PostgREST's suite agrees on 99%. `compat/differential.test.ts` checks what matters here against PostgREST 16.5; what it found is adapted in `rest/mod.rs` or listed in `docs/compatibility.md`.
-  - *Missing* — PostgREST's OpenAPI document, which `rest/openapi.rs` makes, equal to the original for the schema in `compat/zoo`.
   - *Security* — role and claims are set per transaction, values are bound. `like` patterns, JSON keys and values of types in other schemas are quoted into the statement instead; the escaping was read, and the differential test tries to break it. No `unsafe`.
-  - *Patched* — `vendor/` has three of its crates as published, with what they get wrong and a host cannot put right mended where it goes wrong. Each place says `Ferrumbase:`. `git diff --no-index` against the registry's copy shows all of it:
-    - a filter on a write is read as its column's type, as on a read; times, enums, lists and floats found nothing before;
-    - a plain insert returns no key, which would take the right to read;
-    - where an embedded resource narrows or orders the rows, order and page are taken after that, of what tables, functions and writes return; the order was PostgreSQL's to lose before, and pages came out wrong;
-    - rows are ordered by the column, not by what is selected under its name; an enum sorted by its letters, and a list by its length;
-    - `time with time zone` and `real` are written by PostgreSQL; the one came back as null, the other with digits it does not have;
-    - a write whose `select` names what is related is carried out also where the rows are not asked for;
-    - what an embedded resource joins on comes out of the query beside what was selected, under names of our own (`pgrst_join_…`), so it does not matter how the key is rendered, renamed or cast; what a condition asks of columns comes the same way (`pgrst_where_…`) where it also asks after a resource;
-    - only `is.null` asks after an embedded resource; any other operator on its name was dropped, and all rows came;
-    - a column of an embedded resource is cast and reached into as asked, which was ignored;
-    - a type is named so that it is found from any schema, in quotes if need be, for writes; filters leave such a type to PostgreSQL, by a literal in place of a parameter, since its schema may not be the caller's to use;
-    - parameters are counted by where they stand in the statement, not by looking for `$1` in it, which changed values and names that held one: a write could find another row;
-    - a query with an empty part, such as `?id=eq.1&`, is read;
+  - *Patched* — `vendor/` has two of its crates as published, with what they get wrong and a host cannot put right mended where it goes wrong. Each place says `Ferrumbase:`. `git diff --no-index` against the registry's copy shows all of it:
     - of two `select`s the first counts, and a body whose type cannot be read is refused; a row in `text/plain` became one of defaults;
     - a function that returns plain values has pages too, and refuses a column to select, filter or order by, all of which it passed over;
     - what a function sets for itself of time, cost and isolation holds for the call, and all that a role sets, not its time limit alone;
-    - a column under one of the names of our own is refused where it would be left out;
-    - a function that returns rows of a table whose name needs quotes, or of a type that is no table, returned nulls for what it could not decode.
+    - a column under one of the engine's own names is refused where it could be left out.
     A release that has these ends the copy; a new version is copied and patched again.
   - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly. `FERRUMBASE_REST_URL` puts PostgREST back without another change.
-  - *Footprint* — 1.8 MB of binary.
+  - *Footprint* — 1.8 MB of binary, at 4.0.1.
 
 - **GraphQL without the extension.** pg_graphql has to be compiled into PostgreSQL's machine, which rules out most managed ones and `postgres:17`. Here a request becomes SQL in the server, and the role that asks runs it. `compat/graphql` compares the answers with pg_graphql's. It adds 0.9 MB of binary, of which the parser, `graphql-parser`, pg_graphql's own, is 0.15.
   - *One statement* — a query is one, however deep, so it sees one state of the database and one `statement_timeout` holds for all of it. Mutations run in turn, in one transaction.

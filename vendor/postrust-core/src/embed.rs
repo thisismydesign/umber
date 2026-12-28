@@ -155,11 +155,21 @@ impl EmbedJunction {
     }
 }
 
-/// Ferrumbase: what a column that a relationship joins on is carried as. By its
-/// place in the table: a name with ours before it may be longer than one can be.
-pub fn join_name(table: Option<&Table>, column: &str) -> String {
-    let place = table.and_then(|table| table.get_column(column)).map_or(0, |column| column.position);
-    format!("{}{place}", crate::query::JOIN_PREFIX)
+/// The name a column that relationships join on is carried out of the parent's
+/// query by. A long one goes by its hash, since PostgreSQL cuts a name off at 63
+/// bytes, and what is cut off may be what tells two apart.
+pub fn join_name(column: &str) -> String {
+    let prefix = crate::query::JOIN_PREFIX;
+    if column.len() <= 63 - prefix.len() {
+        return format!("{prefix}{column}");
+    }
+    // FNV-1a, which is the same in every build.
+    let hash = column
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{prefix}{hash:016x}")
 }
 
 impl EmbedPlan {
@@ -273,15 +283,22 @@ impl EmbedPlan {
         })
     }
 
-    /// Ferrumbase: the same relationship to rows that come out of a query with
-    /// what they join on under names of our own, so that it does not matter how
-    /// the request has the column rendered, or what else it calls by its name.
-    pub fn carried(mut self, parent: Option<&Table>) -> Self {
-        let carry = |column: &mut String| *column = join_name(parent, column);
+    /// The same relationship to a parent that is a query, which carries what it
+    /// is joined on by [`join_name`].
+    ///
+    /// The query's own columns are the client's to choose: one may be cast,
+    /// rendered as JSON, or go by the name of another, and none of those
+    /// compares as the column does.
+    pub fn carried(mut self) -> Self {
+        let carry = |column: &mut String| *column = join_name(column);
         carry(&mut self.local_column);
-        self.columns.iter_mut().for_each(|(local, _)| carry(local));
+        for (local, _) in &mut self.columns {
+            carry(local);
+        }
         if let Some(junction) = &mut self.junction {
-            junction.parent_columns.iter_mut().for_each(|(local, _)| carry(local));
+            for (local, _) in &mut junction.parent_columns {
+                carry(local);
+            }
         }
         self
     }
@@ -430,8 +447,8 @@ impl EmbedPlan {
     /// this again. Only the caller knows the shape of its own selection tree, so
     /// the recursion lives there and the SQL assembly lives here.
     ///
-    /// What is done with those rows is the caller's: [`embed_expression`]
-    /// renders them as JSON, [`aggregate_expression`] summarises them.
+    /// What is done with those rows is the caller's: [`Self::embed_expression`]
+    /// renders them as JSON, [`Self::aggregate_expression`] summarises them.
     #[allow(clippy::too_many_arguments)] // one parameter per SQL clause
     pub fn correlated_rows(
         &self,
@@ -557,7 +574,7 @@ impl EmbedPlan {
 
     /// A correlated subselect that yields this relationship as one JSON column.
     ///
-    /// The rows come from [`correlated_rows`]; this decides how they are
+    /// The rows come from [`Self::correlated_rows`]; this decides how they are
     /// rendered -- an array for a to-many relationship, one object or null for
     /// a to-one.
     #[allow(clippy::too_many_arguments)] // one parameter per SQL clause

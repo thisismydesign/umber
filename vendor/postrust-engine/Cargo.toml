@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.94"
 name = "postrust-engine"
-version = "4.0.1"
+version = "5.1.0"
 authors = ["Bhanu Pratap Chaudhary"]
 build = false
 autolib = false
@@ -52,17 +52,21 @@ version = "1"
 version = "0.1"
 
 [dependencies.postrust-auth]
-version = "4.0.1"
+version = "5.1.0"
 
 [dependencies.postrust-core]
-version = "4.0.1"
+version = "5.1.0"
 default-features = false
 
 [dependencies.postrust-response]
-version = "4.0.1"
+version = "5.1.0"
 
 [dependencies.postrust-sql]
-version = "4.0.1"
+version = "5.1.0"
+
+[dependencies.serde]
+version = "1.0"
+features = ["derive"]
 
 [dependencies.serde_json]
 version = "1.0"

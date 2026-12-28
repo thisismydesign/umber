@@ -31,7 +31,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [patch.crates-io]
 postrust-core = { git = "https://github.com/thisismydesign/ferrumbase" }
 postrust-engine = { git = "https://github.com/thisismydesign/ferrumbase" }
-postrust-sql = { git = "https://github.com/thisismydesign/ferrumbase" }
 ```
 
 ```rust

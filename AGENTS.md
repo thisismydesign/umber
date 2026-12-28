@@ -19,7 +19,7 @@ crates/ferrumbase-testing/  the harness those tests and the examples share
 examples/                   applications on the library; anything about one application belongs here
 compat/                     black-box tests in TypeScript with the real client, run against Supabase and every backend
 bench/                      footprint and speed next to Supabase
-vendor/                     Three of Postrust's crates, patched; see docs/technical.md. Other changes there SHOULD NOT be made
+vendor/                     Two of Postrust's crates, patched; see docs/technical.md. Other changes there SHOULD NOT be made
 scripts/                    coverage gate, reference service binaries, generators
 ```
 

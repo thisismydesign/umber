@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.94"
 name = "postrust-core"
-version = "4.0.1"
+version = "5.1.0"
 authors = ["Bhanu Pratap Chaudhary"]
 build = false
 autolib = false
@@ -39,7 +39,6 @@ compat-key-order = ["serde_json/preserve_order"]
 default = ["sqlx"]
 pg-socket = [
     "dep:tokio-postgres",
-    "dep:bigdecimal",
     "dep:uuid",
 ]
 sqlx = ["dep:sqlx"]
@@ -50,10 +49,6 @@ path = "src/lib.rs"
 
 [dependencies.async-trait]
 version = "0.1"
-
-[dependencies.bigdecimal]
-version = "0.4"
-optional = true
 
 [dependencies.bytes]
 version = "1.9"
@@ -83,7 +78,7 @@ version = "7.1"
 version = "2.3"
 
 [dependencies.postrust-sql]
-version = "4.0.1"
+version = "5.1.0"
 
 [dependencies.serde]
 version = "1.0"

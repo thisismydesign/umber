@@ -674,6 +674,14 @@ pub async fn update(
     .bind(&phone)
     .execute(&mut *tx)
     .await?;
+    // A code that went to the number before is good for nothing any more.
+    sqlx::query(
+        "delete from auth.mfa_challenges where factor_id = $1 and verified_at is null and $2",
+    )
+    .bind(factor.id)
+    .bind(phone.is_some())
+    .execute(&mut *tx)
+    .await?;
     let traits = json!({
         "user_id": user.id, "factor_id": factor.id, "factor_type": factor.factor_type,
     });

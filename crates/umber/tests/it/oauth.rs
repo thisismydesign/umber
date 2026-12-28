@@ -1085,10 +1085,32 @@ async fn accepts_an_invitation() {
     assert_eq!((&bob["id"], &bob["user_metadata"]["team"]), (&id, &json!(null)));
     assert_ne!(bob["id"], member["id"]);
     assert!(bob["email_confirmed_at"].is_string());
+    // The mail showed it, though the provider does not.
+    let shown = [&bob["user_metadata"], &bob["identities"][0]["identity_data"]];
+    assert!(shown.iter().all(|claims| claims["email_verified"] == true));
+
+    let (id, state, _) = invite("cat@x.test").await;
+    let phone = "update auth.users set phone = '15550001', phone_confirmed_at = now() where id =";
+    app.database.run(&format!("{phone} '{}'", id.as_str().unwrap())).await;
+    acme.vouch("cat", json!({}));
+    let cat = user(&app, &back(&app, &state).await).await;
+    assert!(cat["email_confirmed_at"].is_string() && cat["phone"] == "15550001");
     let noted = "select payload->'traits'->>'provider' from auth.audit_log_entries
-                 where payload->>'action' = 'invite_accepted'";
+                 where payload->>'action' = 'invite_accepted' limit 1";
     assert_eq!(app.database.scalar(noted).await, "google");
     assert_eq!(back(&app, &late).await["error_code"], "invite_not_found");
+}
+
+#[tokio::test]
+async fn slows_down_guessing_an_invitation() {
+    let acme = Acme::open().await;
+    let app = app(&acme, |config| config.auth_rules.verify_rate_limit = Some(1)).await;
+    let guess = async || {
+        let path = "/auth/v1/authorize?provider=google&invite_token=x";
+        app.call("GET", path).header("x-forwarded-for", "10.0.0.1").send().await.status.as_u16()
+    };
+    assert_eq!((guess().await, guess().await), (404, 429));
+    assert_eq!(leave(&app, "google", "").await["client_id"], "client");
 }
 
 #[test]

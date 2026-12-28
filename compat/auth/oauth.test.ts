@@ -282,7 +282,8 @@ onBoth(
       assert.ok(user.email_confirmed_at);
       assert.deepEqual(names(user), ["github"]);
       assert.deepEqual(user.app_metadata, { provider: "github", providers: ["github"] });
-      assert.deepEqual([user.user_metadata.team, user.user_metadata.user_name], [undefined, "gil"]);
+      const { team, user_name, email_verified } = user.user_metadata;
+      assert.deepEqual([team, user_name, email_verified], [undefined, "gil", true]);
       assert.equal(claims(told.access_token).amr[0].method, "oauth");
 
       const spent = `${bench.stack.url}/auth/v1/authorize?provider=github&invite_token=${invite_token}`;

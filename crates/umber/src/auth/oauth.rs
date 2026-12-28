@@ -101,6 +101,7 @@ impl Auth {
         asked: &[(String, String)],
         return_to: &str,
         target: Option<&SignedIn>,
+        device: &Device,
     ) -> Result<String, AuthError> {
         let given = |name: &str| {
             let pair = asked.iter().find(|(known, _)| known == name);
@@ -109,6 +110,8 @@ impl Auth {
         let (provider, web) = self.provider(given("provider"))?;
         let invitation = Some(given("invite_token")).filter(|token| !token.is_empty());
         if let Some(token) = invitation {
+            // The answer tells whether it is one.
+            self.limit_verify(device.address)?;
             let mut tx = self.pool.begin().await?;
             let invited = self.open_token(&mut tx, "invite", &[token]).await?;
             // It is only spent on the way back.
@@ -418,21 +421,23 @@ pub fn in_fragment(address: &str, told: &Told) -> String {
 
 pub async fn authorize(
     State(auth): Shared,
+    device: Device,
     ReturnTo(return_to): ReturnTo,
     Query(asked): Asked,
 ) -> Result<Response, AuthError> {
-    Ok(found(&auth.depart(&asked, &return_to, None).await?))
+    Ok(found(&auth.depart(&asked, &return_to, None, &device).await?))
 }
 
 /// The same for somebody signed in, who adds a provider to their account.
 pub async fn link(
     State(auth): Shared,
     signed_in: SignedIn,
+    device: Device,
     ReturnTo(return_to): ReturnTo,
     Query(asked): Asked,
 ) -> Result<Response, AuthError> {
     auth.may_link(&signed_in)?;
-    let url = auth.depart(&asked, &return_to, Some(&signed_in)).await?;
+    let url = auth.depart(&asked, &return_to, Some(&signed_in), &device).await?;
     let stays = asked.iter().any(|(name, value)| name == "skip_http_redirect" && value == "true");
     Ok(if stays { Json(json!({ "url": url })).into_response() } else { found(&url) })
 }

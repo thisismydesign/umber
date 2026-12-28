@@ -286,11 +286,11 @@ impl Auth {
         let new = user.add_identity(db, provider, profile).await?;
         self.linked(db, user, new, provider, profile, device).await?;
         self.note(db, Actor::User(user), action, json!({ "provider": provider.name })).await?;
+        user.merge_metadata(db, None, Some(&profile.claims)).await?;
         if !user.email.is_empty() && user.confirmed_at.is_none() {
             user.hand_over(db, provider, profile).await?;
             user.confirm_email(db).await?;
         }
-        user.merge_metadata(db, None, Some(&profile.claims)).await?;
         user.update_providers(db).await?;
         user.reload(db).await
     }
@@ -319,7 +319,18 @@ impl Auth {
             return Err(taken(" to another user"));
         }
         user.forget_tokens(db).await?;
-        self.receive(db, &user, "invite_accepted", provider, profile, device).await
+        let user = self.receive(db, &user, "invite_accepted", provider, profile, device).await?;
+        // They may have been let in by phone before.
+        user.confirm_email(db).await?;
+        sqlx::query(
+            "update auth.identities set identity_data = identity_data || '{\"email_verified\": true}'
+             where user_id = $1 and email = $2",
+        )
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut *db)
+        .await?;
+        user.reload(db).await
     }
 
     async fn admit_newcomer(

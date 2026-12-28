@@ -469,7 +469,12 @@ async fn keeps_an_account_by_phone_through_its_changes() {
     let number = async |phone: &str| {
         app.call("PUT", &path).key(SECRET_KEY).json(json!({ "phone": phone })).send().await
     };
+    let challenge = "insert into auth.mfa_challenges (id, factor_id, created_at, ip_address)
+                     select gen_random_uuid(), id, now(), '10.0.0.1' from auth.mfa_factors";
+    app.database.run(challenge).await;
     assert_eq!(number("+15550900002").await.json()["phone"], "15550900002");
+    // Only the one that went to the other factor is left.
+    assert_eq!(app.database.scalar("select count(*) from auth.mfa_challenges").await, json!(1));
     let taken = refused(422, "mfa_verified_factor_exists");
     assert_eq!(refusal(&number("15550900001").await), taken);
     assert_eq!(refusal(&number("x").await), refused(400, "validation_failed"));

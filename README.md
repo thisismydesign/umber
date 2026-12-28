@@ -66,4 +66,4 @@ See [`docs/deploy.md`](docs/deploy.md) to deploy or to [move from Supabase](docs
 
 ## License
 
-[MIT](LICENSE). [What comes from others](THIRD-PARTY.md) names whose texts and code are in it.
+[MIT](LICENSE)

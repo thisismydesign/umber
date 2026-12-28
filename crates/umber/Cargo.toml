@@ -10,7 +10,7 @@ repository.workspace = true
 readme = "../../README.md"
 keywords = ["supabase", "postgrest", "postgres", "backend", "auth"]
 categories = ["web-programming::http-server", "database"]
-include = ["/src", "/sql", "/LICENSE", "/THIRD-PARTY.md"]
+include = ["/src", "/sql", "/LICENSE"]
 
 [lib]
 name = "umber"

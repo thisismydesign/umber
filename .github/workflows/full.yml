@@ -33,7 +33,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: scripts/clean-machine.sh target/release/umber
       - run: |
-          mkdir release && cp target/release/umber LICENSE THIRD-PARTY.md release/
+          mkdir release && cp target/release/umber LICENSE release/
           scripts/licences.sh > release/LICENCES-OF-CRATES.txt
       - uses: actions/upload-artifact@v7
         with:

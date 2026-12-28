@@ -13,7 +13,7 @@ use ring::hmac;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use umber::sqlx::{self, AssertSqlSafe, Connection, PgConnection};
-use umber::{AuthHooks, Config, Sms};
+use umber::{AccountNotices, AuthHooks, Config, Sms};
 use umber_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY};
 
 const PASSWORD: &str = "a long password";
@@ -415,7 +415,11 @@ async fn takes_only_answers_it_can_read() {
 #[tokio::test]
 async fn sends_both_codes_of_a_change_through_the_hook() {
     let ears = Ears::open().await;
-    let app = app(&ears, &["SEND_EMAIL"], |_| {}).await;
+    let app = app(&ears, &["SEND_EMAIL"], |config| {
+        let mail = config.mail.as_mut().unwrap();
+        (mail.notices, mail.rate_limit) = (AccountNotices::parse("all").unwrap(), 2);
+    })
+    .await;
     app.context.create_user("ada@x.test", PASSWORD).await.unwrap();
     let session = app.context.mint_session("ada@x.test").await.unwrap();
     let change = json!({ "email": "bob@x.test" });
@@ -437,6 +441,18 @@ async fn sends_both_codes_of_a_change_through_the_hook() {
         assert_eq!(post(&app, "/verify", body).await.status, StatusCode::OK);
     }
     assert_eq!(count(&app, "auth.users where email = 'bob@x.test'").await, 1);
+    let (_, _, heard) = ears.heard("send_email").pop().unwrap();
+    let data = &heard["email_data"];
+    assert_eq!(
+        (&data["email_action_type"], &data["old_email"], &heard["user"]["email"]),
+        (&json!("email_changed_notification"), &json!("ada@x.test"), &json!("bob@x.test"))
+    );
+    // One too many for this hour.
+    let session = app.context.mint_session("bob@x.test").await.unwrap();
+    let change = json!({ "password": "another password" });
+    let call = app.call("PUT", "/auth/v1/user").token(&session.access_token).json(change);
+    assert_eq!(call.send().await.status, StatusCode::OK);
+    assert_eq!(ears.heard("send_email").len(), 2);
 }
 
 #[tokio::test]

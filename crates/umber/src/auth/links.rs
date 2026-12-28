@@ -282,9 +282,10 @@ impl Auth {
         let (opened, before) = self.settle(device, spend).await?;
         if kind == "email_change" && !before.email.is_empty() && !matches!(opened, Opened::Half) {
             let notice = Notice::Email { old: &before.email };
-            if let Ok(now) = self.again(&before).await {
-                self.notify(&now, &before.email, notice, device).await;
-            }
+            let mut known = before.clone();
+            known.email.clone_from(&before.new_email);
+            let now = self.again(&before).await.unwrap_or(known);
+            self.notify(&now, &before.email, notice, device).await;
         }
         Ok(opened)
     }

@@ -258,7 +258,7 @@ Auth can ask before it goes on, as on Supabase: `UMBER_HOOK_CUSTOM_ACCESS_TOKEN`
 
 An address needs the system's CA certificates, which `postgres:17` does not have, also when it is on this machine.
 
-What they are told and answer is [Supabase's](https://supabase.com/docs/guides/auth/auth-hooks). One that fails, is late or answers something else stops what it was asked about, so nobody signs in while the hook for tokens is down. `send_email` takes the place of `UMBER_SMTP_URL`; the limits on mail stay. The hook for passwords is asked only for accounts there are, so the time it takes tells whether there is one.
+What they are told and answer is [Supabase's](https://supabase.com/docs/guides/auth/auth-hooks). One that fails, is late or answers something else stops what it was asked about, so nobody signs in while the hook for tokens is down. Only `after_user_created` comes too late for that: whoever signs up gets its error, and has their account. `send_email` takes the place of `UMBER_SMTP_URL`; the limits on mail stay. The hook for passwords is asked only for accounts there are, so the time it takes tells whether there is one.
 
 ## Edge Functions
 

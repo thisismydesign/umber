@@ -8,11 +8,15 @@ use axum::http::{Request, Response, header};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::{BodyExt, Full, Limited};
+use hyper_rustls::builderstates::WantsSchemes;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use rustls::pki_types::CertificateDer;
 use serde_json::Value;
+
+use crate::background::trusting;
 
 /// Somebody is waiting for the page.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -26,9 +30,19 @@ impl Web {
     pub fn new() -> std::io::Result<Self> {
         #[expect(deprecated, reason = "the database and the mail server are reached with it too")]
         let ring = rustls::crypto::ring::default_provider();
-        let connector = HttpsConnectorBuilder::new().with_provider_and_native_roots(ring)?;
-        let connector = connector.https_or_http();
-        Ok(Self(Client::builder(TokioExecutor::new()).build(connector.enable_http1().build())))
+        Ok(Self::with(HttpsConnectorBuilder::new().with_provider_and_native_roots(ring)?))
+    }
+
+    /// Trusts these as well. Without any at all, every certificate is refused.
+    pub fn trusting(certificates: &[CertificateDer<'static>]) -> Self {
+        let mut roots = rustls_native_certs::load_native_certs().certs;
+        roots.extend_from_slice(certificates);
+        Self::with(HttpsConnectorBuilder::new().with_tls_config(trusting(roots)))
+    }
+
+    fn with(connector: HttpsConnectorBuilder<WantsSchemes>) -> Self {
+        let connector = connector.https_or_http().enable_http1().build();
+        Self(Client::builder(TokioExecutor::new()).build(connector))
     }
 
     /// Whatever the answer is, once it begins. Callers MUST bound the time.

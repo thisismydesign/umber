@@ -1,8 +1,9 @@
 //! Who else vouches for people, how each is asked, and what it says of them.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use serde_json::Value;
+use rustls::pki_types::CertificateDer;
+use serde_json::{Map, Value};
 use url::Url;
 
 use super::oidc::{Known, Refused};
@@ -14,7 +15,9 @@ use crate::config::ConfigError;
 #[derive(Clone, Default)]
 pub struct OAuthProviders {
     all: Vec<Arc<Provider>>,
-    web: Option<Web>,
+    /// Made when it is first needed, unless there are any.
+    web: Arc<OnceLock<Web>>,
+    trusted: Vec<CertificateDer<'static>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +50,8 @@ pub enum Kind {
     Zoom,
     /// Any other that speaks OpenID Connect.
     Oidc,
+    /// Any other that does not.
+    OAuth2,
 }
 
 /// Where a provider is, and what it wants.
@@ -273,6 +278,25 @@ pub struct Provider {
     /// People without an address may sign in too.
     pub email_optional: bool,
     pub(super) known: Mutex<Known>,
+    pub(super) own: Option<Own>,
+}
+
+/// What an administrator said of one they added. Addresses are empty for one that speaks OpenID Connect.
+pub struct Own {
+    pub authorize: String,
+    pub token: String,
+    pub userinfo: String,
+    pub discovery: Option<String>,
+    pub scopes: Vec<String>,
+    pub takes_challenge: bool,
+    /// What people are told by, and which of its claims that is, or what it always is.
+    pub mapping: Map<String, Value>,
+    /// Claims to keep as they are.
+    pub keeps: Vec<String>,
+    /// What it is asked with, always.
+    pub sends: Vec<(String, String)>,
+    pub enabled: bool,
+    pub skips_nonce: bool,
 }
 
 const NAMES: &str = "UMBER_OAUTH_PROVIDERS";
@@ -335,22 +359,34 @@ impl OAuthProviders {
                 api,
                 email_optional,
                 known: Mutex::default(),
+                own: None,
                 name,
             }));
         }
-        let web = if all.is_empty() { None } else { Some(Web::new()) };
-        let web = web.transpose().map_err(|e| invalid(format!("no certificates to trust: {e}")))?;
-        Ok(Self { all, web })
+        let providers = Self { all, ..Self::default() };
+        if !providers.all.is_empty() {
+            let web = Web::new().map_err(|e| invalid(format!("no certificates to trust: {e}")))?;
+            providers.web.get_or_init(|| web);
+        }
+        Ok(providers)
+    }
+
+    /// Has them believed with these certificates too, beside those the machine trusts.
+    pub fn trusting(self, certificates: Vec<CertificateDer<'static>>) -> Self {
+        Self { web: Arc::default(), trusted: certificates, ..self }
+    }
+
+    pub(super) fn web(&self) -> Web {
+        self.web.get_or_init(|| Web::trusting(&self.trusted)).clone()
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.all.iter().map(|provider| provider.name.as_str())
     }
 
-    pub fn find(&self, name: &str) -> Option<(&Arc<Provider>, &Web)> {
+    pub fn find(&self, name: &str) -> Option<&Arc<Provider>> {
         let name = name.to_lowercase();
-        let provider = self.all.iter().find(|provider| provider.name.to_lowercase() == name)?;
-        Some((provider, self.web.as_ref()?))
+        self.all.iter().find(|provider| provider.name.to_lowercase() == name)
     }
 }
 
@@ -367,6 +403,27 @@ impl Provider {
             api: String::new(),
             email_optional: true,
             known: Mutex::default(),
+            own: None,
+        }
+    }
+
+    pub fn added(
+        name: String,
+        issuer: &str,
+        clients: Vec<String>,
+        secret: String,
+        email_optional: bool,
+        own: Own,
+    ) -> Self {
+        Self {
+            kind: if issuer.is_empty() { Kind::OAuth2 } else { Kind::Oidc },
+            url: issuer.trim_end_matches('/').into(),
+            name,
+            clients,
+            secret,
+            email_optional,
+            own: Some(own),
+            ..Self::web3()
         }
     }
 }
@@ -392,6 +449,10 @@ impl Provider {
         }
     }
 
+    pub fn is_enabled(&self) -> bool {
+        self.own.as_ref().is_none_or(|own| own.enabled)
+    }
+
     /// Whether ID tokens of its may be traded for a session.
     pub fn issues_tokens(&self) -> bool {
         use Kind::*;
@@ -412,6 +473,9 @@ impl Provider {
     /// Whether it takes a challenge, and holds this server to it.
     pub fn takes_challenge(&self) -> bool {
         use Kind::*;
+        if let Some(own) = &self.own {
+            return own.takes_challenge;
+        }
         !matches!(
             self.kind,
             Apple
@@ -435,8 +499,10 @@ impl Provider {
 
     /// What is asked for, with the `scopes` an application adds.
     pub fn scope(&self, scopes: &str) -> String {
-        let mut wanted = match self.kind {
-            Kind::Oidc if !scopes.is_empty() => vec!["openid"],
+        let mut wanted = match (self.kind, &self.own) {
+            (Kind::Oidc, _) if !scopes.is_empty() => vec!["openid"],
+            (Kind::OAuth2, _) if !scopes.is_empty() => vec![],
+            (_, Some(own)) => own.scopes.iter().map(String::as_str).collect(),
             _ => self.place.scopes.to_vec(),
         };
         for scope in scopes.split([',', ' ']).filter(|scope| !scope.is_empty()) {
@@ -457,9 +523,10 @@ impl Provider {
         web: &Web,
         scope: &str,
         asked: &[(String, String)],
-        own: &[(&str, &str)],
+        ours: &[(&str, &str)],
     ) -> Result<String, Refused> {
-        let address = match self.place.authorize {
+        let own = self.own.as_ref().map(|own| own.authorize.as_str());
+        let address = match own.unwrap_or(self.place.authorize) {
             "" => self.discover(web).await?.authorize.clone(),
             known => self.at(known),
         };
@@ -470,7 +537,7 @@ impl Provider {
             .append_pair("client_id", &self.clients[0])
             .append_pair("response_type", "code")
             .extend_pairs((!scope.is_empty()).then_some(("scope", scope)))
-            .extend_pairs(own);
+            .extend_pairs(ours);
         if self.kind == Kind::Apple {
             url.query_pairs_mut().append_pair("response_mode", "form_post");
         }
@@ -486,7 +553,8 @@ impl Provider {
         verifier: &str,
         redirect_uri: &str,
     ) -> Result<Tokens, Problem> {
-        let (url, basic) = match self.place.token {
+        let own = self.own.as_ref().map(|own| own.token.as_str());
+        let (url, basic) = match own.unwrap_or(self.place.token) {
             "" => {
                 let issuer = self.discover(web).await.map_err(|e| e.to_string())?;
                 (issuer.token.clone(), issuer.basic)
@@ -502,10 +570,17 @@ impl Provider {
             form.push(("code_verifier", verifier));
         }
         let (id, secret) = (self.clients[0].as_str(), self.secret.as_str());
-        if !basic {
-            form.extend([("client_id", id), ("client_secret", secret)]);
+        let mut told = Err(String::new());
+        // Nobody said how this one wants it.
+        let unsure = self.kind == Kind::OAuth2;
+        if basic || unsure {
+            told = web.post(&url, &form, Some((id, secret))).await;
         }
-        let told = web.post(&url, &form, basic.then_some((id, secret))).await?;
+        if !basic && told.is_err() {
+            form.extend([("client_id", id), ("client_secret", secret)]);
+            told = web.post(&url, &form, None).await;
+        }
+        let told = told?;
         let access = text(&told["access_token"]);
         if access.is_empty() {
             // GitHub says so with a 200.

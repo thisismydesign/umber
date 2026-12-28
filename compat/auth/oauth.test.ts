@@ -1,10 +1,10 @@
 // Signing in with other providers, all of which one server here plays.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { type Bench, onBoth, refusal } from "../lib/auth.ts";
 import { claims } from "../lib/claims.ts";
-import type { Person } from "../lib/provider.ts";
+import { CLIENT, type Person, SECRET } from "../lib/provider.ts";
 
 const password = "a long password";
 const BUILT_IN = ["github", "gitlab", "discord", "facebook", "keycloak", "azure"];
@@ -618,6 +618,178 @@ onBoth(
       const { user } = (await db.auth.getUser()).data;
       assert.equal(user!.email, email);
       assert.deepEqual(names(user!), ["email", "custom:acme"]);
+    });
+  },
+);
+
+/** Public, so nobody looks it up, and nobody is asked. */
+const FAR = "https://93.184.216.34";
+
+onBoth(
+  "providers an administrator adds",
+  { signup: true, linking: true, mail: { frequency: 0 } },
+  (bench) => {
+    const providers = () => bench.admin.customProviders;
+    const plain = (identifier: string) => ({
+      ...{ provider_type: "oauth2" as const, identifier, name: "Plain" },
+      ...{ client_id: CLIENT, client_secret: SECRET, scopes: ["who"] },
+      authorization_url: `${FAR}/authorize`,
+      token_url: `${FAR}/token`,
+      userinfo_url: `${FAR}/userinfo`,
+    });
+    /** Every address has to be `https` and public, which a test's is not. */
+    const move = async (identifier: string, own: Record<string, string>) => {
+      const set = Object.keys(own).map((column, nth) => `${column} = $${nth + 2}`);
+      const change = `update auth.custom_oauth_providers set updated_at = now(), ${set}`;
+      await bench.sql(`${change} where identifier = $1`, identifier, ...Object.values(own));
+    };
+    before(async () => {
+      for (const field of ["authorization_url", "token_url", "userinfo_url", "oidc_issuer"])
+        await bench.sql(
+          `alter table auth.custom_oauth_providers drop constraint custom_oauth_providers_${field}_https`,
+        );
+    });
+
+    test("are kept, changed and taken away", async () => {
+      const { data, error } = await providers().createProvider(plain("custom:kept"));
+      assert.equal(error, null);
+      const { id, created_at, updated_at, ...rest } = data!;
+      assert.ok(id && Date.parse(created_at) && Date.parse(updated_at));
+      const { client_secret, ...told } = plain("custom:kept");
+      const usual = {
+        ...{ acceptable_client_ids: [], custom_claims_allowlist: [], attribute_mapping: {} },
+        ...{ authorization_params: {}, pkce_enabled: true, enabled: true },
+        ...{ email_optional: false, skip_nonce_check: false },
+      };
+      assert.deepEqual(rest, { ...told, ...usual });
+      assert.deepEqual((await providers().getProvider("custom:kept")).data, data);
+      const again = await providers().createProvider(plain("custom:kept"));
+      assert.deepEqual(refusal(again.error), [400, "conflict"]);
+
+      const change = { name: "Other", enabled: false, scopes: [], attribute_mapping: { slug: 1 } };
+      const changed = await providers().updateProvider("custom:kept", change);
+      const { updated_at: later, ...now } = changed.data!;
+      assert.deepEqual(now, { ...told, ...usual, id, created_at, ...change });
+      assert.ok(later > updated_at);
+
+      const all = async (type?: "oauth2" | "oidc") => {
+        const { data } = await providers().listProviders(type && { type });
+        return data.providers.map(({ identifier }) => identifier);
+      };
+      assert.ok((await all()).includes("custom:kept"));
+      assert.ok((await all("oauth2")).includes("custom:kept"));
+      assert.ok(!(await all("oidc")).includes("custom:kept"));
+      const odd = await providers().listProviders({ type: "x" as "oidc" });
+      assert.deepEqual(refusal(odd.error), [400, "validation_failed"]);
+
+      assert.equal((await providers().deleteProvider("custom:kept")).error, null);
+      for (const { error } of [
+        await providers().getProvider("custom:kept"),
+        await providers().updateProvider("custom:kept", {}),
+        await providers().deleteProvider("custom:kept"),
+      ])
+        assert.deepEqual(refusal(error), [404, "custom_provider_not_found"]);
+    });
+
+    test("have to be what they say", async () => {
+      const whole = plain("custom:odd");
+      const openid = {
+        ...{ provider_type: "oidc" as const, identifier: "custom:odd", name: "Odd" },
+        ...{ client_id: CLIENT, client_secret: SECRET, issuer: FAR },
+      };
+      for (const [params, message] of [
+        [{ ...whole, provider_type: "saml" }, "provider_type must be either 'oauth2' or 'oidc'"],
+        [{ ...whole, identifier: "" }, "identifier is required"],
+        [{ ...whole, identifier: "odd" }, "identifier must start with 'custom:' prefix, e.g. 'custom:odd'"], // prettier-ignore
+        [{ ...whole, name: "" }, "name is required"],
+        [{ ...whole, client_id: "" }, "client_id is required"],
+        [{ ...whole, client_secret: "" }, "client_secret is required"],
+        [{ ...whole, token_url: "" }, "token_url is required for OAuth2 providers"],
+        [{ ...openid, issuer: "" }, "issuer is required for OIDC providers"],
+        [{ ...whole, token_url: "http://93.184.216.34" }, "URL must use HTTPS"],
+        [{ ...openid, issuer: "http://93.184.216.34" }, "URL must use HTTPS"],
+        [{ ...whole, authorization_params: { state: "x" } }, "Cannot override reserved OAuth parameter: state"], // prettier-ignore
+        [{ ...whole, authorization_params: { a: 1 } }, 'Authorization parameter "a" must be a string'], // prettier-ignore
+        [{ ...whole, attribute_mapping: { role: "x" } }, "Cannot map to protected system field: role"], // prettier-ignore
+        [{ ...whole, custom_claims_allowlist: [" "] }, "custom_claims_allowlist entries must be non-empty strings"], // prettier-ignore
+      ] as const) {
+        const { error } = await providers().createProvider(params as typeof whole);
+        assert.deepEqual([...refusal(error), error!.message], [400, "validation_failed", message]);
+      }
+      const { error } = await bench.client().auth.admin.customProviders.listProviders();
+      assert.ok([401, 403].includes(error!.status!));
+    });
+
+    test("sign people in with OAuth 2", async () => {
+      const provider = "custom:plain";
+      const { error } = await providers().createProvider({
+        ...plain(provider),
+        custom_claims_allowlist: ["groups", "nothing"],
+        attribute_mapping: { full_name: "name", slug: "nickname", locale: "none", website: 7 },
+        authorization_params: { audience: "us", prompt: "consent" },
+      });
+      assert.equal(error, null);
+      const own = `${bench.provider.url}/plain`;
+      await move(provider, {
+        ...{ authorization_url: `${own}/authorize`, token_url: `${own}/token` },
+        userinfo_url: `${own}/userinfo`,
+      });
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const { told, user } = await enter(bench, provider, person);
+      assert.match(told.provider_token, /^plain-/);
+      const { asked } = bench.provider;
+      assert.deepEqual([asked.get("scope"), asked.get("audience")], ["who", "us"]);
+      assert.ok(asked.get("code_challenge"));
+      const known = user.identities![0].identity_data!;
+      assert.deepEqual([known.sub, known.email, known.email_verified], [person.id, person.email, true]); // prettier-ignore
+      assert.deepEqual(known.custom_claims, { groups: ["staff"] });
+      assert.equal(known.secret, undefined);
+      assert.deepEqual(user.app_metadata, { provider, providers: [provider] });
+      assert.equal((await enter(bench, provider, person)).user.id, user.id);
+
+      await go(bench, provider, person, undefined, { scopes: "more" });
+      assert.equal(bench.provider.asked.get("scope"), "more");
+      await providers().updateProvider(provider, { pkce_enabled: false });
+      assert.equal((await enter(bench, provider, person)).user.id, user.id);
+      assert.equal(bench.provider.asked.get("code_challenge"), null);
+
+      const response = await bench.post("/token?grant_type=id_token", { provider, id_token: "x" });
+      assert.deepEqual([response.status, response.body.error_code], [400, "validation_failed"]);
+      await providers().updateProvider(provider, { enabled: false });
+      const off = await fetch(`${bench.stack.url}/auth/v1/authorize?provider=${provider}`);
+      const body: any = await off.json();
+      assert.deepEqual([off.status, body.error_code], [400, "validation_failed"]);
+    });
+
+    test("sign people in with OpenID Connect", async () => {
+      const provider = "custom:own";
+      const insert = `insert into auth.custom_oauth_providers (provider_type, identifier, name, client_id,
+          client_secret, issuer, scopes, acceptable_client_ids, attribute_mapping, custom_claims_allowlist)
+        values ('oidc', $1, 'Own', $2, $3, $4, '{openid,email}', '{phone}', '{"slug":"name"}', '{groups}')`;
+      await bench.sql(insert, provider, CLIENT, SECRET, bench.provider.issuer);
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const grant = (claims: object) =>
+        bench.post("/token?grant_type=id_token", {
+          ...{ provider, id_token: bench.provider.idToken(person, { ...claims }) },
+        });
+      const { user } = (await grant({ aud: "phone" })).body;
+      assert.equal(user.email, person.email);
+      assert.equal((await grant({ aud: "else" })).status, 400);
+      assert.equal((await grant({ nonce: "x" })).body.error_description ?? "", "Passed nonce and nonce in id_token should either both exist or not."); // prettier-ignore
+      await move(provider, { skip_nonce_check: "true" });
+      assert.equal((await grant({ nonce: "x" })).body.user.id, user.id);
+      // GoTrue wants `https` of one it discovers, which a test has no certificate for.
+      if (!bench.onGotrue) {
+        const { user: same } = await enter(bench, provider, person);
+        assert.equal(same.id, user.id);
+        assert.equal(bench.provider.asked.get("scope"), "openid email");
+        const known = same.identities![0].identity_data!;
+        assert.deepEqual([known.sub, known.slug], [person.id, "Gil"]);
+        assert.deepEqual(known.custom_claims, { groups: ["staff"] });
+      }
+      await providers().updateProvider(provider, { enabled: false });
+      const { status, body } = await grant({});
+      assert.deepEqual([status, body.error_code], [400, "provider_disabled"]);
     });
   },
 );

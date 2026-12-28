@@ -352,19 +352,22 @@ impl Sender {
     }
 }
 
-fn tls(trusted: Vec<CertificateDer<'static>>) -> TlsConnector {
+pub fn trusting(trusted: Vec<CertificateDer<'static>>) -> ClientConfig {
     let mut roots = RootCertStore::empty();
     // Without any, every certificate is refused, and the answer says so.
     roots.add_parsable_certificates(trusted);
     // Post-quantum key exchange would take another cryptographic library.
     #[allow(deprecated)]
     let provider = ring::default_provider();
-    let config = ClientConfig::builder_with_provider(Arc::new(provider))
+    ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .expect("the provider has what they need")
         .with_root_certificates(roots)
-        .with_no_client_auth();
-    Arc::new(config).into()
+        .with_no_client_auth()
+}
+
+fn tls(trusted: Vec<CertificateDer<'static>>) -> TlsConnector {
+    Arc::new(trusting(trusted)).into()
 }
 
 /// Where cloud machines are given credentials of their own: Amazon's, Google's and Alibaba's, beside the link-local ones
@@ -383,7 +386,7 @@ fn gives_credentials(address: IpAddr) -> bool {
 }
 
 /// Such addresses never, and others that are not public only where that is allowed.
-fn may_reach(address: IpAddr, private_addresses: bool) -> bool {
+pub fn may_reach(address: IpAddr, private_addresses: bool) -> bool {
     let address = address.to_canonical();
     let private = match address {
         IpAddr::V4(it) => {

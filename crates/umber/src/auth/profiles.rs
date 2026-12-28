@@ -260,6 +260,30 @@ impl Profile {
 }
 
 impl Provider {
+    /// Whoever these claims are about, by the names an administrator gave them.
+    pub fn told(&self, claims: Value) -> Profile {
+        let Some(own) = &self.own else { return Profile::of_token(self.kind, &claims) };
+        let mut told = claims.clone();
+        for name in own.keeps.iter().filter(|name| claims.get(*name).is_some()) {
+            let mut kept = told["custom_claims"].as_object().cloned().unwrap_or_default();
+            kept.insert(name.clone(), claims[name].clone());
+            told["custom_claims"] = kept.into();
+        }
+        for (name, source) in &own.mapping {
+            match source.as_str() {
+                Some(source) if claims.get(source).is_none() => {}
+                Some(source) => told[name] = claims[source].clone(),
+                None => told[name] = source.clone(),
+            }
+        }
+        told["sub"] = json!(text(&told["sub"]));
+        // It vouches for the address it calls that, not for another it knows.
+        if !claims["email"].is_null() && claims["email"] != told["email"] {
+            told["email_verified"] = json!(false);
+        }
+        Profile::of_token(self.kind, &told)
+    }
+
     /// Whose tokens these are.
     pub async fn profile(self: &Arc<Self>, web: &Web, tokens: &Tokens) -> Result<Profile, Problem> {
         let bearer = format!("Bearer {}", tokens.access);
@@ -568,9 +592,21 @@ impl Provider {
                 )
             }
             _ => {
-                let token = tokens.told["id_token"].as_str().ok_or("no ID token")?;
-                let claims = self.read(web, token, Some(&tokens.access)).await;
-                Profile::of_token(self.kind, &claims.map_err(|e| e.to_string())?)
+                let claims = match (tokens.told["id_token"].as_str(), &self.own) {
+                    (None, None) => return Err("no ID token".into()),
+                    (Some(token), _) if self.kind != Kind::OAuth2 => {
+                        self.read(web, token, Some(&tokens.access)).await
+                    }
+                    (_, own) => {
+                        let mut at = own.as_ref().map_or(String::new(), |own| own.userinfo.clone());
+                        if at.is_empty() {
+                            let issuer = self.discover(web).await.map_err(|e| e.to_string())?;
+                            at = issuer.userinfo.clone();
+                        }
+                        Ok(web.get(&at, &[("authorization", &bearer)]).await?)
+                    }
+                };
+                self.told(claims.map_err(|e| e.to_string())?)
             }
         };
         if profile.subject.is_empty() { Err("nobody in particular".into()) } else { Ok(profile) }

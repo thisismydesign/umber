@@ -4,6 +4,7 @@ mod apps;
 mod audit;
 mod captcha;
 mod consent;
+mod custom;
 mod error;
 mod factors;
 mod gateways;
@@ -127,6 +128,10 @@ pub struct Auth {
     wallets: Vec<Chain>,
     encryption_keys: EncryptionKeys,
     providers: OAuthProviders,
+    /// Those added since, in use.
+    used: custom::Used,
+    /// Whether they may be on private networks.
+    private_addresses: bool,
     manual_linking: bool,
     hooks: AuthHooks,
     rules: AuthRules,
@@ -198,6 +203,8 @@ impl Auth {
             wallets: config.wallets.clone(),
             encryption_keys: config.encryption_keys.clone(),
             providers: config.oauth_providers.clone(),
+            used: custom::Used::default(),
+            private_addresses: config.net_private_addresses,
             manual_linking: config.enable_manual_linking,
             hooks: config.auth_hooks.clone(),
             rules,
@@ -247,14 +254,15 @@ impl Auth {
                 "/admin/users/{id}/factors/{factor}",
                 delete(factors::delete).put(factors::update),
             )
+            .route("/admin/custom-providers", get(custom::list).post(custom::create))
+            .route(
+                "/admin/custom-providers/{identifier}",
+                get(custom::read).put(custom::update).delete(custom::delete),
+            )
             .route("/admin/audit", get(audit::list))
             .route("/factors", post(factors::enroll))
             .route("/factors/recovery-codes/regenerate", post(recovery::regenerate))
             .route("/factors/recovery-codes/verify", post(recovery::verify));
-        for path in ["/admin/custom-providers", "/admin/custom-providers/{*rest}"] {
-            let refuse = async || AuthError::unsupported("Changing providers while running");
-            router = router.route(path, any(refuse));
-        }
         let applications = Router::new()
             .route("/oauth/authorize", get(consent::authorize))
             .route("/oauth/token", post(consent::token))

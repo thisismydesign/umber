@@ -21,7 +21,6 @@ use super::links::{ReturnTo, with_query};
 use super::notices::Notice;
 use super::oidc::Refused;
 use super::pkce::Challenge;
-use super::profiles::Profile;
 use super::providers::{Kind, Provider};
 use super::sessions::{Device, Issued, OAUTH};
 use super::users::User;
@@ -88,11 +87,19 @@ fn stale(message: &str) -> AuthError {
 }
 
 impl Auth {
-    fn provider(&self, name: &str) -> Result<(&Arc<Provider>, &Web), AuthError> {
-        self.providers.find(name).ok_or_else(|| {
-            let message = format!("Unsupported provider: {name} is not enabled");
-            AuthError::invalid(message)
-        })
+    async fn named(&self, name: &str) -> Result<Option<Arc<Provider>>, AuthError> {
+        match self.providers.find(name) {
+            Some(provider) => Ok(Some(provider.clone())),
+            None => self.added(name).await,
+        }
+    }
+
+    async fn provider(&self, name: &str) -> Result<(Arc<Provider>, Web), AuthError> {
+        let found = self.named(name).await?.filter(|provider| provider.is_enabled());
+        let provider = found.ok_or_else(|| {
+            AuthError::invalid(format!("Unsupported provider: {name} is not enabled"))
+        })?;
+        Ok((provider, self.providers.web()))
     }
 
     /// Where `asked` sends the browser, having noted what it comes back to.
@@ -107,7 +114,8 @@ impl Auth {
             let pair = asked.iter().find(|(known, _)| known == name);
             pair.map(|(_, value)| value.as_str()).unwrap_or_default()
         };
-        let (provider, web) = self.provider(given("provider"))?;
+        let (provider, web) = self.provider(given("provider")).await?;
+        let web = &web;
         let invitation = Some(given("invite_token")).filter(|token| !token.is_empty());
         if let Some(token) = invitation {
             // The answer tells whether it is one.
@@ -136,7 +144,8 @@ impl Auth {
             own.extend([("code_challenge", shown.as_str()), ("code_challenge_method", "S256")]);
         }
         let others = asked.iter().filter(|(name, _)| !OURS.contains(&name.to_lowercase().as_str()));
-        let mut others: Vec<_> = others.cloned().collect();
+        let sent = provider.own.iter().flat_map(|own| &own.sends);
+        let mut others: Vec<_> = sent.chain(others).cloned().collect();
         for (name, _) in &mut others {
             // WorkOS has a parameter of a name that is ours.
             if name == "workos_provider" {
@@ -147,9 +156,11 @@ impl Auth {
         let mut seen = HashSet::new();
         others.retain(|(name, _)| seen.insert(name.clone()));
         // The first takes the place of what is asked for by default, the second adds to it.
-        let scope = match given("scope") {
-            "" => provider.scope(given("scopes")),
-            scope => scope.into(),
+        let always = others.extract_if(.., |(name, _)| name == "scope").next();
+        let scope = match (always, given("scope")) {
+            (Some((_, scope)), _) => scope,
+            (None, "") => provider.scope(given("scopes")),
+            (None, scope) => scope.into(),
         };
         let sent = if provider.kind == Kind::Twitter {
             let back = format!("{redirect_uri}?state={state}");
@@ -239,7 +250,8 @@ impl Auth {
         given: &HashMap<String, String>,
         device: &Device,
     ) -> Result<String, AuthError> {
-        let (provider, web) = self.provider(&flow.provider)?;
+        let (provider, web) = self.provider(&flow.provider).await?;
+        let (provider, web) = (&provider, &web);
         let signed = provider.kind == Kind::Twitter;
         let code = given.get(if signed { "oauth_verifier" } else { "code" });
         let code = code.filter(|code| !code.is_empty()).ok_or_else(|| {
@@ -339,10 +351,15 @@ impl Auth {
             self.may_link(&signed_in)?;
             target = Some(signed_in);
         }
-        let found = self.providers.find(name).filter(|(provider, _)| provider.issues_tokens());
-        let (provider, web) = found.ok_or_else(|| {
+        let found = self.named(name).await?.filter(|provider| provider.issues_tokens());
+        let provider = &found.ok_or_else(|| {
             AuthError::invalid(format!("Custom OIDC provider {name:?} not allowed"))
         })?;
+        if !provider.is_enabled() {
+            let message = format!("Custom provider {name:?} is disabled");
+            return Err(AuthError::new(StatusCode::BAD_REQUEST, "provider_disabled", message));
+        }
+        let web = &self.providers.web();
         let claims = provider.read(web, token, given("access_token")).await;
         let claims = claims.map_err(|refused| match refused {
             Refused::Token(problem) => {
@@ -355,7 +372,8 @@ impl Auth {
             other => AuthError::grant(other.to_string()),
         })?;
         // Facebook does not hash it as the others have the application do.
-        if provider.kind != Kind::Facebook {
+        let skips = provider.own.as_ref().is_some_and(|own| own.skips_nonce);
+        if provider.kind != Kind::Facebook && !skips {
             let hashed = claims["nonce"].as_str().filter(|nonce| !nonce.is_empty());
             match (given("nonce"), hashed) {
                 (None, None) => {}
@@ -374,7 +392,7 @@ impl Auth {
                 }
             }
         }
-        let profile = Profile::of_token(provider.kind, &claims);
+        let profile = provider.told(claims);
         let account = target.as_ref().map(|signed_in| signed_in.user.id);
         let whose = account.map_or(Whose::TheirOwn, Whose::Account);
         let open = || async {

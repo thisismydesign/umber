@@ -28,6 +28,7 @@ const RETRY: Duration = Duration::from_secs(10);
 pub struct Issuer {
     pub authorize: String,
     pub token: String,
+    pub userinfo: String,
     /// Wants the secret in a header.
     pub basic: bool,
     name: String,
@@ -160,7 +161,9 @@ impl Provider {
 
     async fn describe(&self, web: &Web) -> Result<Issuer, String> {
         let from = self.issued_by();
-        let told = web.get(&format!("{from}/.well-known/openid-configuration"), &[]).await?;
+        let elsewhere = self.own.as_ref().and_then(|own| own.discovery.clone());
+        let at = elsewhere.unwrap_or_else(|| format!("{from}/.well-known/openid-configuration"));
+        let told = web.get(&at, &[]).await?;
         let text = |field: &str| {
             let text = told[field].as_str().map(str::to_owned);
             text.ok_or_else(|| format!("{from} names no {field}"))
@@ -177,6 +180,7 @@ impl Provider {
             // Facebook, which is not asked for these, leaves them out.
             authorize: text("authorization_endpoint").unwrap_or_default(),
             token: text("token_endpoint").unwrap_or_default(),
+            userinfo: text("userinfo_endpoint").unwrap_or_default(),
             // LinkedIn says nothing of it, and knows only the other way.
             basic: !posts && self.kind != Kind::LinkedInOidc,
             keys: keys(web, &text("jwks_uri")?).await?,

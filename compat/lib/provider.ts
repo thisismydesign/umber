@@ -15,9 +15,10 @@ export type Person = {
 export const CLIENT = "a-client";
 export const SECRET = "a client's secret";
 
-/** Below these paths; `acme` is any OpenID issuer. */
+/** Below these paths; `acme` is any OpenID issuer, `plain` any other. */
 const AUTHORIZE: Record<string, string> = {
   acme: "/acme/authorize",
+  plain: "/plain/authorize",
   bitbucket: "/bitbucket/site/oauth2/authorize",
   figma: "/figma/oauth",
   fly: "/fly/oauth/authorize",
@@ -42,6 +43,7 @@ const AUTHORIZE: Record<string, string> = {
 };
 const TOKEN: Record<string, string> = {
   acme: "/acme/token",
+  plain: "/plain/token",
   bitbucket: "/bitbucket/site/oauth2/access_token",
   figma: "/figma/v1/oauth/token",
   fly: "/fly/oauth/token",
@@ -88,6 +90,7 @@ export async function startProvider() {
     const all = {
       ...{ iss: issuer(name), aud: CLIENT, sub, name: called, email, iat: now, exp: now + 300 },
       ...{ email_verified, ...(name === "azure" && { xms_edov: email_verified }) },
+      ...(name === "acme" && { groups: ["staff"] }),
       ...claims,
     };
     const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -231,6 +234,8 @@ export async function startProvider() {
         return { id, username: name, discriminator: "0007", global_name: `${name}!`, avatar: "a_1", email, verified }; // prettier-ignore
       case "/facebook/me":
         return { id, email, first_name: name, last_name: "Smith", name, picture: { data: { url: `${url}/${id}.png` } } }; // prettier-ignore
+      case "/plain/userinfo":
+        return { sub: id, name, nickname: "G", email, email_verified: verified, groups: ["staff"], secret: "x" }; // prettier-ignore
       case "/keycloak/protocol/openid-connect/userinfo":
         return { sub: id, name, email, email_verified: verified, groups: ["staff"] };
     }

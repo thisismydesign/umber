@@ -129,7 +129,7 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_CAPTCHA_SECRET` | required with it | The secret key the provider gives a server |
 | `UMBER_CAPTCHA_URL` | the provider's | Where tokens are checked, for one that speaks the same |
 | `UMBER_WALLETS` |  | `ethereum`, `solana` or both: people may sign in with a wallet of these; see [Wallets](#wallets) |
-| `UMBER_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators in the database, and opens the vault; see [Keys](#keys) |
+| `UMBER_ENCRYPTION_KEYS` | | `id=key,…`: seals the secrets of authenticators and added providers in the database, and opens the vault; see [Keys](#keys) |
 | `UMBER_JWT_KEYS` | | Keys that sign sessions so that others can verify them: JSON, or the path of a file with it; see [Keys](#keys) |
 | `UMBER_HOOK_<NAME>` | | What Auth asks before it goes on; see [Hooks](#hooks) |
 | `UMBER_OAUTH_PROVIDERS` | | Who else people may sign in with, such as `google,github,custom:acme`; see [Providers](#providers) |
@@ -159,7 +159,7 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_MAX_ROWS` | `1000` | Per response; `0` is no limit |
 | `UMBER_MAX_CONNECTIONS` | `10` | Per database role |
 | `UMBER_SHUTDOWN_GRACE` | `30` | Seconds the requests under way, and functions' work in the background, have to finish once the server is asked to stop. It takes no new calls to functions then, and closes once they are done. What stops it SHOULD wait longer; `docker stop` waits 10. Clients that take less than 64 KiB of an answer in five seconds are not waited for |
-| `UMBER_NET_PRIVATE_ADDRESSES` | `true` | Whether `net.http_*` and webhooks may reach this machine and private networks; see [Requests and jobs of the database](#requests-and-jobs-of-the-database) |
+| `UMBER_NET_PRIVATE_ADDRESSES` | `true` | Whether `net.http_*`, webhooks and providers added while it runs may be on this machine and private networks; see [Requests and jobs of the database](#requests-and-jobs-of-the-database) |
 | `UMBER_STORAGE_DIR` | `storage` | Object contents |
 | `UMBER_FILE_SIZE_LIMIT` | 50 MiB | Bytes |
 | `UMBER_RESUMABLE_EXPIRY` | `86400` | Seconds a resumable upload may take before what has arrived is removed |
@@ -206,6 +206,7 @@ With `UMBER_SMTP_URL` set, signing up waits for the address to be confirmed, and
 | `UMBER_OAUTH_<NAME>_URL` | Required for `keycloak`, `https://id.example/realms/<realm>`, and for `custom:`, whose issuer it is. For others an installation of your own, and for `azure` a tenant, `https://login.microsoftonline.com/<tenant>`; without it anyone's, personal accounts too |
 | `UMBER_OAUTH_<NAME>_EMAIL_OPTIONAL` | `true` lets people in who give no address |
 
+- **Without a restart.** `auth.admin.customProviders` adds any other provider that speaks OpenID Connect or OAuth 2, as `custom:<name>`. It has to be reached over `https`. Set `UMBER_ENCRYPTION_KEYS` first, or its secret lies in the database as it is.
 - **Linking.** Nothing ties the way to a provider and back to the browser that left, as with GoTrue. With `UMBER_ENABLE_MANUAL_LINKING`, somebody signed in can begin `linkIdentity`, send the address it gives to another person, and if that person goes there while signed in to the provider, within five minutes, the person's identity joins the sender's account. From then on "Sign in with …" takes that person to an account the sender reads too, unless they had one with the provider before. Leave it off where that matters.
 - Whoever has a provider's word for an address gets the account that has it, if the address was shown to be that account's: by a mail, a provider or an administrator, not by signing up while no mail was sent. Others hear that there is an account. They sign in to it and link, or open a mail such as `resetPasswordForEmail` sends, or an administrator updates them with `email_confirm: true`.
 - Azure's word is its tenant's administrator's: name your tenant, or have the application send the claim `xms_edov`.
@@ -409,7 +410,7 @@ A function in a migration that is `security definer` runs as whoever ran `migrat
   3. Drop the old one and restart.
 - To stop using signing keys, do steps 2 and 3 with the JWT secret as the new key: `{"kty": "oct", "alg": "HS256", "kid": "secret", "k": "…"}`, where `k` is what `printf %s "$UMBER_JWT_SECRET" | base64 -w0 | tr '+/' '-_' | tr -d =` prints. In step 3, unset `UMBER_JWT_KEYS`.
 - A key that is dropped at once, because somebody else has it, takes its access tokens with it. supabase-js refreshes by the clock, not because it is refused: whoever is signed in is refused everywhere until then, up to an hour, unless the application calls `refreshSession()`.
-- `UMBER_ENCRYPTION_KEYS` keeps the secrets of authenticators from whoever gets hold of the database or a backup. A key is 32 random bytes: `openssl rand -base64 32 | tr '+/' '-_' | tr -d =`, under an id of your choice. The first in the list seals, all of them open, and a secret sealed with another is sealed anew when it is next used. Without its key an authenticator is lost, so keep the keys, but not with the backup. They are GoTrue's `GOTRUE_SECURITY_DB_ENCRYPTION_…` keys.
+- `UMBER_ENCRYPTION_KEYS` keeps the secrets of authenticators, and of providers added while it runs, from whoever gets hold of the database or a backup. A key is 32 random bytes: `openssl rand -base64 32 | tr '+/' '-_' | tr -d =`, under an id of your choice. The first in the list seals, all of them open, and a secret sealed with another is sealed anew when it is next used. Without its key an authenticator is lost and a provider needs its secret again, so keep the keys, but not with the backup. They are GoTrue's `GOTRUE_SECURITY_DB_ENCRYPTION_…` keys.
 
 - The same keys open the vault (`vault.create_secret`, `vault.decrypted_secrets`), by way of others derived from them. The server gives those to its own connections, by a way that no log shows. Whoever can run SQL there could read them, but not the sealed secrets without the rights to those. Without the variable nothing is kept there. The vault needs `pgcrypto` in the schema `extensions`; `migrate` says so where it is in another. After a change of keys, `vault.update_secret` seals a secret with the first; what is left with an old one no longer opens once that is removed. A migration that creates a secret has it in plain text, and so has the ledger of migrations in the database.
 

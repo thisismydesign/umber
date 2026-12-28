@@ -17,6 +17,7 @@ use crate::bootstrap::CRON_ROLE;
 use crate::config::Config;
 use crate::db;
 use crate::notices::Notices;
+pub use net::{may_reach, trusting};
 
 /// Ends when the last clone is dropped.
 #[derive(Clone)]

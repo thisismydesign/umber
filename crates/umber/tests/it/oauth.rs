@@ -13,11 +13,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+use rustls::ServerConfig;
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection};
 use tokio::net::{TcpListener, TcpStream};
-use umber::{Config, Mail, OAuthProviders};
+use tokio_rustls::TlsAcceptor;
+use umber::{Config, EncryptionKeys, Mail, OAuthProviders};
 use umber_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY};
 
 use crate::mail::Sink;
@@ -84,6 +87,39 @@ impl Acme {
         tokio::spawn(axum::serve(listener, Router::new().fallback(answer)).into_future());
         acme.describe("", &acme.url, &[&acme.key]);
         acme
+    }
+
+    /// By `https`, as providers have to be that somebody adds, with the certificate to trust it by.
+    async fn secure() -> (Self, CertificateDer<'static>) {
+        let mut acme = Self::open().await;
+        let plain = acme.url.replace("http://", "");
+        let own = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+        let certificate = own.cert.der().clone();
+        let key = PrivatePkcs8KeyDer::from(own.signing_key.serialize_der()).into();
+        #[expect(deprecated, reason = "as the server does")]
+        let ring = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ServerConfig::builder_with_provider(ring)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], key)
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        acme.url = format!("https://localhost:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let acceptor = TlsAcceptor::from(Arc::new(config));
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (acceptor, plain) = (acceptor.clone(), plain.clone());
+                tokio::spawn(async move {
+                    let mut within = TcpStream::connect(plain).await.unwrap();
+                    let mut stream = acceptor.accept(stream).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut within).await;
+                });
+            }
+        });
+        acme.describe("", &acme.url, &[&acme.key]);
+        (acme, certificate)
     }
 
     fn say(&self, path: &str, said: Value) {
@@ -1039,8 +1075,6 @@ async fn sends_a_browser_only_where_it_may_go() {
         let answer = app.call("GET", &format!("/auth/v1/{path}")).send().await;
         assert_eq!(refusal(&answer).1, code);
     }
-    let answer = app.call("POST", "/auth/v1/admin/custom-providers").key(SECRET_KEY).send().await;
-    assert_eq!(refusal(&answer), refused(501, "not_supported"));
     let settings = app.call("GET", "/auth/v1/settings").key(PUBLISHABLE_KEY).send().await.json();
     let external = &settings["external"];
     assert_eq!((&external["custom:acme"], &external["zoom"]), (&json!(true), &json!(true)));
@@ -1573,4 +1607,226 @@ async fn lets_no_phone_vouch_for_an_address() {
     assert_eq!(opened.status, StatusCode::FORBIDDEN);
     acme.vouch("ada", json!({}));
     assert_eq!(go(&app, "google").await["error_code"], "email_exists");
+}
+
+async fn administer(app: &App, method: &str, name: &str, body: Value) -> Answer {
+    let path = format!("/auth/v1/admin/custom-providers{name}");
+    app.call(method, &path).key(SECRET_KEY).json(body).send().await
+}
+
+fn openid(acme: &Acme) -> Value {
+    json!({
+        "provider_type": "oidc", "identifier": "custom:new", "name": "New", "client_id": "client",
+        "client_secret": "secret", "issuer": acme.url,
+    })
+}
+
+fn with(mut body: Value, more: Value) -> Value {
+    body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    body
+}
+
+#[tokio::test]
+async fn adds_an_issuer_while_it_runs() {
+    let (acme, certificate) = Acme::secure().await;
+    let trusting = |config: &mut Config| {
+        config.oauth_providers = OAuthProviders::default().trusting(vec![certificate]);
+        let key = format!("one={}", URL_SAFE_NO_PAD.encode([1; 32]));
+        config.encryption_keys = EncryptionKeys::parse(&key).unwrap();
+    };
+    let app = app(&acme, trusting).await;
+    let create = async |more: Value| administer(&app, "POST", "", with(openid(&acme), more)).await;
+    let message = async |more: Value| create(more).await.json()["msg"].as_str().unwrap().to_owned();
+    let discovery =
+        format!("OIDC discovery from \"{}/.well-known/openid-configuration\"", acme.url);
+
+    acme.describe("", "https://else.test", &[&acme.key]);
+    let mismatch = format!("issuer mismatch, expected {:?} got \"https://else.test\"", acme.url);
+    assert_eq!(message(json!({})).await, format!("{discovery} failed: {mismatch}"));
+    acme.say("/.well-known/openid-configuration", json!({ "issuer": acme.url, "jwks_uri": "x" }));
+    let missing = "missing required fields: authorization_endpoint, token_endpoint";
+    assert_eq!(message(json!({})).await, format!("OIDC discovery document is {missing}"));
+    let elsewhere = json!({ "discovery_url": format!("{}/about", acme.url) });
+    assert!(message(elsewhere.clone()).await.ends_with("failed: no discovery document"));
+
+    acme.describe("", &acme.url, &[&acme.key]);
+    let made = create(json!({ "scopes": ["email"], "authorization_url": "https://ignored" })).await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    let made = made.json();
+    assert_eq!(made["scopes"], json!(["openid", "email"]));
+    assert_eq!(made["discovery_document"]["issuer"], json!(acme.url));
+    assert!(made.get("client_secret").is_none() && made.get("authorization_url").is_none());
+    assert_eq!(refusal(&create(json!({})).await), refused(400, "conflict"));
+    let sealed = "select client_secret like '{%' from auth.custom_oauth_providers";
+    assert_eq!(app.database.scalar(sealed).await, json!(true));
+
+    acme.vouch("ada", json!({ "groups": ["staff"], "nick": "A" }));
+    let ada = user(&app, &go(&app, "custom:new").await).await;
+    assert_eq!(ada["app_metadata"]["provider"], "custom:new");
+    assert_eq!(ada["user_metadata"].get("custom_claims"), None);
+    // As it is from then on.
+    let change = json!({
+        "custom_claims_allowlist": ["groups"], "attribute_mapping": { "nickname": "nick" },
+        "discovery_url": elsewhere["discovery_url"], "client_secret": "changed",
+    });
+    let about = acme.said.lock().unwrap()["/.well-known/openid-configuration"].clone();
+    acme.say("/about", about);
+    let changed = administer(&app, "PUT", "/custom:new", change).await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.json());
+    let same = user(&app, &go(&app, "custom:new").await).await;
+    assert_eq!((&same["id"], &same["user_metadata"]["nickname"]), (&ada["id"], &json!("A")));
+    assert_eq!(same["user_metadata"]["custom_claims"], json!({ "groups": ["staff"] }));
+    assert!(acme.heard("/token").pop().unwrap().contains("client_secret=changed"));
+    let renamed = administer(&app, "PUT", "/custom:new", json!({ "issuer": "https://x.invalid" }));
+    assert_eq!(renamed.await.json()["msg"], "Unable to resolve hostname");
+
+    // One that gives no ID token tells whoever has the other.
+    acme.say("/token", json!({ "access_token": "for them" }));
+    let about = json!({
+        "issuer": acme.url, "authorization_endpoint": format!("{}/authorize", acme.url),
+        "token_endpoint": format!("{}/token", acme.url), "jwks_uri": format!("{}/keys", acme.url),
+        "userinfo_endpoint": format!("{}/me", acme.url),
+    });
+    acme.say("/about", about);
+    acme.say("/me", json!({ "sub": "ada", "email": "ada@x.test", "email_verified": true }));
+    let update = administer(&app, "PUT", "/custom:new", elsewhere).await;
+    assert_eq!(update.status, StatusCode::OK);
+    assert_eq!(user(&app, &go(&app, "custom:new").await).await["id"], ada["id"]);
+
+    let grant = async || {
+        let id_token = acme.token("ada", json!({ "nonce": "x" }));
+        let body = json!({ "provider": "custom:new", "id_token": id_token });
+        refusal(&grant(&app, body).await)
+    };
+    assert_eq!(grant().await.0, 400);
+    let skip = administer(&app, "PUT", "/custom:new", json!({ "skip_nonce_check": true })).await;
+    assert_eq!(skip.json()["skip_nonce_check"], true);
+    assert_eq!(grant().await.0, 200);
+    administer(&app, "PUT", "/custom:new", json!({ "enabled": false })).await;
+    assert_eq!(grant().await, refused(400, "provider_disabled"));
+    administer(&app, "PUT", "/custom:new", json!({ "enabled": true })).await;
+
+    // One from before there was a key.
+    let plain =
+        "update auth.custom_oauth_providers set updated_at = now(), client_secret = 'plain'";
+    app.database.run(plain).await;
+    leave(&app, "custom:new", "").await;
+    assert_eq!(app.database.scalar(sealed).await, json!(true));
+
+    let unread = "update auth.custom_oauth_providers set updated_at = now(),
+                    client_secret = replace(client_secret, '\"key_id\":\"one\"', '\"key_id\":\"two\"')";
+    app.database.run(unread).await;
+    let answer = app.call("GET", "/auth/v1/authorize?provider=custom:new").send().await;
+    assert_eq!(refusal(&answer), refused(500, "unexpected_failure"));
+}
+
+#[tokio::test]
+async fn adds_any_other_provider_while_it_runs() {
+    let (acme, certificate) = Acme::secure().await;
+    let trusting = |config: &mut Config| {
+        config.oauth_providers = OAuthProviders::default().trusting(vec![certificate]);
+    };
+    let app = app(&acme, trusting).await;
+    let plain = json!({
+        "provider_type": "oauth2", "identifier": "custom:plain", "name": "Plain", "client_id": "client",
+        "client_secret": "secret", "authorization_url": format!("{}/authorize", acme.url),
+        "token_url": format!("{}/trade", acme.url), "userinfo_url": format!("{}/me", acme.url),
+        "attribute_mapping": { "sub": "id", "email": "mail", "locale": "none", "slug": 7 },
+        "authorization_params": { "scope": "always" }, "jwks_uri": format!("{}/keys", acme.url),
+    });
+    let made = administer(&app, "POST", "", plain.clone()).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.json());
+    assert_eq!(leave(&app, "custom:plain", "&scopes=x").await["scope"], "always");
+    // Asked in the one way and then the other.
+    assert_eq!(go(&app, "custom:plain").await["error_code"], "unexpected_failure");
+    let heard = acme.heard("/trade");
+    assert!(heard[0].starts_with("/trade true ") && heard[1].starts_with("/trade false "));
+    acme.say("/trade", json!({ "access_token": "for them" }));
+    acme.say("/me", json!({ "id": 7, "mail": "ada@x.test", "email_verified": true }));
+    let ada = user(&app, &go(&app, "custom:plain").await).await;
+    let known = &ada["identities"][0]["identity_data"];
+    assert_eq!((&known["sub"], &known["slug"]), (&json!("7"), &json!(7)));
+    assert_eq!(known["email_verified"], true);
+    // It vouches for the other address.
+    acme.say(
+        "/me",
+        json!({ "id": 7, "mail": "eve@x.test", "email": "ada@x.test", "email_verified": true }),
+    );
+    let same = user(&app, &go(&app, "custom:plain").await).await;
+    let known = &same["identities"][0]["identity_data"];
+    assert_eq!((&same["id"], &known["email_verified"]), (&ada["id"], &json!(false)));
+
+    let more = json!({ "scopes": ["a"], "authorization_params": {}, "enabled": true });
+    administer(&app, "PUT", "/custom:plain", more).await;
+    assert_eq!(leave(&app, "custom:plain", "").await["scope"], "a");
+    assert_eq!(leave(&app, "custom:plain", "&scopes=b").await["scope"], "b");
+
+    for (more, message) in [
+        (json!({ "identifier": "custom:Odd" }), "Not allowed: identifier format"),
+        (json!({ "identifier": "custom:x", "name": "x".repeat(101) }), "Not allowed: name length"),
+        (json!({ "provider_type": "x" }), "provider_type must be either 'oauth2' or 'oidc'"),
+        (
+            json!({ "identifier": "x" }),
+            "identifier must start with 'custom:' prefix, e.g. 'custom:x'",
+        ),
+        (json!({ "name": "" }), "name is required"),
+        (json!({ "token_url": null }), "token_url is required for OAuth2 providers"),
+        (
+            json!({ "authorization_params": { "state": "x" } }),
+            "Cannot override reserved OAuth parameter: state",
+        ),
+        (
+            json!({ "authorization_params": { "a": 1 } }),
+            "Authorization parameter \"a\" must be a string",
+        ),
+        (
+            json!({ "attribute_mapping": { "role": "x" } }),
+            "Cannot map to protected system field: role",
+        ),
+        (
+            json!({ "custom_claims_allowlist": [" "] }),
+            "custom_claims_allowlist entries must be non-empty strings",
+        ),
+        (json!({ "token_url": "nowhere" }), "Invalid URL format"),
+        (json!({ "token_url": "http://localhost" }), "URL must use HTTPS"),
+        (
+            json!({ "token_url": "https://169.254.1.1" }),
+            "URL cannot point to an address that is not public",
+        ),
+        (
+            json!({ "token_url": "https://[fe80::1]" }),
+            "URL cannot point to an address that is not public",
+        ),
+    ] {
+        let answer = administer(&app, "POST", "", with(plain.clone(), more)).await;
+        assert_eq!((answer.status.as_u16(), &answer.json()["msg"]), (400, &json!(message)));
+    }
+    let odd = administer(&app, "POST", "", with(plain.clone(), json!({ "scopes": 1 }))).await;
+    assert_eq!(refusal(&odd), refused(400, "bad_json"));
+    let odd = with(plain, json!({ "identifier": "custom:x", "name": "\0" }));
+    assert_eq!(administer(&app, "POST", "", odd).await.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let odd = administer(&app, "GET", "?type=x", json!({})).await;
+    assert_eq!(refusal(&odd), refused(400, "validation_failed"));
+    let all = administer(&app, "GET", "", json!({})).await.json();
+    assert_eq!(administer(&app, "GET", "?type=oauth2", json!({})).await.json(), all);
+    assert_eq!(all["providers"].as_array().unwrap().len(), 1);
+    let one = administer(&app, "GET", "/custom:plain", json!({})).await.json();
+    assert_eq!(all["providers"][0], one);
+    let gone = administer(&app, "DELETE", "/custom:plain", json!({})).await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    for method in ["GET", "PUT", "DELETE"] {
+        let answer = administer(&app, method, "/custom:plain", json!({})).await;
+        assert_eq!(refusal(&answer), refused(404, "custom_provider_not_found"));
+    }
+}
+
+#[tokio::test]
+async fn adds_no_provider_where_it_may_not_go_or_has_one() {
+    let (acme, _) = Acme::secure().await;
+    let app = app(&acme, |config| config.net_private_addresses = false).await;
+    let taken = with(openid(&acme), json!({ "identifier": "custom:acme" }));
+    let taken = administer(&app, "POST", "", taken).await;
+    assert_eq!(refusal(&taken), refused(400, "conflict"));
+    let inside = administer(&app, "POST", "", openid(&acme)).await.json();
+    assert_eq!(inside["msg"], "URL cannot point to an address that is not public");
 }

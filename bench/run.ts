@@ -1,5 +1,5 @@
 // Measures Ferrumbase and Supabase with the same features on this machine, and writes bench/results.json and the tables
-// in the documents. `scripts/bench.sh` brings what it needs; `node bench/run.ts ferrumbase` measures one and writes nothing.
+// in the documents. `scripts/bench.sh` brings what it needs; docs/benchmarks.md has the arguments.
 
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -14,12 +14,21 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 import pg from "pg";
 import sharp from "sharp";
 import { type Stack, deno, start } from "../compat/lib/stack.ts";
-import { type Measured, type Results, TARGETS, type Target, report } from "./report.ts";
+import {
+  type Around,
+  type Measured,
+  type Results,
+  TARGETS,
+  type Target,
+  before,
+  replace,
+  report,
+} from "./report.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const POSTGRES = "postgres:17.12";
@@ -176,9 +185,12 @@ const fileSize = once(async (path) => {
   return { download: Number(packed.stdout), installed: statSync(path).size };
 });
 
-const names = async (parts: Record<string, Promise<Size>>) => {
+/** Of nothing, when only some loads are measured. */
+const names = async (parts: Record<string, () => Promise<Size>>) => {
   const sizes = await Promise.all(
-    Object.entries(parts).map(async ([part, size]) => [part, await size] as const),
+    Object.entries(only.length ? {} : parts).map(
+      async ([part, size]) => [part, await size()] as const,
+    ),
   );
   const of = (which: "download" | "installed") =>
     Object.fromEntries(sizes.map(([part, size]) => [part, mib(size[which])]));
@@ -232,7 +244,7 @@ async function supabase(all: boolean): Promise<Running & { sizes: ReturnType<typ
   await cli("start");
   const containers = supabaseContainers();
   const sizes = names(
-    Object.fromEntries(containers.map(({ part, image }) => [part, imageSize(image)])),
+    Object.fromEntries(containers.map(({ part, image }) => [part, () => imageSize(image)])),
   );
   await sizes;
   await stop();
@@ -258,9 +270,9 @@ async function supabase(all: boolean): Promise<Running & { sizes: ReturnType<typ
 
 async function ferrumbase(all: boolean): Promise<Running & { sizes: ReturnType<typeof names> }> {
   const sizes = names({
-    ferrumbase: fileSize(join(ROOT, "target/release/ferrumbase")),
-    ...(all && { deno: fileSize(deno()) }),
-    postgres: imageSize(POSTGRES),
+    ferrumbase: () => fileSize(join(ROOT, "target/release/ferrumbase")),
+    ...(all && { deno: () => fileSize(deno()) }),
+    postgres: () => imageSize(POSTGRES),
   });
   await sizes;
   await quiet(3);
@@ -436,12 +448,25 @@ async function workloads(stack: Stack, all: boolean): Promise<Record<string, Loa
   };
 }
 
+const {
+  values: { load: only = [], write = false },
+  positionals,
+} = parseArgs({
+  allowPositionals: true,
+  options: { load: { type: "string", multiple: true }, write: { type: "boolean" } },
+});
+const chosen = (what: string) =>
+  !only.length || only.some((part) => what.toLowerCase().includes(part.toLowerCase()));
+
 async function bench(name: Target): Promise<Measured> {
   const all = !name.endsWith("_basic");
   const target = await (name.startsWith("supabase") ? supabase(all) : ferrumbase(all));
   try {
-    const loads = await workloads(target.stack, all);
-    await sleep(15_000);
+    const loads = Object.entries(await workloads(target.stack, all));
+    const wanted = loads.filter(([what]) => chosen(what));
+    if (!wanted.length) throw new Error(`${name} has only ${loads.map(([what]) => what)}`);
+    // For what it takes when idle.
+    if (!only.length) await sleep(15_000);
     const idle = memory(target.processes());
     const peak: Sizes = {};
     let loading = true;
@@ -454,7 +479,7 @@ async function bench(name: Target): Promise<Measured> {
     })();
     const load: Measured["load"] = {};
     try {
-      for (const [what, each] of Object.entries(loads)) {
+      for (const [what, each] of wanted) {
         load[what] = await measure(target.stack.url, each);
         console.log(name, what, JSON.stringify(load[what]));
       }
@@ -480,42 +505,48 @@ async function bench(name: Target): Promise<Measured> {
 /** Also what a run that was interrupted left. */
 const clean = () => void spawnSync("docker", ["rm", "-fv", DATABASE]);
 
-const wanted = process.argv.slice(2) as Target[];
+/** What the tables say of all figures. */
+const around = (): Around => {
+  const processor = readFileSync("/proc/cpuinfo", "utf8");
+  const total = /MemTotal:\s+(\d+)/.exec(readFileSync("/proc/meminfo", "utf8"))![1];
+  return {
+    machine: {
+      processor: /model name\s*:\s*(.*)/.exec(processor)?.[1] ?? sh("uname", "-m"),
+      threads: Number(sh("nproc")),
+      memoryGib: Math.round(Number(total) / 1024 / 1024),
+      kernel: sh("uname", "-r"),
+    },
+    versions: {
+      supabase: sh("supabase", "--version"),
+      postgres: sh("docker", "run", "--rm", POSTGRES, "postgres", "--version").split(" ")[2],
+      deno: sh("deno", "--version").split(" ")[1],
+      oha: sh(join(ROOT, ".bin/oha"), "--version").split(" ")[1],
+    },
+    method: { rounds: ROUNDS, seconds: SECONDS, concurrency: CONCURRENCY },
+  };
+};
+
+const wanted = positionals as Target[];
 const unknown = wanted.filter((name) => !(name in TARGETS));
 if (unknown.length) throw new Error(`No ${unknown}; there are ${Object.keys(TARGETS)}`);
+const everything = !wanted.length && !only.length;
+if (write && !only.length)
+  throw new Error("--write is for some loads; without arguments all is written");
+const previous = write ? before(around()) : undefined;
 clean();
 spawnSync("docker", ["rm", "-f", READER]);
 sh("docker", "run", "-d", "--rm", "--init", "--name", READER, "--privileged", "--pid", "host", "--network", "none",
   POSTGRES, "sleep", "infinity"); // prettier-ignore
 try {
-  await quiet(30);
+  if (!only.length) await quiet(30);
   const measured: Partial<Results["targets"]> = {};
   for (const name of wanted.length ? wanted : (Object.keys(TARGETS) as Target[]))
     measured[name] = await bench(name);
-  if (wanted.length) {
-    console.log(JSON.stringify(measured, null, 2));
-  } else {
-    const processor = readFileSync("/proc/cpuinfo", "utf8");
-    const total = /MemTotal:\s+(\d+)/.exec(readFileSync("/proc/meminfo", "utf8"))![1];
-    const results: Results = {
-      date: new Date().toISOString().slice(0, 10),
-      machine: {
-        processor: /model name\s*:\s*(.*)/.exec(processor)?.[1] ?? sh("uname", "-m"),
-        threads: Number(sh("nproc")),
-        memoryGib: Math.round(Number(total) / 1024 / 1024),
-        kernel: sh("uname", "-r"),
-      },
-      versions: {
-        supabase: sh("supabase", "--version"),
-        postgres: sh("docker", "run", "--rm", POSTGRES, "postgres", "--version").split(" ")[2],
-        deno: sh("deno", "--version").split(" ")[1],
-        oha: sh(join(ROOT, ".bin/oha"), "--version").split(" ")[1],
-      },
-      method: { rounds: ROUNDS, seconds: SECONDS, concurrency: CONCURRENCY },
-      targets: measured as Results["targets"],
-    };
-    report(results);
-  }
+  const date = new Date().toISOString().slice(0, 10);
+  if (everything) report({ date, ...around(), targets: measured as Results["targets"] });
+  else if (previous) report(replace(previous, measured, date));
+  else if (only.length) console.log("written nowhere, for want of --write");
+  else console.log(JSON.stringify(measured, null, 2));
 } finally {
   spawnSync("docker", ["rm", "-f", READER]);
   clean();

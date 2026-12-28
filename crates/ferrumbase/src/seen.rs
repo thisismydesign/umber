@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, Method, Uri};
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection};
 
-use crate::db::POSTGREST_SETTINGS;
+use crate::db::{Caller, POSTGREST_SETTINGS};
 
 /// What functions and policies may read about the request.
 pub struct Seen {
@@ -15,10 +15,39 @@ pub struct Seen {
     headers: Value,
 }
 
-pub struct Prepared {
-    /// The time the role has.
-    pub limit: Option<Duration>,
+/// What the database has set for a role's requests. Finding it takes longer than a small request.
+pub struct Preset {
+    /// The role's own settings, which `set role` does not bring.
+    settings: Vec<(String, String)>,
+    /// Calls what is to run before each request, and whose errors refuse it.
     gate: Option<String>,
+}
+
+impl Preset {
+    pub async fn read(db: &mut PgConnection, role: &str) -> Result<Self, sqlx::Error> {
+        let settings = sqlx::query_as(
+            "select name, substr(own, length(name) + 2)
+             from pg_catalog.pg_roles, unnest(rolconfig) own
+             join pg_catalog.pg_settings on name = split_part(own, '=', 1)
+             where rolname = $1 and context = 'user'",
+        );
+        let settings = settings.bind(role).fetch_all(&mut *db).await?;
+        let gate =
+            format!("select value from ({POSTGREST_SETTINGS}) it where name = 'db_pre_request'");
+        let gate: Option<String> =
+            sqlx::query_scalar(AssertSqlSafe(gate)).fetch_optional(db).await?;
+        let gate = gate.map(|gate| {
+            format!("select {}()", gate.split('.').map(quoted).collect::<Vec<_>>().join("."))
+        });
+        Ok(Self { settings, gate })
+    }
+
+    pub async fn ask_gate(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+        if let Some(gate) = &self.gate {
+            sqlx::query(AssertSqlSafe(gate.clone())).execute(db).await?;
+        }
+        Ok(())
+    }
 }
 
 impl Seen {
@@ -33,47 +62,40 @@ impl Seen {
         }
     }
 
-    /// Settles names on the exposed schemas, and applies the role's own settings, which `set role` does not bring.
+    /// Makes the transaction the caller's, with names settled on the exposed schemas, and says what time it has. One
+    /// statement, since each is a wait for the database.
     pub async fn prepare(
         &self,
         db: &mut PgConnection,
+        caller: &Caller,
         schemas: &[String],
-    ) -> Result<Prepared, sqlx::Error> {
-        let sql = format!(
-            "with role as materialized (
-               select count(pg_catalog.set_config(name, substr(own, length(name) + 2), true))
-               from pg_catalog.pg_roles, unnest(rolconfig) own
-               join pg_catalog.pg_settings on name = split_part(own, '=', 1)
-               where rolname = current_user and context = 'user'
-             ), settled as materialized (
-               select pg_catalog.set_config('search_path', $1, true), pg_catalog.set_config('request.method', $2, true),
-                 pg_catalog.set_config('request.path', $3, true), pg_catalog.set_config('request.headers', $4, true)
-               from role
+        preset: &Preset,
+    ) -> Result<Option<Duration>, sqlx::Error> {
+        let (claims, headers) = (caller.claims.to_string(), self.headers.to_string());
+        let path = search_path(schemas);
+        let own = preset.settings.iter().map(|(name, value)| (&**name, &**value));
+        let (names, values): (Vec<&str>, Vec<&str>) = [("role", &*caller.role)]
+            .into_iter()
+            .chain(own)
+            .chain([
+                ("search_path", &*path),
+                ("request.jwt.claims", &claims),
+                ("request.method", &self.method),
+                ("request.path", &self.path),
+                ("request.headers", &headers),
+            ])
+            .unzip();
+        let milliseconds: i64 = sqlx::query_scalar(
+            "with settled as materialized (
+               select count(pg_catalog.set_config(name, value, true)) from unnest($1::text[], $2::text[]) it (name, value)
              )
-             select (extract(epoch from current_setting('statement_timeout')::interval) * 1000)::bigint,
-               (select value from ({POSTGREST_SETTINGS}) it where name = 'db_pre_request')
-             from settled"
-        );
-        let (milliseconds, gate): (i64, Option<String>) = sqlx::query_as(AssertSqlSafe(sql))
-            .bind(search_path(schemas))
-            .bind(&self.method)
-            .bind(&self.path)
-            .bind(self.headers.to_string())
-            .fetch_one(db)
-            .await?;
-        let limit = u64::try_from(milliseconds).ok().filter(|limit| *limit > 0);
-        Ok(Prepared { limit: limit.map(Duration::from_millis), gate })
-    }
-}
-
-impl Prepared {
-    /// Calls what a database has asked before each request, and whose errors refuse it.
-    pub async fn ask_gate(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
-        if let Some(gate) = &self.gate {
-            let gate = gate.split('.').map(quoted).collect::<Vec<_>>().join(".");
-            sqlx::query(AssertSqlSafe(format!("select {gate}()"))).execute(db).await?;
-        }
-        Ok(())
+             select (extract(epoch from current_setting('statement_timeout')::interval) * 1000)::bigint from settled",
+        )
+        .bind(names)
+        .bind(values)
+        .fetch_one(db)
+        .await?;
+        Ok(u64::try_from(milliseconds).ok().filter(|limit| *limit > 0).map(Duration::from_millis))
     }
 }
 

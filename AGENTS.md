@@ -50,7 +50,7 @@ scripts/clean-machine.sh                       # the suite on a machine with Pos
 scripts/signoff.sh                             # what CI checks, here; signed off, so that CI skips it. Then push
 gh workflow run ci.yml                         # all of CI, whatever was signed off; now and then
 gh workflow run full.yml                       # what no push runs: Supabase itself, GoTrue and PostgREST behind, the import, the release
-scripts/bench.sh                               # measures this next to Supabase and writes the results into the documents; see docs/benchmarks.md
+scripts/bench.sh                               # measures this next to Supabase, all or a part, and writes the results into the documents; see docs/benchmarks.md
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
 COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, with the servers' logs
 ```

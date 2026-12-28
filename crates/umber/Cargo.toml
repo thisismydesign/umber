@@ -1,11 +1,19 @@
 [package]
-name = "umber"
+# `umber` is taken on crates.io.
+name = "umber-backend"
 description = "A Supabase-compatible backend as a Rust library, backed by PostgreSQL"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["supabase", "postgrest", "postgres", "backend", "auth"]
+categories = ["web-programming::http-server", "database"]
+include = ["/src", "/sql", "/LICENSE", "/THIRD-PARTY.md"]
+
+[lib]
+name = "umber"
 
 [dependencies]
 aes.workspace = true

@@ -1,6 +1,6 @@
 # Compatibility
 
-Every request for something this server does not do fails and says so, as does a setting. What Supabase itself passes over may be passed over here too. Where this server does a thing in another way, [Differences](#differences) tells.
+Every request for something this server does not do fails and says so, as does a setting, but for [a few of REST](#waiting-for-postrust). What Supabase itself passes over may be passed over here too. Where this server does a thing in another way, [Differences](#differences) tells.
 
 Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19, Realtime 2.147.1, pg_graphql 1.6.2, postgres-meta 0.100.0. `compat/` holds the tests.
 
@@ -72,7 +72,7 @@ The larger gaps; the tables below have the smaller ones.
 | Schema reload when the schema changes, or on `notify pgrst` | yes |
 | Aggregates | refused, as Supabase's default has it, unless `pgrst.db_aggregates_enabled` is on |
 | `alter role authenticator set pgrst.…`: `db_pre_request`, `db_max_rows`, `db_aggregates_enabled`, `db_extra_search_path` | yes; `db_pre_request` goes before GraphQL and the description too. With any other REST answers `501`, naming it |
-| What a role has set (`alter role … set`), and a function's own time limit and isolation | yes |
+| What a role has set (`alter role … set`) | `statement_timeout` and `default_transaction_isolation` |
 
 ## GraphQL
 
@@ -227,7 +227,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
 - `or` over an embedded resource and a column together also works on the rows of a function, where PostgREST fails.
 - `is.null` on an embedded resource of which only `count` is selected finds the rows that have none; PostgREST finds that a count is always there.
-- A value with a NUL in it is refused, and in a name it is a `503`; PostgREST cuts it off there. Columns named `pgrst_join_…`, `pgrst_where_…`, `pgrst_order_…`, `pgrst_spread_…`, `pgrst_location_…`, `pgrst_parent_row` or `pgrst_inserted` are refused beside an embedded resource and in what a write returns. A write with an empty `select=` answers whole rows, PostgREST the key.
+- A value with a NUL in it is refused, and in a name it is a `503`; PostgREST cuts it off there. A write with an empty `select=` answers whole rows, PostgREST the key.
 - `!inner` with a page of its own keeps the rows whose page is empty.
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token, other names for a type. Status and code agree.
 - `response.headers` and `response.status` count for nothing in what GraphQL calls, and a role's `default_transaction_isolation` only for REST.
@@ -352,3 +352,14 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - `reset all` shuts the vault for the rest of a migration, or of what `/pg/query` runs.
 - The vault opens on this server's connections and in `umber migrate` only. `psql`, an Edge Function with `SUPABASE_DB_URL` and a PostgREST in place of this server's own do not have the key, and are told so. An Edge Function reads a secret by way of a function in the database.
 - `vault.secrets` holds what this server sealed, not what pgsodium would open.
+
+## Waiting for Postrust
+
+REST runs on [Postrust](technical.md#decisions). These have a fix there that is not released yet; until then nothing says that they went wrong:
+
+- A body in `text/plain`, `text/xml` or `application/octet-stream` that is written to a table becomes a row of defaults, or changes nothing in an update; one of a type nobody knows is read as JSON. PostgREST refuses them all.
+- `limit`, `offset` and `UMBER_MAX_ROWS` do nothing on a function that returns plain values, such as `setof int`, and columns asked of it are passed over.
+- A function's own `statement_timeout`, isolation and cost limit (`create function … set`) do not hold for its call. The role's time limit does.
+- Of what a role has set, all but `statement_timeout` and `default_transaction_isolation` is passed over, `default_transaction_read_only` and `lock_timeout` among it.
+- Of two `select`s, `columns` or `on_conflict`s the last counts, not the first.
+- A column named `pgrst_join_…`, `pgrst_where_…`, `pgrst_order_…`, `pgrst_spread_…`, `pgrst_location_…`, `pgrst_parent_row` or `pgrst_inserted` may be missing beside an embedded resource and in what a write returns.

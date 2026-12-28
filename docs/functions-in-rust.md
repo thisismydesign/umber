@@ -25,12 +25,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-umber = { git = "https://github.com/thisismydesign/umber" }
-
-# Cargo does not take these over from a dependency, and without them REST answers wrongly in places.
-[patch.crates-io]
-postrust-core = { git = "https://github.com/thisismydesign/umber" }
-postrust-engine = { git = "https://github.com/thisismydesign/umber" }
+umber-backend = "0.1" # `umber` in code
 ```
 
 ```rust

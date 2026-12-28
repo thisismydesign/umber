@@ -1195,7 +1195,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "umber",
+ "umber-backend",
  "umber-testing",
  "uuid",
 ]
@@ -1706,7 +1706,7 @@ dependencies = [
  "anyhow",
  "axum",
  "tokio",
- "umber",
+ "umber-backend",
 ]
 
 [[package]]
@@ -2057,6 +2057,8 @@ dependencies = [
 [[package]]
 name = "postrust-core"
 version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63f87bfe96e6fa0418ea3f83264b985683983c78261b6bc3f0457dcd2190f2f5"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2080,6 +2082,8 @@ dependencies = [
 [[package]]
 name = "postrust-engine"
 version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09fee2187618e661db6f9afb9a1f82a934cd13fc245e3842d876fede82de9d2c"
 dependencies = [
  "bytes",
  "http",
@@ -3404,7 +3408,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
-name = "umber"
+name = "umber-backend"
 version = "0.1.0"
 dependencies = [
  "aes",
@@ -3478,7 +3482,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "umber",
+ "umber-backend",
 ]
 
 [[package]]
@@ -3493,7 +3497,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
- "umber",
+ "umber-backend",
  "url",
  "uuid",
 ]

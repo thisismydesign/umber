@@ -19,7 +19,6 @@ crates/umber-testing/  the harness those tests and the examples share
 examples/              applications on the library; anything about one application belongs here
 compat/                black-box tests in TypeScript with the real client, run against Supabase and every backend
 bench/                 footprint and speed next to Supabase
-vendor/                Two of Postrust's crates, patched; see docs/technical.md. Other changes there SHOULD NOT be made
 scripts/               coverage gate, reference service binaries, generators
 ```
 
@@ -49,6 +48,7 @@ pnpm run compat:import                         # moving an application over from
 scripts/clean-machine.sh                       # the suite on a machine with PostgreSQL and the binary alone
 scripts/signoff.sh                             # what CI checks, here; signed off, so that CI skips it. Then push
 gh workflow run ci.yml                         # all of CI, whatever was signed off; now and then
+cargo publish --dry-run -p umber-backend       # what goes to crates.io
 gh workflow run full.yml                       # what no push runs: Supabase itself, GoTrue and PostgREST behind, the import, the release
 scripts/bench.sh                               # measures this next to Supabase, all or a part, and writes the results into the documents; see docs/benchmarks.md
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)

@@ -4,7 +4,7 @@
 
 - PostgreSQL 15 or newer, and a superuser to prepare it. The roles it creates belong to the whole cluster, so two deployments SHOULD NOT share one.
   - In Docker, `postgres:17-alpine` works as well and is about a third smaller than `postgres:17`, which is most of what a deployment downloads. Its C library sorts text by bytes, whatever the locale, so an application that wants alphabetical order MUST ask for an ICU collation.
-- The `umber` binary: `cargo build --release`, or the `umber-x86_64-linux` artifact of a run of the `Full` workflow, which needs glibc 2.35 or newer. A musl build works, but its allocator makes pages of rows more than ten times slower.
+- The `umber` binary: `cargo build --release`, or from a [release](https://github.com/thisismydesign/umber/releases), for x86-64 and ARM, which needs glibc 2.35 or newer. A musl build works, but its allocator makes pages of rows more than ten times slower.
 - A reverse proxy for TLS, or a tunnel. For Realtime it MUST pass WebSocket upgrades on, and SHOULD keep the query string out of its logs: the API key is in it.
 - For Edge Functions, [Deno](https://deno.com) 2.9 or newer, unless they are [in Rust](functions-in-rust.md).
 - For transforming images, memory: a machine of 1 GiB beside PostgreSQL is a sensible least. All being worked on share 512 MiB, except that a large one written as WebP may pass that on its own: 24 megapixels took 570 MiB, and 750 with noisy transparency, the most seen. A size asked for keeps it to a fraction. Finished ones over 256 KiB wait for their reader in `UMBER_STORAGE_DIR`, which MUST be writable, in up to 1 GiB; past that such requests get `503`. Each request is worked out again, so put a CDN in front if there are many.

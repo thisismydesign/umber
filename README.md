@@ -54,7 +54,13 @@ Measured on 2026-12-27, some of it again since: AMD Ryzen 9 9900X 12-Core Proces
 
 ## Running it
 
-Umber is one binary beside PostgreSQL, and a library for a server of your own. [Huddle](examples/huddle) is a small application to try it with: `examples/huddle/run.sh`.
+Umber is one binary beside PostgreSQL 15 or newer, for Linux on x86-64 and ARM:
+
+```bash
+curl -fsSL https://github.com/thisismydesign/umber/releases/latest/download/umber-$(uname -m)-linux.tar.gz | tar xz umber
+```
+
+It is also a library, [`umber-backend`](https://crates.io/crates/umber-backend), for a server of your own with [functions in Rust](docs/functions-in-rust.md). [Huddle](examples/huddle) is a small application to try it with: `examples/huddle/run.sh`.
 
 See [`docs/deploy.md`](docs/deploy.md) to deploy or to [move from Supabase](docs/deploy.md#moving-from-supabase), [`docs/technical.md`](docs/technical.md) for how it is put together and [`AGENTS.md`](AGENTS.md) to work on it.
 

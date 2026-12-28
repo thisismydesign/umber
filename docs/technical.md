@@ -49,12 +49,7 @@ client ── /auth/v1 ──────┐
 - **Postrust answers REST.** [Postrust](https://github.com/postrust/postrust) is a PostgREST in Rust whose engine takes a request and gives a response, with the database, schema and settings supplied by its host. That is the half worth not writing: a parser, a planner and an embedding compiler. Weighed at 5.1.0:
   - *Compatibility* — its own replay of PostgREST's suite agrees on 99%. `compat/differential.test.ts` checks what matters here against PostgREST 16.5; what it found is adapted in `rest/mod.rs` or listed in `docs/compatibility.md`.
   - *Security* — role and claims are set per transaction, values are bound. `like` patterns, JSON keys and values of types in other schemas are quoted into the statement instead; the escaping was read, and the differential test tries to break it. No `unsafe`.
-  - *Patched* — `vendor/` has two of its crates as published, with what they get wrong and a host cannot put right mended where it goes wrong. Each place says `Umber:`. `git diff --no-index` against the registry's copy shows all of it:
-    - of two `select`s the first counts, and a body whose type cannot be read is refused; a row in `text/plain` became one of defaults;
-    - a function that returns plain values has pages too, and refuses a column to select, filter or order by, all of which it passed over;
-    - what a function sets for itself of time, cost and isolation holds for the call, and all that a role sets, not its time limit alone;
-    - a column under one of the engine's own names is refused where it could be left out.
-    A release that has these ends the copy; a new version is copied and patched again.
+  - *Unpatched* — it is used as published. What it still gets wrong and a host cannot put right is offered to it, and listed under [Waiting for Postrust](compatibility.md#waiting-for-postrust).
   - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly. `UMBER_REST_URL` puts PostgREST back without another change.
   - *Footprint* — 1.8 MB of binary, at 4.0.1.
 

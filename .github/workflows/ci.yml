@@ -5,6 +5,8 @@ on:
     branches-ignore: [signoff]
   # Everything, whatever was signed off: `gh workflow run ci.yml`.
   workflow_dispatch:
+  # By release.yml.
+  workflow_call:
 
 # A newer push makes the run before it pointless.
 concurrency:

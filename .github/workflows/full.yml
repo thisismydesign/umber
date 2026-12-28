@@ -1,7 +1,9 @@
 name: Full
 
-# Started by hand, before a release or after a change of a pinned version: `gh workflow run full.yml`.
-on: workflow_dispatch
+# Run by release.yml, and by hand after a change of a pinned version: `gh workflow run full.yml`.
+on:
+  workflow_dispatch:
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
@@ -10,10 +12,15 @@ env:
   SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
 
 jobs:
-  # The binary to publish, tried in PostgreSQL's own image with nothing else in it. Built on the oldest runner, since
-  # it runs on any glibc at least as new as the one it was built with.
+  # The binaries to publish, tried in PostgreSQL's own image with nothing else in it. Built on the oldest runners, since
+  # they run on any glibc at least as new as the one they were built with.
   release:
-    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          - { arch: aarch64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -30,7 +37,7 @@ jobs:
           scripts/licences.sh > release/LICENCES-OF-CRATES.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: umber-x86_64-linux
+          name: umber-${{ matrix.arch }}-linux
           path: release/
 
   # That the tests are right, by asking Supabase the same; the server with GoTrue or PostgREST behind it; GraphQL and

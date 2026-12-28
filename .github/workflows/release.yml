@@ -1,0 +1,68 @@
+name: Release
+
+# `git tag v1.2.3 && git push origin v1.2.3`, on a commit of `main` whose Cargo.toml says 1.2.3. Publishes the binaries
+# on GitHub and the library on crates.io once every check passed. If one of the two fails, run its job again.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: |
+          version=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "umber-backend") | .version')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Cargo.toml says $version" >&2; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "not on main" >&2; exit 1; }
+      - run: cargo publish --dry-run --locked -p umber-backend
+
+  ci:
+    needs: version
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/ci.yml
+
+  full:
+    needs: version
+    uses: ./.github/workflows/full.yml
+
+  crate:
+    needs: [ci, full]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # `version` built it already; here every build script would see the token.
+      - run: cargo publish --locked --no-verify -p umber-backend
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  github:
+    needs: [ci, full]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: umber-*-linux
+          path: built
+      - run: |
+          for each in umber-x86_64-linux umber-aarch64-linux; do
+            # An artifact forgets that a file can be run.
+            chmod +x "built/$each/umber"
+            (cd "built/$each" && tar -czf "$OLDPWD/$each.tar.gz" --owner=0 --group=0 -- *)
+          done
+          sha256sum umber-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" umber-*.tar.gz SHA256SUMS --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

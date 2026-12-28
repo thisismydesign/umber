@@ -8,15 +8,17 @@ use url::Url;
 
 use super::oidc::{Known, Refused};
 use super::profiles::text;
-use super::web::Web;
+use super::web::{Reach, Web};
 use crate::config::ConfigError;
 
 /// The providers people may sign in with. Holds secrets, so it has no `Debug`.
 #[derive(Clone, Default)]
 pub struct OAuthProviders {
     all: Vec<Arc<Provider>>,
-    /// Made when they are first needed, unless there are any. The first does not reach private addresses.
-    webs: Arc<[OnceLock<Web>; 2]>,
+    /// Made when it is first needed, unless there are any.
+    web: Arc<OnceLock<Web>>,
+    /// For those an administrator adds.
+    web_for_added: Arc<OnceLock<Web>>,
     trusted: Vec<CertificateDer<'static>>,
 }
 
@@ -366,19 +368,24 @@ impl OAuthProviders {
         let providers = Self { all, ..Self::default() };
         if !providers.all.is_empty() {
             let web = Web::new().map_err(|e| invalid(format!("no certificates to trust: {e}")))?;
-            providers.webs[1].get_or_init(|| web);
+            providers.web.get_or_init(|| web);
         }
         Ok(providers)
     }
 
     /// Has them believed with these certificates too, beside those the machine trusts.
     pub fn trusting(self, certificates: Vec<CertificateDer<'static>>) -> Self {
-        Self { webs: Arc::default(), trusted: certificates, ..self }
+        Self { all: self.all, trusted: certificates, ..Self::default() }
     }
 
-    pub(super) fn web(&self, private_addresses: bool) -> Web {
-        let web = &self.webs[usize::from(private_addresses)];
-        web.get_or_init(|| Web::trusting(&self.trusted, private_addresses)).clone()
+    pub(super) fn web(&self) -> Web {
+        self.web.get_or_init(|| Web::trusting(&self.trusted, Reach::Anywhere)).clone()
+    }
+
+    /// What is said of these is not the operator's word. `private_addresses` MUST be the same each time.
+    pub(super) fn web_for_added(&self, private_addresses: bool) -> Web {
+        let reach = Reach::Allowed { private_addresses };
+        self.web_for_added.get_or_init(|| Web::trusting(&self.trusted, reach)).clone()
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {

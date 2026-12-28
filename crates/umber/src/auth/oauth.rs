@@ -104,9 +104,11 @@ impl Auth {
         Ok((provider, web))
     }
 
-    /// What an added one says of its addresses is not the operator's word.
     fn web_for(&self, provider: &Provider) -> Web {
-        self.providers.web(provider.own.is_none() || self.private_addresses)
+        match provider.own {
+            Some(_) => self.providers.web_for_added(self.private_addresses),
+            None => self.providers.web(),
+        }
     }
 
     /// Where `asked` sends the browser, having noted what it comes back to.

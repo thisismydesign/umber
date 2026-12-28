@@ -32,13 +32,30 @@ const LIMIT: usize = 1024 * 1024;
 #[derive(Clone)]
 pub struct Web {
     client: Client<HttpsConnector<HttpConnector<Names>>, Full<Bytes>>,
-    names: Names,
+    reach: Reach,
 }
 
 /// Finds where a name leads, if that is somewhere this server may go.
 #[derive(Clone, Copy)]
-struct Names {
-    private_addresses: bool,
+struct Names(Reach);
+
+/// Where to go: wherever the operator says, or where anybody may send this server.
+#[derive(Clone, Copy)]
+pub enum Reach {
+    Anywhere,
+    /// Never where a cloud gives machines their credentials.
+    Allowed {
+        private_addresses: bool,
+    },
+}
+
+impl Reach {
+    fn has(self, address: IpAddr) -> bool {
+        match self {
+            Self::Anywhere => true,
+            Self::Allowed { private_addresses } => may_reach(address, private_addresses),
+        }
+    }
 }
 
 const BARRED: &str = "the address is not allowed";
@@ -53,10 +70,10 @@ impl Service<Name> for Names {
     }
 
     fn call(&mut self, name: Name) -> Self::Future {
-        let private = self.private_addresses;
+        let reach = self.0;
         let find = async move {
             let mut found: Vec<_> = lookup_host((name.as_str(), 0)).await?.collect();
-            found.retain(|address| may_reach(address.ip(), private));
+            found.retain(|address| reach.has(address.ip()));
             let barred = || std::io::Error::other(BARRED);
             (!found.is_empty()).then(|| found.into_iter()).ok_or_else(barred)
         };
@@ -69,24 +86,25 @@ impl Web {
     pub fn new() -> std::io::Result<Self> {
         #[expect(deprecated, reason = "the database and the mail server are reached with it too")]
         let ring = rustls::crypto::ring::default_provider();
-        Ok(Self::with(HttpsConnectorBuilder::new().with_provider_and_native_roots(ring)?, true))
+        Ok(Self::with(
+            HttpsConnectorBuilder::new().with_provider_and_native_roots(ring)?,
+            Reach::Anywhere,
+        ))
     }
 
-    /// Trusts these as well. Without any at all, every certificate is refused. Nobody gets it to where a cloud gives
-    /// machines their credentials, nor to other addresses that are not public unless they are allowed.
-    pub fn trusting(certificates: &[CertificateDer<'static>], private_addresses: bool) -> Self {
+    /// Trusts these as well. Without any at all, every certificate is refused.
+    pub fn trusting(certificates: &[CertificateDer<'static>], reach: Reach) -> Self {
         let mut roots = rustls_native_certs::load_native_certs().certs;
         roots.extend_from_slice(certificates);
         let connector = HttpsConnectorBuilder::new().with_tls_config(trusting(roots));
-        Self::with(connector, private_addresses)
+        Self::with(connector, reach)
     }
 
-    fn with(connector: HttpsConnectorBuilder<WantsSchemes>, private_addresses: bool) -> Self {
-        let names = Names { private_addresses };
-        let mut http = HttpConnector::new_with_resolver(names);
+    fn with(connector: HttpsConnectorBuilder<WantsSchemes>, reach: Reach) -> Self {
+        let mut http = HttpConnector::new_with_resolver(Names(reach));
         http.enforce_http(false);
         let connector = connector.https_or_http().enable_http1().wrap_connector(http);
-        Self { client: Client::builder(TokioExecutor::new()).build(connector), names }
+        Self { client: Client::builder(TokioExecutor::new()).build(connector), reach }
     }
 
     /// Whatever the answer is, once it begins. Callers MUST bound the time.
@@ -97,7 +115,7 @@ impl Web {
         // One that is no name is not looked up.
         let host = request.uri().host().unwrap_or_default();
         let address: Option<IpAddr> = host.trim_matches(['[', ']']).parse().ok();
-        if address.is_some_and(|address| !may_reach(address, self.names.private_addresses)) {
+        if address.is_some_and(|address| !self.reach.has(address)) {
             return Err(BARRED.into());
         }
         self.client.request(request).await.map_err(|e| format!("{e:?}"))
@@ -227,11 +245,15 @@ mod tests {
         tokio::spawn(axum::serve(listener, router).into_future());
         for host in ["127.0.0.1", "localhost", "0x7f.1", "[::ffff:127.0.0.1]"] {
             let url = format!("http://{host}:{port}/");
-            assert!(Web::trusting(&[], true).get(&url, &[]).await.is_ok(), "{host}");
-            let barred = Web::trusting(&[], false).get(&url, &[]).await.unwrap_err();
+            let ask = async |reach| Web::trusting(&[], reach).get(&url, &[]).await;
+            for reach in [Reach::Anywhere, Reach::Allowed { private_addresses: true }] {
+                assert!(ask(reach).await.is_ok(), "{host}");
+            }
+            let barred = ask(Reach::Allowed { private_addresses: false }).await.unwrap_err();
             assert!(barred.contains(BARRED), "{barred}");
         }
-        let cloud = Web::new().unwrap().get("http://169.254.169.254/", &[]).await.unwrap_err();
+        let web = Web::trusting(&[], Reach::Allowed { private_addresses: true });
+        let cloud = web.get("http://169.254.169.254/", &[]).await.unwrap_err();
         assert!(cloud.ends_with(BARRED), "{cloud}");
     }
 }

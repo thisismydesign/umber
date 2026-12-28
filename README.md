@@ -31,14 +31,14 @@ The same features, rows and requests on one machine. *Basic* is Auth, REST, Grap
 | Download | 35 MiB | 1,359 MiB | 6 MiB | 336 MiB |
 | Read one row, per second | 16,844 | 18,782 | 16,761 | 19,157 |
 | Read 100 rows, per second | 5,468 | 8,841 | 5,546 | 8,471 |
-| Read 30 rows over GraphQL, per second | 6,182 | 2,243 | 6,177 | 2,309 |
+| Read 30 rows over GraphQL, per second | 9,552 | 2,243 | 9,527 | 2,309 |
 | Sign in, per second | 92 | 96 | 92 | 96 |
 | Read a file of 100 kB, per second | 18,011 | 2,510 | 18,066 | 2,284 |
 | Shrink a photo, per second | 328 | 619 | – | – |
 | Call an Edge Function, per second | 62,740 | 6,612 | – | – |
 | Add a row, per second | 1,947 | 1,885 | 1,887 | 1,875 |
 
-Measured on 2026-12-27: AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic.
+Measured on 2026-12-27, some of it again since: AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic.
 
 <!-- /bench -->
 

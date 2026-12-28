@@ -5,15 +5,17 @@ Ferrumbase and Supabase with the same features, on one machine, with the same ro
 ```bash
 scripts/bench.sh               # all of it
 scripts/bench.sh ferrumbase    # one of them, printed and written nowhere
+scripts/bench.sh --load graphql ferrumbase    # one load of it, by a part of its name; also written nowhere
+scripts/bench.sh --load graphql --write ferrumbase ferrumbase_basic    # that load again, into the tables
 ```
 
-It needs Linux, Docker, the Supabase CLI, Deno and what builds Ferrumbase; the versions are in `.tool-versions`. It waits for processors and disk to be idle, and repeats what others disturbed. `BENCH_BUSY` is how busy others may keep either, in percent; 5 unless given. A change that may affect size or speed SHOULD come with new results, always of all four.
+It needs Linux, Docker, the Supabase CLI, Deno and what builds Ferrumbase; the versions are in `.tool-versions`. It waits for processors and disk to be idle, and repeats what others disturbed. `BENCH_BUSY` is how busy others may keep either, in percent; 5 unless given. A change that may affect size or speed SHOULD come with new results: of all four, or with `--write` of the loads it can affect. Those then have a date of their own, and need the same machine and versions as the rest.
 
 <!-- bench: machine -->
 
 - Machine: AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic. The load generator shares it.
-- Date: 2026-12-27.
-- Ferrumbase as a release build of the commit these results came with, with PostgreSQL 17.12 and Deno 2.9.8.
+- Date: 2026-12-27; *Read 30 rows over GraphQL* of *Ferrumbase* on 2026-12-28; *Read 30 rows over GraphQL* of *Ferrumbase, basic* on 2026-12-28.
+- Ferrumbase as a release build of the commit each result came with, with PostgreSQL 17.12 and Deno 2.9.8.
 - Supabase CLI 2.122.0, with the images it brings.
 - oha 1.17.0: the median of 3 rounds of 5 seconds, 16 connections, 4 for signing in and for photos.
 
@@ -53,7 +55,7 @@ Requests per second, then p50 / p95 in milliseconds.
 | --- | ---: | ---: | ---: | ---: |
 | Read one row | 16,844<br>0.9 / 1.51 | 18,782<br>0.74 / 1.75 | 16,761<br>0.9 / 1.51 | 19,157<br>0.72 / 1.73 |
 | Read 100 rows | 5,468<br>2.78 / 4.37 | 8,841<br>1.26 / 4.67 | 5,546<br>2.77 / 4.05 | 8,471<br>1.28 / 4.78 |
-| Read 30 rows over GraphQL | 6,182<br>2.55 / 3.39 | 2,243<br>6.76 / 11.37 | 6,177<br>2.57 / 3.39 | 2,309<br>6.58 / 10.92 |
+| Read 30 rows over GraphQL | 9,552<br>1.69 / 2.26 | 2,243<br>6.76 / 11.37 | 9,527<br>1.68 / 2.28 | 2,309<br>6.58 / 10.92 |
 | Sign in | 92<br>42.18 / 52.6 | 96<br>40.79 / 49.74 | 92<br>42.18 / 52.66 | 96<br>40.7 / 48.14 |
 | Read a file of 100 kB | 18,011<br>0.81 / 1.54 | 2,510<br>5.63 / 12.17 | 18,066<br>0.8 / 1.51 | 2,284<br>6.34 / 10.41 |
 | Shrink a photo | 328<br>11.92 / 15.14 | 619<br>6.22 / 8.96 | – | – |

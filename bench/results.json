@@ -54,10 +54,11 @@
           "spreadPercent": 3
         },
         "Read 30 rows over GraphQL": {
-          "perSecond": 6182,
-          "p50": 2.55,
-          "p95": 3.39,
-          "spreadPercent": 1
+          "perSecond": 9552,
+          "p50": 1.69,
+          "p95": 2.26,
+          "spreadPercent": 1,
+          "date": "2026-12-28"
         },
         "Sign in": {
           "perSecond": 92,
@@ -224,10 +225,11 @@
           "spreadPercent": 2
         },
         "Read 30 rows over GraphQL": {
-          "perSecond": 6177,
-          "p50": 2.57,
-          "p95": 3.39,
-          "spreadPercent": 2
+          "perSecond": 9527,
+          "p50": 1.68,
+          "p95": 2.28,
+          "spreadPercent": 0,
+          "date": "2026-12-28"
         },
         "Sign in": {
           "perSecond": 92,

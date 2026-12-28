@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds Ferrumbase, measures it next to Supabase and writes the results into the documents: `scripts/bench.sh`, or
-# `scripts/bench.sh ferrumbase` to try one of bench/report.ts's targets and write nothing.
+# Builds Ferrumbase, measures it next to Supabase and writes the results into the documents: `scripts/bench.sh`, or a
+# part of it, as docs/benchmarks.md has it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

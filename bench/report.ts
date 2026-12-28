@@ -23,13 +23,19 @@ export type Measured = {
   peak: Sizes;
   download: Sizes;
   installed: Sizes;
-  load: Record<string, { perSecond: number; p50: number; p95: number; spreadPercent: number }>;
+  load: Record<
+    string,
+    { perSecond: number; p50: number; p95: number; spreadPercent: number; date?: string }
+  >;
 };
-export type Results = {
-  date: string;
+export type Around = {
   machine: { processor: string; threads: number; memoryGib: number; kernel: string };
   versions: Record<"supabase" | "postgres" | "deno" | "oha", string>;
   method: { rounds: number; seconds: number; concurrency: number };
+};
+export type Results = Around & {
+  /** Of all but the loads that have one of their own. */
+  date: string;
   targets: Record<Target, Measured>;
 };
 
@@ -37,6 +43,37 @@ const number = (value: number) =>
   value.toLocaleString("en", { maximumFractionDigits: value < 10 ? 1 : 0 });
 const servicesOf = ({ postgres, ...services }: Sizes) =>
   Object.values(services).reduce((sum, each) => sum + each, 0);
+
+/** The results there are, if what is measured `around` now can stand beside them. */
+export function before(around: Around): Results {
+  const results: Results = JSON.parse(readFileSync(RESULTS, "utf8"));
+  for (const what of ["machine", "versions", "method"] as const) {
+    const [then, now] = [results[what], around[what]].map((each) => JSON.stringify(each));
+    if (then !== now) throw new Error(`Measure all of it: ${what} was ${then} and is ${now}`);
+  }
+  return results;
+}
+
+/** With the loads that were measured again, and nothing else of theirs. */
+export function replace(
+  results: Results,
+  measured: Partial<Results["targets"]>,
+  date: string,
+): Results {
+  const targets = structuredClone(results.targets);
+  for (const [target, { load }] of Object.entries(measured))
+    for (const [what, each] of Object.entries(load))
+      targets[target as Target].load[what] = { ...each, date };
+  return { ...results, targets };
+}
+
+/** Which figures are newer than the rest, in words. */
+const again = ({ targets }: Results) =>
+  (Object.keys(TARGETS) as Target[]).flatMap((target) =>
+    Object.entries(targets[target].load).flatMap(([what, { date }]) =>
+      date ? [`*${what}* of *${TARGETS[target]}* on ${date}`] : [],
+    ),
+  );
 
 export function report(results: Results) {
   const { machine, versions, method } = results;
@@ -77,8 +114,8 @@ export function report(results: Results) {
   });
   fill("docs/benchmarks.md", "machine", [
     `- Machine: ${machineIs}. The load generator shares it.`,
-    `- Date: ${results.date}.`,
-    `- Ferrumbase as a release build of the commit these results came with, with PostgreSQL ${versions.postgres} and Deno ${versions.deno}.`,
+    `- Date: ${[results.date, ...again(results)].join("; ")}.`,
+    `- Ferrumbase as a release build of the commit each result came with, with PostgreSQL ${versions.postgres} and Deno ${versions.deno}.`,
     `- Supabase CLI ${versions.supabase}, with the images it brings.`,
     `- oha ${versions.oha}: the median of ${method.rounds} rounds of ${method.seconds} seconds, ${method.concurrency} connections, 4 for signing in and for photos.`,
   ]);
@@ -103,7 +140,7 @@ export function report(results: Results) {
       ),
     ),
     "",
-    `Measured on ${results.date}: ${machineIs}.`,
+    `Measured on ${results.date}${again(results).length ? ", some of it again since" : ""}: ${machineIs}.`,
   ]);
   writeFileSync(RESULTS, JSON.stringify(results, null, 2) + "\n");
 }

@@ -641,10 +641,8 @@ async fn refuses_what_it_would_have_to_pass_over() {
     let ada = format!("/users/{}", text(&ada["id"]));
     let bad = refused(400, "validation_failed");
     let both = json!({ "email": "a@x.test", "password": PASSWORD, "password_hash": "$2a$x" });
-    let elsewhere = json!({ "email": "a@x.test", "aud": "other" });
     for (method, path, body, expected) in [
         ("POST", "/users", both, bad.clone()),
-        ("POST", "/users", elsewhere, refused(501, "not_supported")),
         ("POST", "/users", json!([1]), refused(400, "bad_json")),
         ("PUT", &ada, json!({ "password": "" }), refused(422, "weak_password")),
         ("PUT", &ada, json!({ "email_confirm": "true" }), refused(400, "bad_json")),
@@ -664,10 +662,52 @@ async fn refuses_what_it_would_have_to_pass_over() {
     assert_eq!(refusal(&app.me("PUT", token, own).await), refused(403, "not_admin"));
     let empty = app.me("PUT", token, json!({ "password": "" })).await;
     assert_eq!(refusal(&empty), refused(422, "weak_password"));
-    for (audience, status) in [("authenticated", 200), ("other", 501)] {
-        let call = app.call("GET", "/auth/v1/user").token(token).header("x-jwt-aud", audience);
-        assert_eq!(call.send().await.status, status);
+}
+
+#[tokio::test]
+async fn keeps_the_people_of_each_audience_apart() {
+    let app = App::with(|config| config.enable_signup = true, |app| app).await;
+    let theirs = async |method: &str, path: &str, key: &str, body: Value| {
+        let call = app.call(method, &format!("/auth/v1{path}")).key(key);
+        call.header("x-jwt-aud", "apps").json(body).send().await
+    };
+    let ada = json!({ "email": "ada@x.test", "password": PASSWORD, "email_confirm": true });
+    let made = theirs("POST", "/admin/users", SECRET_KEY, ada.clone()).await.json();
+    assert_eq!(made["aud"], "apps");
+    let sign_in = "/token?grant_type=password";
+    let usual = app.auth(sign_in, ada.clone()).await;
+    assert_eq!(refusal(&usual), refused(400, "invalid_credentials"));
+    let session = theirs("POST", sign_in, PUBLISHABLE_KEY, ada.clone()).await.json();
+    let token = text(&session["access_token"]);
+    let call = |method: &str, path: &str, audience: &str| {
+        app.call(method, path).token(token).header("x-jwt-aud", audience).send()
+    };
+    let identity = text(&session["user"]["identities"][0]["identity_id"]);
+    let identity = format!("/auth/v1/user/identities/{identity}");
+    for (audience, seen, unlinked) in [
+        ("apps", refused(200, ""), refused(404, "manual_linking_disabled")),
+        ("", refused(200, ""), refused(404, "manual_linking_disabled")),
+        ("authenticated", refused(400, "validation_failed"), refused(403, "unexpected_audience")),
+    ] {
+        assert_eq!(refusal(&call("GET", "/auth/v1/user", audience).await), seen);
+        assert_eq!(refusal(&call("DELETE", &identity, audience).await), unlinked);
     }
+
+    // One made by SQL, which says nothing of it.
+    app.new_user("bob@x.test").await;
+    let nobody = "update auth.users set aud = null where email = 'bob@x.test'";
+    app.database.run(nobody).await;
+    app.sign_in("bob@x.test").await;
+    let all = app.admin("GET", "/users", Value::Null).await.json();
+    assert_eq!(
+        (&all["aud"], all["users"][0]["email"].as_str()),
+        (&json!("authenticated"), Some("bob@x.test"))
+    );
+    assert_eq!(all["users"].as_array().map(Vec::len), Some(1));
+    // An address is one person's all the same.
+    let named = json!({ "email": "ada@x.test", "password": PASSWORD, "aud": "" });
+    assert_eq!(refusal(&app.admin("POST", "/users", named).await), refused(422, "email_exists"));
+    assert_eq!(refusal(&app.auth("/signup", ada).await), refused(422, "email_exists"));
 }
 
 #[tokio::test]

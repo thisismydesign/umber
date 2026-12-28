@@ -22,7 +22,9 @@ use super::pkce::{self, Challenge};
 use super::requests::by_phone;
 use super::sms::{Errand, Purpose, number};
 use super::users::{INSTANCE, NewUser, User, address};
-use super::{AnyoneSignedIn, Auth, Input, SessionRules, Shared, SignedIn, within};
+use super::{
+    AUDIENCE, AnyoneSignedIn, Auth, Input, OTHERS, SessionRules, Shared, SignedIn, within,
+};
 use crate::gateway::ClientAddr;
 
 /// How a session was opened, as its tokens say; a session by PKCE names the kind of link instead.
@@ -42,6 +44,19 @@ pub struct Device {
     pub session: Uuid,
     /// The application that opens it for them.
     pub tenant: Option<Tenant>,
+    /// The audience whose people the request is about.
+    pub asks_for: Option<String>,
+}
+
+impl Device {
+    pub fn audience(&self) -> &str {
+        self.asks_for.as_deref().unwrap_or(AUDIENCE)
+    }
+
+    /// Whether the request may be about `user`.
+    pub fn means(&self, user: &User) -> bool {
+        self.asks_for.as_deref().is_none_or(|audience| user.is_of(audience))
+    }
 }
 
 /// An application that somebody let into their account, and for what.
@@ -53,7 +68,8 @@ pub struct Tenant {
 
 impl Default for Device {
     fn default() -> Self {
-        Self { user_agent: None, address: None, session: Uuid::new_v4(), tenant: None }
+        let session = Uuid::new_v4();
+        Self { user_agent: None, address: None, session, tenant: None, asks_for: None }
     }
 }
 
@@ -276,6 +292,7 @@ impl Auth {
                 None => User::by_email(&mut db, &email).await?,
             }
         };
+        let user = user.filter(|user| user.is_of(device.audience()));
         let hash = user.as_ref().and_then(|user| self.hash_of(user));
         let matches = self.passwords.matches(password, hash.as_deref()).await;
         if let Some(user) = user.as_ref().filter(|user| hash.is_some() && !user.is_banned()) {
@@ -672,7 +689,7 @@ pub async fn sign_up(
         user_metadata: body["data"].as_object(),
         ..NewUser::default()
     };
-    let (user, new) = match auth.find(&email).await? {
+    let (user, new) = match auth.find(&email, &device).await? {
         Some(user) if !confirms => {
             auth.repeated(&user, "email").await?;
             let message = "User already registered";
@@ -680,7 +697,7 @@ pub async fn sign_up(
         }
         Some(user) if user.email_confirmed_at.is_some() => {
             auth.repeated(&user, "email").await?;
-            return Ok(someone_new("email", &email, &body["data"]));
+            return Ok(someone_new("email", &email, &body["data"], &device));
         }
         // Left as it is: nothing shows that the same person asks again.
         Some(user) => (user, None),
@@ -750,10 +767,10 @@ impl Auth {
 
 /// The answer to signing up with an address or a number that is taken, which does not say so. As with GoTrue, only the empty
 /// `role` and `identities` tell.
-pub fn someone_new(provider: &str, whose: &str, data: &Value) -> Response {
+pub fn someone_new(provider: &str, whose: &str, data: &Value, device: &Device) -> Response {
     let now = Utc::now();
     let mut user = json!({
-        "id": Uuid::new_v4(), "aud": "authenticated", "role": "", "email": "", "phone": "",
+        "id": Uuid::new_v4(), "aud": device.audience(), "role": "", "email": "", "phone": "",
         "confirmation_sent_at": now, "app_metadata": { "provider": provider, "providers": [provider] },
         "user_metadata": data.as_object().cloned().unwrap_or_default(), "identities": [],
         "created_at": now, "updated_at": now, "is_anonymous": false,
@@ -798,8 +815,11 @@ pub async fn logout(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-pub async fn read_self(signed_in: AnyoneSignedIn) -> Response {
-    Json(signed_in.user).into_response()
+pub async fn read_self(signed_in: AnyoneSignedIn, device: Device) -> Result<Response, AuthError> {
+    if !device.means(&signed_in.user) {
+        return Err(AuthError::invalid(OTHERS));
+    }
+    Ok(Json(signed_in.user).into_response())
 }
 
 pub async fn update_self(

@@ -19,7 +19,7 @@ use super::profiles::Profile;
 use super::providers::Provider;
 use super::sessions::{self, Device, banned};
 use super::users::{NewUser, User};
-use super::{Auth, Shared, SignedIn};
+use super::{Auth, OTHERS, Shared, SignedIn};
 
 /// Which account somebody comes for.
 #[derive(Clone, Copy)]
@@ -188,7 +188,7 @@ impl Auth {
                 Admitted::Unconfirmed(known) => break known,
                 _ => {
                     let email = profile.email().map(|email| email.address.as_str());
-                    let new = newcomer(provider, profile, email.unwrap_or_default());
+                    let new = newcomer(provider, profile, email.unwrap_or_default(), device);
                     self.expected(new, device).await?;
                     profile.welcome.store(true, Relaxed);
                 }
@@ -201,7 +201,8 @@ impl Auth {
         let (user, new) = match known {
             Some(user) => (user, None),
             None => {
-                let (user, new) = newcomer(provider, profile, &email).rehearse(&self.pool).await?;
+                let new = newcomer(provider, profile, &email, device);
+                let (user, new) = new.rehearse(&self.pool).await?;
                 (user, Some(new))
             }
         };
@@ -263,7 +264,7 @@ impl Auth {
             }
         };
         let Some(user) = user else {
-            return self.admit_newcomer(db, provider, profile).await;
+            return self.admit_newcomer(db, provider, profile, device).await;
         };
         let pending = !user.email.is_empty() && user.confirmed_at.is_none();
         if pending && self.confirms() && !verified.contains(&user.email.as_str()) {
@@ -306,7 +307,7 @@ impl Auth {
     ) -> Result<User, AuthError> {
         // First, as when somebody signs in, who then waits for the user.
         let owner = owner(db, provider, profile).await?;
-        let invited = self.open_token(db, "invite", &[token]).await?;
+        let invited = self.open_token(db, "invite", &[token], None).await?;
         let (user, _) = invited.ok_or_else(|| {
             AuthError::new(StatusCode::NOT_FOUND, "invite_not_found", "Invite not found")
         })?;
@@ -338,6 +339,7 @@ impl Auth {
         db: &mut PgConnection,
         provider: &Provider,
         profile: &Profile,
+        device: &Device,
     ) -> Result<Admitted, AuthError> {
         self.open_to_signup()?;
         let new = match profile.email() {
@@ -355,9 +357,9 @@ impl Auth {
                         return Ok(Admitted::Unconfirmed(None));
                     }
                 }
-                NewUser { confirmed: true, ..newcomer(provider, profile, &email.address) }
+                NewUser { confirmed: true, ..newcomer(provider, profile, &email.address, device) }
             }
-            None if provider.email_optional => newcomer(provider, profile, ""),
+            None if provider.email_optional => newcomer(provider, profile, "", device),
             None => return Err(no_email()),
         };
         if self.hooks.has(Point::NewUser) && !profile.welcome.load(Relaxed) {
@@ -483,9 +485,15 @@ impl Auth {
 }
 
 /// Theirs is all that is known of them.
-fn newcomer<'a>(provider: &'a Provider, profile: &'a Profile, email: &'a str) -> NewUser<'a> {
+fn newcomer<'a>(
+    provider: &'a Provider,
+    profile: &'a Profile,
+    email: &'a str,
+    device: &'a Device,
+) -> NewUser<'a> {
     NewUser {
         id: Some(profile.newcomer),
+        audience: device.audience(),
         email,
         by: Some((&provider.name, &profile.subject)),
         user_metadata: Some(&profile.claims),
@@ -499,6 +507,9 @@ pub async fn unlink(
     Path(id): Path<String>,
     device: Device,
 ) -> Result<Response, AuthError> {
+    if !device.means(&signed_in.user) {
+        return Err(AuthError::new(StatusCode::FORBIDDEN, "unexpected_audience", OTHERS));
+    }
     auth.may_link(&signed_in)?;
     let id: Uuid = id.parse().map_err(|_| {
         let message = "identity_id must be an UUID";

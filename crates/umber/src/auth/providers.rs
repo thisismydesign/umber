@@ -17,8 +17,8 @@ pub struct OAuthProviders {
     all: Vec<Arc<Provider>>,
     /// Made when it is first needed, unless there are any.
     web: Arc<OnceLock<Web>>,
-    /// For those an administrator adds.
-    web_for_added: Arc<OnceLock<Web>>,
+    /// For those an administrator adds, without private addresses and with them.
+    webs_for_added: Arc<[OnceLock<Web>; 2]>,
     trusted: Vec<CertificateDer<'static>>,
 }
 
@@ -382,10 +382,11 @@ impl OAuthProviders {
         self.web.get_or_init(|| Web::trusting(&self.trusted, Reach::Anywhere)).clone()
     }
 
-    /// What is said of these is not the operator's word. `private_addresses` MUST be the same each time.
+    /// What is said of these is not the operator's word.
     pub(super) fn web_for_added(&self, private_addresses: bool) -> Web {
+        let web = &self.webs_for_added[usize::from(private_addresses)];
         let reach = Reach::Allowed { private_addresses };
-        self.web_for_added.get_or_init(|| Web::trusting(&self.trusted, reach)).clone()
+        web.get_or_init(|| Web::trusting(&self.trusted, reach)).clone()
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {

@@ -189,13 +189,14 @@ pub async fn generate(
         ..NewUser::default()
     };
     let makes = ["magiclink", "signup", "invite"].contains(&kind);
-    let new = if makes && auth.find(&email).await?.is_none() {
+    let new = if makes && auth.find(&email, &device).await?.is_none() {
         auth.admitted(new, &device).await?
     } else {
         new
     };
     let mut tx = auth.pool.begin().await?;
     let known = User::by_email(&mut tx, &email).await?;
+    let known = known.filter(|user| user.is_of(device.audience()));
     let made = known.is_none();
     let (user, kind) = match (known, kind) {
         (None, "recovery" | "email_change_current" | "email_change_new") => {
@@ -271,14 +272,16 @@ impl Auth {
     }
 
     /// Spends the token with one of these hashes, and every other its user has unless it is half of a change of address.
+    /// It has to be one of `audience`, if any is given.
     async fn open(
         &self,
         kind: &str,
         hashes: &[&str],
+        audience: Option<&str>,
         device: &Device,
         pkce: bool,
     ) -> Result<Opened, AuthError> {
-        let spend = || self.spend(kind, hashes, device, pkce);
+        let spend = || self.spend(kind, hashes, audience, device, pkce);
         let (opened, before) = self.settle(device, spend).await?;
         if kind == "email_change" && !before.email.is_empty() && !matches!(opened, Opened::Half) {
             let notice = Notice::Email { old: &before.email };
@@ -296,6 +299,7 @@ impl Auth {
         db: &mut PgConnection,
         kind: &str,
         hashes: &[&str],
+        audience: Option<&str>,
     ) -> Result<Option<(Uuid, String)>, AuthError> {
         // Before any token, here and wherever tokens change, so that two at once take turns. Rows that refer to the
         // user do not wait for this, nor this for them.
@@ -313,9 +317,11 @@ impl Auth {
                and relates_to like '%@%' and relates_to = lower(case token_type
                  when 'email_change_token_new' then u.email_change else u.email end)
                and t.created_at > (now() at time zone 'utc') - make_interval(secs => $3)
+               and ($4 is null or coalesce(u.aud, 'authenticated') = $4)
              returning t.user_id, token_type::text",
         );
         let opened = opened.bind(hashes).bind(opened_by(kind)?).bind(f64::from(self.otp_expiry));
+        let opened = opened.bind(audience);
         Ok(opened.fetch_optional(db).await?)
     }
 
@@ -324,11 +330,12 @@ impl Auth {
         &self,
         kind: &str,
         hashes: &[&str],
+        audience: Option<&str>,
         device: &Device,
         pkce: bool,
     ) -> Result<(Transaction<'static, Postgres>, (Opened, User)), AuthError> {
         let mut tx = self.pool.begin().await?;
-        let opened = self.open_token(&mut tx, kind, hashes).await?;
+        let opened = self.open_token(&mut tx, kind, hashes, audience).await?;
         let (user, stored) =
             opened.ok_or_else(|| expired("Email link is invalid or has expired"))?;
         let user = User::by_id(&mut tx, user).await?.ok_or_else(AuthError::no_user)?;
@@ -477,12 +484,13 @@ pub async fn verify(
         return Ok(auth.answer(&issued));
     }
     let opened = match (text("token_hash"), text("token"), &body["email"]) {
-        (Some(hash), _, _) => auth.open(kind, &[hash], &device, false).await?,
+        (Some(hash), _, _) => auth.open(kind, &[hash], None, &device, false).await?,
         (None, Some(code), email @ Value::String(_)) => {
             let hash = hash(&address(email)?, code);
             // A code from a mail opens a session itself, whatever the link beside it brings.
             let either = [hash.as_str(), &format!("{PREFIX}{hash}")];
-            auth.open(kind, &either, &device, false).await.map_err(|error| match error.code {
+            let opened = auth.open(kind, &either, Some(device.audience()), &device, false).await;
+            opened.map_err(|error| match error.code {
                 "otp_expired" => expired("Token has expired or is invalid"),
                 _ => error,
             })?
@@ -523,7 +531,7 @@ pub async fn follow(
         return Err(AuthError::invalid("Verify requires a verification type and a token"));
     };
     let pkce = token.starts_with(PREFIX);
-    let told = match auth.open(&kind, &[&token], &device, pkce).await {
+    let told = match auth.open(&kind, &[&token], None, &device, pkce).await {
         Ok(Opened::Session(issued)) => vec![
             ("access_token", issued.access_token),
             ("expires_at", issued.expires_at.to_string()),

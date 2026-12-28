@@ -78,7 +78,7 @@ pub async fn otp(
     let challenge = Challenge::read(&body)?;
     auth.limit_otp(device.address)?;
     let _claim = mailer.claim(&email)?;
-    let user = auth.find(&email).await?;
+    let user = auth.find(&email, &device).await?;
     if user.is_none() && body["create_user"].as_bool() == Some(false) {
         let message = "Signups not allowed for otp";
         return Err(AuthError::unprocessable("otp_disabled", message));
@@ -118,7 +118,7 @@ pub async fn recover(
     let challenge = Challenge::read(&body)?;
     auth.limit_otp(device.address)?;
     let _claim = mailer.claim(&email)?;
-    match auth.find(&email).await? {
+    match auth.find(&email, &device).await? {
         Some(user) => {
             sent(auth.post(&user, None, &RECOVERY, challenge.as_ref(), &return_to, &device).await)
         }
@@ -152,7 +152,7 @@ pub async fn resend(
     let challenge = Challenge::read(&body)?;
     auth.limit_otp(device.address)?;
     let _claim = mailer.claim(&email)?;
-    let user = auth.find(&email).await?;
+    let user = auth.find(&email, &device).await?;
     let (kind, user) = match body["type"].as_str() {
         Some("signup") => (CONFIRMATION, user.filter(|user| user.email_confirmed_at.is_none())),
         _ => (EMAIL_CHANGE, user.filter(|user| !user.new_email.is_empty())),
@@ -175,7 +175,7 @@ pub async fn invite(
     let mailer = auth.mailer()?;
     let email = email(&body, "An email address is required")?;
     let _claim = mailer.claim(&email)?;
-    let (user, new) = match auth.find(&email).await? {
+    let (user, new) = match auth.find(&email, &device).await? {
         Some(user) if user.email_confirmed_at.is_some() => return Err(AuthError::email_exists()),
         Some(user) => (user, None),
         None => {
@@ -224,8 +224,10 @@ pub async fn reauthenticate(
 }
 
 impl Auth {
-    pub async fn find(&self, email: &str) -> Result<Option<User>, sqlx::Error> {
-        User::by_email(&mut *self.pool.acquire().await?, email).await
+    /// Somebody of the audience that `device` asks for.
+    pub async fn find(&self, email: &str, device: &Device) -> Result<Option<User>, sqlx::Error> {
+        let user = User::by_email(&mut *self.pool.acquire().await?, email).await?;
+        Ok(user.filter(|user| user.is_of(device.audience())))
     }
 
     /// The user as they are by now.

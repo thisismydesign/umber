@@ -524,7 +524,8 @@ impl Auth {
         let known = if approval.is_some() { None } else { Some(hash.as_str()) };
         let open = || async {
             let mut tx = self.pool.begin().await?;
-            let user = self.spend_text(&mut tx, kind, phone, known).await?.ok_or_else(expired)?;
+            let user = self.spend_text(&mut tx, kind, phone, known, device).await?;
+            let user = user.ok_or_else(expired)?;
             let issued = self.open_session(&mut tx, &user, OTP, device).await?;
             Ok((tx, (issued, user)))
         };
@@ -544,6 +545,7 @@ impl Auth {
         kind: &str,
         phone: &str,
         hash: Option<&str>,
+        device: &Device,
     ) -> Result<Option<User>, AuthError> {
         let stored = if kind == "sms" { "confirmation_token" } else { "phone_change_token" };
         let expiry = self.texter.as_ref().map_or(0, |texter| texter.sms.otp_expiry);
@@ -553,13 +555,14 @@ impl Auth {
             "select u.id from auth.users u join auth.one_time_tokens t on t.user_id = u.id
              where t.token_type::text = $1 and t.relates_to = $2 and ($3::text is null or t.token_hash = $3)
                and case $1 when 'confirmation_token' then u.phone else u.phone_change end = $2
-               and t.created_at > (now() at time zone 'utc') - make_interval(secs => $4)
+               and t.created_at > (now() at time zone 'utc') - make_interval(secs => $4) and coalesce(u.aud, 'authenticated') = $5
              for no key update of u",
         )
         .bind(stored)
         .bind(phone)
         .bind(hash)
         .bind(f64::from(expiry))
+        .bind(device.audience())
         .fetch_all(&mut *db)
         .await?;
         // Two may wait for the same number, and a gateway that makes up its codes does not tell whose this one is.
@@ -594,8 +597,13 @@ impl Auth {
         Ok(Some(user))
     }
 
-    pub async fn find_by_phone(&self, phone: &str) -> Result<Option<User>, sqlx::Error> {
-        User::by_phone(&mut *self.pool.acquire().await?, phone).await
+    async fn find_by_phone(
+        &self,
+        phone: &str,
+        device: &Device,
+    ) -> Result<Option<User>, sqlx::Error> {
+        let user = User::by_phone(&mut *self.pool.acquire().await?, phone).await?;
+        Ok(user.filter(|user| user.is_of(device.audience())))
     }
 
     /// Opens a session at once, or texts a code to confirm the number by.
@@ -625,7 +633,7 @@ impl Auth {
             user_metadata: body["data"].as_object(),
             ..NewUser::default()
         };
-        let (user, new) = match self.find_by_phone(&phone).await? {
+        let (user, new) = match self.find_by_phone(&phone, device).await? {
             Some(user) if !confirms => {
                 self.repeated(&user, "phone").await?;
                 let message = "User already registered";
@@ -633,7 +641,7 @@ impl Auth {
             }
             Some(user) if user.phone_confirmed_at.is_some() => {
                 self.repeated(&user, "phone").await?;
-                return Ok(someone_new("phone", &phone, &body["data"]));
+                return Ok(someone_new("phone", &phone, &body["data"], device));
             }
             // Left as it is: nothing shows that the same person asks again.
             Some(user) => (user, None),
@@ -657,7 +665,7 @@ impl Auth {
         Challenge::read(body)?;
         self.limit_otp(device.address)?;
         let _claim = texter.claim(&phone)?;
-        let user = self.find_by_phone(&phone).await?;
+        let user = self.find_by_phone(&phone, device).await?;
         if user.is_none() && body["create_user"].as_bool() == Some(false) {
             let message = "Signups not allowed for otp";
             return Err(AuthError::unprocessable("otp_disabled", message));
@@ -689,7 +697,7 @@ impl Auth {
         let texter = self.texter("Phone logins are disabled")?;
         let phone = number(body["phone"].as_str().unwrap_or_default())?;
         self.limit_otp(device.address)?;
-        let Some(user) = self.find_by_phone(&phone).await? else { return Ok(()) };
+        let Some(user) = self.find_by_phone(&phone, device).await? else { return Ok(()) };
         let (purpose, to) = match body["type"].as_str() {
             Some("sms") if user.phone_confirmed_at.is_none() => (Purpose::Confirmation, phone),
             Some("phone_change") if !user.new_phone.is_empty() => {

@@ -60,8 +60,9 @@ async function enter(bench: Bench, provider: string, person: Person) {
   return { told, user: data.user! };
 }
 
+/** GoTrue lists them in any order. */
 const names = (user: { identities?: { provider: string }[] }) =>
-  user.identities!.map((identity) => identity.provider);
+  user.identities!.map((identity) => identity.provider).toSorted();
 
 onBoth(
   "signing in with a provider",
@@ -617,7 +618,7 @@ onBoth(
       assert.equal(error, null);
       const { user } = (await db.auth.getUser()).data;
       assert.equal(user!.email, email);
-      assert.deepEqual(names(user!), ["email", "custom:acme"]);
+      assert.deepEqual(names(user!), ["custom:acme", "email"]);
     });
   },
 );

@@ -49,7 +49,7 @@ The larger gaps; the tables below have the smaller ones.
 | `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `UMBER_ENABLE_MANUAL_LINKING` |
 | Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `UMBER_JWT_KEYS` |
 | Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `send_sms`, `before_user_created`, `after_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
-| Another audience than `authenticated` (`X-JWT-AUD`, `aud`) | `501` |
+| People of another audience than `authenticated`, kept apart: `X-JWT-AUD`, `aud` | yes |
 | Adding and changing providers while the server runs: `admin.customProviders`, any that speaks OAuth 2 or OpenID Connect | yes |
 | Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `UMBER_SMS_PROVIDER`, else refused |
 | Other applications that sign people in with this server, once they agree: OAuth 2.1 with PKCE, OpenID Connect, discovery, refresh, userinfo; `auth.oauth.*`, `auth.admin.oauth.*`, and applications that enter themselves; `client_id` in their tokens | off unless `UMBER_OAUTH_SERVER_ENABLED`; see [Deploy](deploy.md#other-applications) |
@@ -302,6 +302,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
   - What does not fit the table, such as a name of more than 100 characters, is `400`, not `500`. A provider named in `UMBER_OAUTH_PROVIDERS` cannot be added again, and is not listed.
 - Unlinking never gives an account an address that is not verified.
 - Every provider known to take a PKCE challenge is sent one, except Slack, where an application has to turn it on for good; GoTrue does so only for some. What Twitter gives a browser to take back works only for the sign-in it was given for. The secret goes in the one way a provider documents, where GoTrue tries both. `linkedin_oidc` and `vercel_marketplace` are found as their issuers describe themselves, and `UMBER_OAUTH_<NAME>_URL` is then another issuer. Azure, Google and Keycloak are asked for `openid email profile`, and need no scopes to be named. A parameter given twice is sent once. `redirect_to` and `invite_token` are not passed on to them.
+- An address or a number that somebody of another audience has is `email_exists` or `phone_exists`, where GoTrue answers `500`. Whoever has no `aud` in the table is of `authenticated`.
 - Azure is told apart by the tenant in the token, and a tenant may be configured by its domain. Tokens of its version 1 are refused.
 - ID tokens are signed with RS256, ES256 or PS256, and name their provider; `issuer` with `client_id` instead is `501`.
 - A code from a provider is tried once: when that fails, signing in starts over.

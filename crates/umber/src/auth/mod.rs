@@ -289,7 +289,6 @@ impl Auth {
         router
             .fallback(async || (StatusCode::NOT_FOUND, "404 page not found\n"))
             .merge(passkeys::router(&self))
-            .layer(from_fn(one_audience))
             .with_state(self)
     }
 
@@ -315,23 +314,9 @@ impl Auth {
     }
 }
 
+/// Of whoever says nothing else. GoTrue keeps the people of each audience apart.
 const AUDIENCE: &str = "authenticated";
-
-/// GoTrue keeps the people of each audience apart.
-fn check_audience(asked: Option<&str>) -> Result<(), AuthError> {
-    match asked {
-        None | Some("" | AUDIENCE) => Ok(()),
-        Some(_) => Err(AuthError::unsupported("An audience other than authenticated")),
-    }
-}
-
-async fn one_audience(request: Request, next: Next) -> Response {
-    let asked = request.headers().get("x-jwt-aud").map(|asked| asked.to_str().unwrap_or("?"));
-    match check_audience(asked) {
-        Ok(()) => next.run(request).await,
-        Err(refusal) => refusal.into_response(),
-    }
-}
+const OTHERS: &str = "Token audience doesn't match request audience";
 
 async fn only_if_enabled(State(auth): Shared, request: Request, next: Next) -> Response {
     if auth.lets_applications_in() {
@@ -591,9 +576,13 @@ impl<S: Send + Sync> FromRequestParts<S> for Device {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let user_agent = parts.headers.get(header::USER_AGENT);
+        let text = |name: &str| {
+            let value = parts.headers.get(name).and_then(|value| value.to_str().ok());
+            value.filter(|value| !value.is_empty()).map(str::to_owned)
+        };
         Ok(Self {
-            user_agent: user_agent.and_then(|value| value.to_str().ok()).map(str::to_owned),
+            user_agent: text("user-agent"),
+            asks_for: text("x-jwt-aud"),
             address: parts.extensions.get().copied(),
             ..Self::default()
         })

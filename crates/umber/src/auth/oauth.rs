@@ -130,7 +130,7 @@ impl Auth {
             // The answer tells whether it is one.
             self.limit_verify(device.address)?;
             let mut tx = self.pool.begin().await?;
-            let invited = self.open_token(&mut tx, "invite", &[token]).await?;
+            let invited = self.open_token(&mut tx, "invite", &[token], None).await?;
             // It is only spent on the way back.
             tx.rollback().await?;
             invited.ok_or_else(|| {

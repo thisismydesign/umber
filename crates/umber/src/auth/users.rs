@@ -15,7 +15,7 @@ use super::hooks::Point;
 use super::pages::{Page, paged};
 use super::sessions::Device;
 use super::sms::number;
-use super::{Admin, Auth, Input, Shared, pkce, sessions};
+use super::{AUDIENCE, Admin, Auth, Input, Shared, pkce, sessions};
 
 /// GoTrue finds users by this column, which only its hosted form ever set to anything else.
 pub const INSTANCE: Uuid = Uuid::nil();
@@ -103,6 +103,10 @@ impl User {
     /// Whether they have a second factor that works.
     pub fn has_factor(&self) -> bool {
         self.factors().any(|factor| factor["status"] == "verified")
+    }
+
+    pub fn is_of(&self, audience: &str) -> bool {
+        self.aud.as_deref().unwrap_or(AUDIENCE) == audience
     }
 
     pub fn has_identity(&self, provider: &str) -> bool {
@@ -519,6 +523,8 @@ impl User {
 #[derive(Clone, Copy, Default)]
 pub struct NewUser<'a> {
     pub id: Option<Uuid>,
+    /// The usual one if empty.
+    pub audience: &'a str,
     /// None makes a guest, unless they come with a phone or `by` a provider.
     pub email: &'a str,
     pub phone: &'a str,
@@ -577,7 +583,7 @@ impl NewUser<'_> {
             "insert into auth.users (instance_id, id, aud, role, email, phone, encrypted_password,
                raw_app_meta_data, raw_user_meta_data, created_at, updated_at, confirmation_token,
                recovery_token, email_change_token_new, email_change, is_anonymous)
-             values ($1, $2, 'authenticated', $3, nullif($4, ''), nullif($5, ''), $6, $7,
+             values ($1, $2, coalesce(nullif($10, ''), 'authenticated'), $3, nullif($4, ''), nullif($5, ''), $6, $7,
                coalesce($8, '{}'), now(), now(), '', '', '', '', $9)",
         )
         .bind(INSTANCE)
@@ -589,6 +595,7 @@ impl NewUser<'_> {
         .bind(app_metadata)
         .bind(self.user_metadata.map(sqlx::types::Json))
         .bind(identities.is_empty())
+        .bind(self.audience)
         .execute(&mut *db)
         .await?;
         let mut user_metadata = self.user_metadata.cloned();
@@ -631,8 +638,9 @@ impl Auth {
     pub async fn expected<'a>(
         &self,
         new: NewUser<'a>,
-        device: &Device,
+        device: &'a Device,
     ) -> Result<(User, NewUser<'a>), AuthError> {
+        let new = NewUser { audience: device.audience(), ..new };
         let (user, new) = new.rehearse(&self.pool).await?;
         self.hooks.ask(&self.pool, Point::NewUser, device, json!({ "user": user })).await?;
         Ok((user, new))
@@ -642,12 +650,13 @@ impl Auth {
     pub async fn admitted<'a>(
         &self,
         new: NewUser<'a>,
-        device: &Device,
+        device: &'a Device,
     ) -> Result<NewUser<'a>, AuthError> {
         if self.hooks.has(Point::NewUser) {
             return Ok(self.expected(new, device).await?.1);
         }
-        Ok(NewUser { id: new.id.or_else(|| Some(Uuid::new_v4())), ..new })
+        let id = new.id.or_else(|| Some(Uuid::new_v4()));
+        Ok(NewUser { id, audience: device.audience(), ..new })
     }
 
     /// Tells the hook that hears of people once they are there, which is for good, whatever it answers.
@@ -724,9 +733,9 @@ fn contacts(body: &Value) -> Result<(Option<String>, Option<String>), AuthError>
 pub async fn create(
     State(auth): Shared,
     _: Admin,
+    device: Device,
     Input(body): Input,
 ) -> Result<Response, AuthError> {
-    super::check_audience(body["aud"].as_str())?;
     let (email, phone) = contacts(&body)?;
     if email.is_none() && phone.is_none() {
         return Err(AuthError::invalid("Cannot create a user without either an email or phone"));
@@ -773,6 +782,7 @@ pub async fn create(
     }
     let new = NewUser {
         id,
+        audience: body["aud"].as_str().filter(|aud| !aud.is_empty()).unwrap_or(device.audience()),
         email: email.as_deref().unwrap_or_default(),
         phone: phone.as_deref().unwrap_or_default(),
         by: None,
@@ -925,6 +935,7 @@ pub async fn delete(
 pub async fn list(
     State(auth): Shared,
     _: Admin,
+    device: Device,
     Query(query): Query<Page>,
 ) -> Result<Response, AuthError> {
     let filter = query.filter.as_deref().unwrap_or_default();
@@ -932,24 +943,26 @@ pub async fn list(
     let mut tx = auth.pool.begin().await?;
     let total: i64 = sqlx::query_scalar(
         "select count(*) from auth.users
-         where strpos(lower(concat_ws(e'\n', email, raw_user_meta_data ->> 'full_name')), lower($1)) > 0
-           or $1 = ''",
+         where coalesce(aud, 'authenticated') = $2 and ($1 = ''
+           or strpos(lower(concat_ws(e'\n', email, raw_user_meta_data ->> 'full_name')), lower($1)) > 0)",
     )
     .bind(filter)
+    .bind(device.audience())
     .fetch_one(&mut *tx)
     .await?;
     let users: Vec<User> = sqlx::query_as(select!(
-        "where strpos(lower(concat_ws(e'\n', email, raw_user_meta_data ->> 'full_name')), lower($1)) > 0
-           or $1 = ''
+        "where coalesce(aud, 'authenticated') = $5 and ($1 = ''
+           or strpos(lower(concat_ws(e'\n', email, raw_user_meta_data ->> 'full_name')), lower($1)) > 0)
          order by case when $4 then created_at end, created_at desc, id limit $2 offset $3"
     ))
     .bind(filter)
     .bind(query.size()?)
     .bind(query.start()?)
     .bind(ascending)
+    .bind(device.audience())
     .fetch_all(&mut *tx)
     .await?;
-    paged("users", &query, total, json!({ "users": users, "aud": "authenticated" }))
+    paged("users", &query, total, json!({ "users": users, "aud": device.audience() }))
 }
 
 #[cfg(test)]

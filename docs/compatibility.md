@@ -4,6 +4,24 @@ Every request for something this server does not do fails and says so, as does a
 
 Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19, Realtime 2.147.1, pg_graphql 1.6.2, postgres-meta 0.100.0. `compat/` holds the tests.
 
+## Not supported
+
+The larger gaps; the tables below have the smaller ones.
+
+- **SAML** single sign-on; [Decisions](technical.md#decisions) says why, and what to do instead.
+- **Supabase's Studio**; the [dashboard](#dashboard) here is a smaller one of its own.
+- **Logs and analytics** (Logflare): the server writes its log to the console.
+- **Analytics and vector buckets.**
+- **Some sign-in providers**, such as X and Notion. Any OpenID issuer works.
+- **Default grants on tables:** API roles, `service_role` too, reach only the tables a migration grants them.
+- **Extensions PostgreSQL does not bring**, such as `vector` and `postgis`, until you [install them](deploy.md#extensions).
+- **AI models** in Edge Functions (`Supabase.ai`).
+- **GraphQL subscriptions.**
+- **Realtime over several servers**: channels are shared within one process.
+- **A connection pooler**; [Deploy](deploy.md#connections) says what one in between must do.
+- **Files in a cloud's object storage**: they are on local disk, in `UMBER_STORAGE_DIR`.
+- **What Supabase's platform adds** and its self-hosted stack has not: the Management API, branches, read replicas, managed backups.
+
 ## Auth
 
 | | |
@@ -334,14 +352,3 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - `reset all` shuts the vault for the rest of a migration, or of what `/pg/query` runs.
 - The vault opens on this server's connections and in `umber migrate` only. `psql`, an Edge Function with `SUPABASE_DB_URL` and a PostgREST in place of this server's own do not have the key, and are told so. An Edge Function reads a secret by way of a function in the database.
 - `vault.secrets` holds what this server sealed, not what pgsodium would open.
-
-## Out of scope
-
-Besides what the tables above refuse:
-
-- Supabase's Studio. [Dashboard](#dashboard) says what there is instead.
-- Logs and analytics (Logflare): the server writes its log to the console.
-- Storage on another object store: files are in `UMBER_STORAGE_DIR`.
-- Realtime over several servers.
-- A connection pooler; [Deploy](deploy.md#connections) says what one in between must do.
-- What Supabase's platform adds and its self-hosted stack has not: the Management API, branches, read replicas, managed backups.

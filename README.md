@@ -58,22 +58,6 @@ Umber is one binary beside PostgreSQL, and a library for a server of your own. [
 
 See [`docs/deploy.md`](docs/deploy.md) to deploy or to [move from Supabase](docs/deploy.md#moving-from-supabase), [`docs/technical.md`](docs/technical.md) for how it is put together and [`AGENTS.md`](AGENTS.md) to work on it.
 
-## Not supported
-
-- **SAML** single sign-on.
-- **Supabase's Studio**; the dashboard here is a smaller one of its own.
-- **Logs and analytics.**
-- **Analytics and vector buckets.**
-- **Some sign-in providers**, such as X and Notion. Any OpenID issuer works.
-- **Default grants on tables:** API roles, `service_role` too, reach only the tables a migration grants them.
-- **Extensions PostgreSQL does not bring**, such as `vector` and `postgis`, until you install them.
-- **AI models** in Edge Functions (`Supabase.ai`).
-- **GraphQL subscriptions.**
-- **Realtime over several servers**: channels are shared within one process.
-- **A connection pooler.**
-- **Files in a cloud's object storage**: they are on local disk.
-- **What Supabase's platform adds**: the Management API, branches, read replicas, managed backups.
-
-Every request for something unsupported fails and says so. [Compatibility](docs/compatibility.md) has every feature, the smaller gaps and each difference in behaviour.
+## License
 
 [MIT](LICENSE). [What comes from others](THIRD-PARTY.md) names whose texts and code are in it.

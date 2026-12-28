@@ -432,6 +432,7 @@ impl Auth {
     ) -> Result<User, AuthError> {
         let sent = self.send(user, kind, challenge, return_to, device).await?;
         let mut tx = self.pool.begin().await?;
+        let made = new.is_some();
         if let Some(new) = new {
             new.create(&mut tx).await?;
         }
@@ -455,6 +456,9 @@ impl Auth {
         };
         self.note(&mut tx, actor, action, traits).await?;
         tx.commit().await?;
+        if made {
+            self.created(&user, device).await?;
+        }
         Ok(user)
     }
 }

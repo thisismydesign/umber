@@ -742,7 +742,9 @@ impl Auth {
             let issued = self.open_session(&mut tx, &user, method, device).await?;
             Ok((tx, issued))
         };
-        Ok(self.answer(&self.settle(device, open).await?))
+        let issued = self.settle(device, open).await?;
+        self.created(&issued.user, device).await?;
+        Ok(self.answer(&issued))
     }
 }
 

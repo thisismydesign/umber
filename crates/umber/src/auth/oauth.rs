@@ -241,6 +241,7 @@ impl Auth {
             .await?;
             let code = code.ok_or_else(over)?;
             tx.commit().await?;
+            self.entered(&profile, &user, device).await?;
             self.tell_of_link(provider, flow.target, &user, device).await;
             return Ok(with_query(&flow.return_to, &[("code", code)]));
         }
@@ -254,6 +255,7 @@ impl Auth {
             Ok((tx, issued))
         };
         let issued: Issued = self.settle(device, open).await?;
+        self.entered(&profile, &issued.user, device).await?;
         self.tell_of_link(provider, flow.target, &issued.user, device).await;
         let mut told = vec![
             ("access_token", issued.access_token),
@@ -338,6 +340,7 @@ impl Auth {
             Ok((tx, issued))
         };
         let issued = self.settle(&device, open).await?;
+        self.entered(&profile, &issued.user, &device).await?;
         self.tell_of_link(provider, account, &issued.user, &device).await;
         Ok(self.answer(&issued))
     }

@@ -361,3 +361,77 @@ onBoth(
     });
   },
 );
+
+onBoth(
+  "a hook for those who are there",
+  {
+    ...{ signup: true, anonymous: true, mail: { frequency: 0 }, providers: ["github"] },
+    hooks: { after_user_created: "http" },
+  },
+  (bench) => {
+    const heard = () => bench.hooks.take("after_user_created");
+    const enter = async () => {
+      const person = bench.provider.add({ email: bench.anyEmail() });
+      const options = { skipBrowserRedirect: true, queryParams: { login_hint: person.id } };
+      const sent = await bench.client().auth.signInWithOAuth({ provider: "github", options });
+      let at = sent.data.url!;
+      for (const _ of ["the provider", "back", "the application"])
+        at = (await fetch(at, { redirect: "manual" })).headers.get("location")!;
+      const told = new URLSearchParams(new URL(at).hash.slice(1));
+      return { email: person.email!, refused: told.get("error_description") };
+    };
+
+    test("hears of everybody once", async () => {
+      const { auth } = bench.client();
+      const by = async (ask: (email: string) => Promise<{ error: unknown }>) => {
+        const email = bench.anyEmail();
+        assert.equal((await ask(email)).error, null);
+        return email;
+      };
+      const emails = [
+        await by((email) => auth.signUp({ email, password })),
+        await by((email) => auth.signInWithOtp({ email })),
+        await by((email) => bench.admin.inviteUserByEmail(email)),
+        await by((email) => bench.admin.generateLink({ type: "magiclink", email })),
+        (await enter()).email,
+        "",
+      ];
+      assert.equal((await auth.signInAnonymously()).error, null);
+      const all = heard();
+      for (const email of emails) {
+        const [first, ...more] = all.filter((one) => one.body.user.email === email);
+        assert.deepEqual([first.signed, more], [true, []]);
+        const { metadata, user } = first.body;
+        assert.deepEqual([metadata.name, metadata.ip_address], ["after-user-created", "127.0.0.1"]);
+        const { rows } = await bench.sql("select email from auth.users where id = $1", user.id);
+        assert.deepEqual(rows, [{ email: email || null }]);
+        assert.equal(user.is_anonymous, !email);
+      }
+    });
+
+    test("does not hear of others", async () => {
+      heard();
+      const { email } = await member(bench);
+      assert.equal((await signIn(bench, email)).status, 200);
+      assert.equal((await bench.client().auth.signInWithOtp({ email })).error, null);
+      assert.deepEqual(heard(), []);
+    });
+
+    test("changes nothing by saying no", async () => {
+      const no = { http_code: 403, message: "Too late" };
+      bench.hooks.say("after_user_created", { body: { error: no } });
+      const invited = bench.anyEmail();
+      const { error } = await bench.admin.inviteUserByEmail(invited);
+      assert.deepEqual([error?.status, error?.message], [403, "Too late"]);
+      const entered = await enter();
+      assert.equal(entered.refused, "Too late");
+      const { rows } = await bench.sql(
+        "select 1 from auth.users where email in ($1, $2)",
+        invited,
+        entered.email,
+      );
+      assert.equal(rows.length, 2);
+      bench.hooks.say("after_user_created", {});
+    });
+  },
+);

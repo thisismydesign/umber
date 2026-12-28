@@ -305,7 +305,7 @@ async fn hears_of_new_people_from_a_provider_once() {
     let ears = Ears::open().await;
     let acme = crate::oauth::Acme::open().await;
     let providers = crate::oauth::providers(&acme.url, &[]);
-    let names = ["BEFORE_USER_CREATED", "SEND_EMAIL", "CUSTOM_ACCESS_TOKEN"];
+    let names = ["BEFORE_USER_CREATED", "AFTER_USER_CREATED", "SEND_EMAIL", "CUSTOM_ACCESS_TOKEN"];
     let app = app(&ears, &names, |config| config.oauth_providers = providers).await;
     let grant = async |claims: Value| {
         let id_token = acme.token("ada", claims);
@@ -323,9 +323,11 @@ async fn hears_of_new_people_from_a_provider_once() {
     let (_, _, heard) = ears.heard(point).pop().unwrap();
     assert_eq!((&heard["user"]["id"], ears.heard(point).len()), (&ada["user"]["id"], 3));
     assert_eq!(heard["user"]["app_metadata"]["provider"], "google");
+    let (_, _, after) = ears.heard("after_user_created").pop().unwrap();
+    assert_eq!(after["user"]["id"], ada["user"]["id"]);
     // They are known by now.
     assert_eq!(grant(json!({})).await.status, StatusCode::OK);
-    assert_eq!(ears.heard(point).len(), 3);
+    assert_eq!((ears.heard(point).len(), ears.heard("after_user_created").len()), (3, 1));
 }
 
 #[tokio::test]
@@ -579,8 +581,6 @@ fn reads_hooks() {
         let read = read(&[("SEND_EMAIL", "https://x.test"), ("SEND_EMAIL_SECRETS", bad)]);
         assert_eq!(read.map(|_| ()), Err(format!("UMBER_HOOK_SEND_EMAIL: {secrets}")), "{bad}");
     }
-    let refused = read(&[("AFTER_USER_CREATED", "https://x.test")]).map(|_| ()).unwrap_err();
-    assert!(refused.contains("not supported"), "{refused}");
 }
 
 /// So do texts, for which no provider is needed.
@@ -592,7 +592,7 @@ async fn sends_texts() {
         "UMBER_SMS_FREQUENCY" => Some("0".to_owned()),
         _ => None,
     };
-    let app = app(&ears, &["SEND_SMS"], |config| {
+    let app = app(&ears, &["SEND_SMS", "AFTER_USER_CREATED"], |config| {
         (config.max_connections, config.sms) = (1, Sms::from_vars(hook).unwrap());
         (config.mfa_phone_enroll, config.mfa_phone_verify) = (true, true);
     })
@@ -604,8 +604,10 @@ async fn sends_texts() {
     ears.say("send_sms", no());
     assert_eq!(refusal(&post(&app, "/otp", ask.clone()).await), (403, "No".into()));
     assert_eq!(count(&app, "auth.users").await, 0);
+    assert!(ears.heard("after_user_created").is_empty());
     ears.say("send_sms", json!({}));
     assert_eq!(post(&app, "/otp", ask).await.status, StatusCode::OK);
+    assert_eq!(ears.heard("after_user_created")[0].2["user"]["phone"], "15550100001");
     let sms = ears.heard("send_sms")[1].2["sms"].clone();
     let code = json!({ "type": "sms", "phone": sms["phone"], "token": sms["otp"] });
     let session = post(&app, "/verify", code).await.json();
@@ -619,6 +621,29 @@ async fn sends_texts() {
     mine(&format!("/{}/challenge", factor["id"].as_str().unwrap()), json!({})).await;
     assert_eq!(ears.heard("send_sms")[2].2["sms"]["sms_type"], "mfa");
     assert!(ears.seen.lock().unwrap().iter().all(|busy| *busy == 0));
+}
+
+#[tokio::test]
+async fn tells_of_people_once_they_are_there() {
+    let ears = Ears::open().await;
+    let names = ["SEND_EMAIL", "AFTER_USER_CREATED"];
+    let app = app(&ears, &names, |config| config.max_connections = 1).await;
+    let there = "select count(*) from auth.users where not exists (
+                   select from pg_stat_activity where datname = current_database()
+                     and usename = 'supabase_auth_admin' and state <> 'idle')";
+    *ears.meanwhile.lock().unwrap() = Some((app.database.admin_url.clone(), there.into()));
+    ears.say("after_user_created", no());
+    let link = async |email: &str| {
+        let body = json!({ "type": "magiclink", "email": email });
+        let call = app.call("POST", "/auth/v1/admin/generate_link").key(SECRET_KEY);
+        call.json(body).send().await
+    };
+    assert_eq!(refusal(&post(&app, "/signup", json!({})).await), (403, "No".into()));
+    assert_eq!(refusal(&link("bob@x.test").await), (403, "No".into()));
+    assert_eq!(refusal(&post(&app, "/signup", ada()).await), (403, "No".into()));
+    assert_eq!(link("bob@x.test").await.status, StatusCode::OK);
+    assert_eq!(*ears.seen.lock().unwrap(), [1, 2, 2, 3]);
+    assert_eq!(ears.heard("after_user_created").len(), 3);
 }
 
 /// Mail a hook sends needs no server, and is limited as any other.

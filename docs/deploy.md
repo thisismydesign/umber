@@ -251,7 +251,7 @@ Every message costs money, and some people earn by having them sent, to numbers 
 
 ## Hooks
 
-Auth can ask before it goes on, as on Supabase: `UMBER_HOOK_CUSTOM_ACCESS_TOKEN`, `…_SEND_EMAIL`, `…_SEND_SMS`, `…_BEFORE_USER_CREATED`, `…_MFA_VERIFICATION_ATTEMPT` and `…_PASSWORD_VERIFICATION_ATTEMPT` each name one of
+Auth can ask before it goes on, as on Supabase: `UMBER_HOOK_CUSTOM_ACCESS_TOKEN`, `…_SEND_EMAIL`, `…_SEND_SMS`, `…_BEFORE_USER_CREATED`, `…_AFTER_USER_CREATED`, `…_MFA_VERIFICATION_ATTEMPT` and `…_PASSWORD_VERIFICATION_ATTEMPT` each name one of
 
 - `pg-functions://postgres/<schema>/<function>`, which takes and returns `jsonb`, within two seconds. `supabase_auth_admin` needs `usage` on the schema and `execute` on the function; take `execute` from everybody else.
 - an `https://` address, or `http://` on this machine, which answers within five seconds. `UMBER_HOOK_<NAME>_SECRETS` signs the calls: `v1,whsec_` and 24 bytes or more in base64, two of them separated by `|` while you replace one.

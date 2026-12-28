@@ -649,6 +649,12 @@ impl Auth {
         }
         Ok(NewUser { id: new.id.or_else(|| Some(Uuid::new_v4())), ..new })
     }
+
+    /// Tells the hook that hears of people once they are there, which is for good, whatever it answers.
+    pub async fn created(&self, user: &User, device: &Device) -> Result<(), AuthError> {
+        let body = json!({ "user": user });
+        self.hooks.ask(&self.pool, Point::CreatedUser, device, body).await.map(drop)
+    }
 }
 
 /// The address as accounts are keyed by it, if it is one.

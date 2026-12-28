@@ -49,8 +49,7 @@ The larger gaps; the tables below have the smaller ones.
 | `signInWithIdToken` for those that make ID tokens: Apple, Azure, Facebook, Google, Keycloak and `custom:<name>` | yes |
 | `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `UMBER_ENABLE_MANUAL_LINKING` |
 | Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `UMBER_JWT_KEYS` |
-| Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `send_sms`, `before_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
-| Hook `after_user_created` | refused at start |
+| Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `send_sms`, `before_user_created`, `after_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
 | Another audience than `authenticated` (`X-JWT-AUD`, `aud`) | `501` |
 | Other providers, changing them while the server runs (`admin.customProviders`), an invitation accepted with one, an administrator changing a second factor | refused |
 | Accounts by phone: sign-up, `signInWithOtp`, password, `resend`, changing the number, by SMS or WhatsApp through Twilio, Twilio Verify, MessageBird, Vonage and Textlocal; numbers for tests | with `UMBER_SMS_PROVIDER`, else refused |
@@ -211,6 +210,8 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - What a hook elsewhere refuses leaves nothing behind, and nothing in the database waits for it: what it is asked about has been tried and undone. An account that keeps changing meanwhile is `409`. So is every new one if a trigger gives it something else each time, such as a random id in `raw_app_meta_data`: with a token hook over HTTP, set that in the hook, in an `after insert` trigger, or from the user's own id. GoTrue keeps its transaction open.
 - An HTTP hook MUST have a secret. Its signatures are separated by a space, as Standard Webhooks has it; GoTrue puts a comma too, with which the first of two does not verify. A call that is repeated keeps its `webhook-id`.
 - A hook that refuses with an `http_code` that is no error answers `500`; GoTrue answers with that code. One that decides neither to `continue` nor to `reject` fails, and so does an `error` without a message, which GoTrue lets pass.
+- An `after_user_created` hook hears of everybody who signs up, is invited or gets a link, once. GoTrue leaves out whoever has a session at once from signing up with a password, and tells again when somebody who never confirmed signs up or is invited anew. A refusal comes through as it is; for a sign-up GoTrue says `Error invoking hook`.
+- The hook that sends a mail about a change to an account gets the site's address as `redirect_to`; GoTrue takes the request's own or its `Referer`.
 - The user a `before_user_created` hook hears of is as they will be, with identities, dates and role; GoTrue leaves those empty.
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.
 - A request holds at most 50 MiB for REST, 3 MiB for `/pg`, as there, and 2 MiB for Auth and GraphQL.

@@ -191,6 +191,19 @@ impl Auth {
         Err(unverified(provider, &then))
     }
 
+    /// Tells of whoever `enter` made, once that is committed.
+    pub async fn entered(
+        &self,
+        profile: &Profile,
+        user: &User,
+        device: &Device,
+    ) -> Result<(), AuthError> {
+        if user.id == profile.newcomer {
+            self.created(user, device).await?;
+        }
+        Ok(())
+    }
+
     async fn admit(
         &self,
         db: &mut PgConnection,

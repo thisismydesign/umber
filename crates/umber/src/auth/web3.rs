@@ -300,7 +300,9 @@ impl Auth {
             let issued = self.open_session(&mut tx, &user, WEB3, &device).await?;
             Ok((tx, issued))
         };
-        Ok(self.answer(&self.settle(&device, open).await?))
+        let issued = self.settle(&device, open).await?;
+        self.entered(&profile, &issued.user, &device).await?;
+        Ok(self.answer(&issued))
     }
 
     /// Whether the wallet's owner agreed to sign in here, and now.

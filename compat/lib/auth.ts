@@ -84,6 +84,7 @@ export type Hook =
   | "send_email"
   | "send_sms"
   | "before_user_created"
+  | "after_user_created"
   | "mfa_verification_attempt"
   | "password_verification_attempt";
 /** The secret as a key, without which the others do not take what it signed, such as the gateway's own tokens. */

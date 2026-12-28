@@ -196,6 +196,7 @@ pub async fn generate(
     };
     let mut tx = auth.pool.begin().await?;
     let known = User::by_email(&mut tx, &email).await?;
+    let made = known.is_none();
     let (user, kind) = match (known, kind) {
         (None, "recovery" | "email_change_current" | "email_change_new") => {
             let message = "User with this email not found";
@@ -235,6 +236,9 @@ pub async fn generate(
         auth.note(&mut tx, Actor::Admin, "user_invited", traits).await?;
     }
     tx.commit().await?;
+    if made {
+        auth.created(&user, &device).await?;
+    }
 
     let mut answer = json!(user);
     answer["action_link"] = json!(token.link);

@@ -29,16 +29,18 @@ pub enum Point {
     Mail,
     Sms,
     NewUser,
+    CreatedUser,
     Factor,
     Password,
 }
 
 /// By variable, and by the name GoTrue gives each in what it says.
-const POINTS: [(Point, &str, &str); 6] = [
+const POINTS: [(Point, &str, &str); 7] = [
     (Point::AccessToken, "UMBER_HOOK_CUSTOM_ACCESS_TOKEN", "customize-access-token"),
     (Point::Mail, "UMBER_HOOK_SEND_EMAIL", "send-email"),
     (Point::Sms, "UMBER_HOOK_SEND_SMS", "send-sms"),
     (Point::NewUser, "UMBER_HOOK_BEFORE_USER_CREATED", "before-user-created"),
+    (Point::CreatedUser, "UMBER_HOOK_AFTER_USER_CREATED", "after-user-created"),
     (Point::Factor, "UMBER_HOOK_MFA_VERIFICATION_ATTEMPT", "mfa-verification"),
     (Point::Password, "UMBER_HOOK_PASSWORD_VERIFICATION_ATTEMPT", "password-verification"),
 ];
@@ -69,11 +71,6 @@ impl AuthHooks {
     /// Reads the `UMBER_HOOK_…` variables, over any lookup.
     pub fn from_vars(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let var = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
-        let after = "UMBER_HOOK_AFTER_USER_CREATED";
-        if var(after).is_some() {
-            let what = "is not supported; use a trigger on auth.users";
-            return Err(ConfigError::Invalid(after, what.into()));
-        }
         let mut hooks = Self::default();
         for (point, name, _) in POINTS {
             if let Some(uri) = var(name) {

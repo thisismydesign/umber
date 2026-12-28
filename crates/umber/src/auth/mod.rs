@@ -212,6 +212,7 @@ impl Auth {
             .route("/token", post(sessions::token))
             .route_layer(from_fn_with_state(self.clone(), captcha::guard))
             .route("/invite", post(requests::invite))
+            .route("/admin/generate_link", post(links::generate))
             .route("/reauthenticate", get(requests::reauthenticate))
             .route("/user", get(sessions::read_self).put(sessions::update_self))
             .route("/factors/{id}/challenge", post(factors::challenge))
@@ -245,7 +246,6 @@ impl Auth {
                 delete(factors::delete)
                     .put(async || AuthError::unsupported("Changing a second factor")),
             )
-            .route("/admin/generate_link", post(links::generate))
             .route("/admin/audit", get(audit::list))
             .route("/factors", post(factors::enroll))
             .route("/factors/recovery-codes/regenerate", post(recovery::regenerate))

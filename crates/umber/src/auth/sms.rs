@@ -443,6 +443,7 @@ impl Auth {
         })?;
         let code = self.text(texter, user, errand, device).await?;
         let mut tx = self.pool.begin().await?;
+        let made = new.is_some();
         if let Some(new) = new {
             new.create(&mut tx).await?;
         }
@@ -461,6 +462,9 @@ impl Auth {
         self.record_text(&mut tx, user, phone, purpose, &code).await?;
         let user = user.reload(&mut tx).await?;
         tx.commit().await?;
+        if made {
+            self.created(&user, device).await?;
+        }
         Ok(user)
     }
 

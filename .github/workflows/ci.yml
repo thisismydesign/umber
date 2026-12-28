@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches-ignore: [signoff]
+    branches: ['**'] # Not tags: release.yml checks those.
   # Everything, whatever was signed off: `gh workflow run ci.yml`.
   workflow_dispatch:
   # By release.yml.

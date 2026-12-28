@@ -502,7 +502,8 @@ async fn holds_little_more_than_it_may_answer() {
         assert_eq!(answer.json()["code"], "RESULT_SIZE_EXCEEDED", "{query}");
     }
     // Other tests take some of it.
-    let more = most_memory() - before;
+    // What Linux tells of it may be a little less than it told before.
+    let more = most_memory().saturating_sub(before);
     assert!(more < 1000, "{more} MB");
     let bytes = run(&app, "select repeat('x', 7000000)::bytea as b", json!([])).await;
     assert_eq!(bytes.status, StatusCode::OK);

@@ -1,10 +1,8 @@
 //! `/rest/v1`: the exposed schemas as PostgREST serves them.
 //!
 //! Postrust's engine parses, plans and runs the requests; docs/technical.md says why. What it leaves to its host is
-//! here: the schema it works from, kept current, and the description of that schema.
+//! here: the schema it works from, kept current.
 
-mod csv;
-mod openapi;
 mod schema;
 
 use std::sync::Arc;
@@ -13,7 +11,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use base64::Engine;
@@ -22,7 +20,6 @@ use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode
 use postrust_auth::{JwtCache, JwtConfig, JwtKeys};
 use postrust_core::api_request::parse_query_params;
 use postrust_core::api_request::query_params::parse_select;
-use postrust_core::db::DbError;
 use postrust_core::{AppConfig, SchemaCache};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -30,9 +27,7 @@ use tokio::sync::Notify;
 use url::form_urlencoded;
 
 use crate::config::Config;
-use crate::db::{self, Caller};
 use crate::jwt::{Jwt, names_a_secret};
-use crate::seen::Seen;
 use schema::{Schema, Schemas};
 
 pub struct Rest {
@@ -42,7 +37,6 @@ pub struct Rest {
     tokens: Jwt,
     /// Verified tokens, so a session's signature is checked once.
     verified: Option<JwtCache>,
-    public_url: String,
 }
 
 /// One request's view, unchanged by a reload while it runs.
@@ -93,6 +87,9 @@ impl Rest {
         engine.db_max_rows = config.max_rows.map(i64::from);
         engine.max_body_size = MAX_BODY;
         engine.compat_mode = true;
+        // The gateway lets only a secret key ask.
+        engine.openapi_root = true;
+        engine.openapi_server_proxy_uri = Some(format!("{}/rest/v1", config.public_url));
 
         let secrets = std::iter::once(&config.jwt_secret).chain(&config.previous_jwt_secrets);
         let keys: Vec<_> = secrets
@@ -110,7 +107,6 @@ impl Rest {
             pool,
             jwt,
             tokens,
-            public_url: config.public_url.clone(),
         }
     }
 
@@ -125,21 +121,9 @@ impl Rest {
         let claims = names_a_secret(token).then(|| self.tokens.verify::<Value>(token).ok())??;
         format!("Bearer {}", self.tokens.sign(&claims)).parse().ok()
     }
-
-    /// OpenAPI 2, as PostgREST describes itself. The gateway lets only a secret key ask.
-    async fn describe(&self, schema: &Schema, seen: Seen) -> Result<Response, sqlx::Error> {
-        let mut tx = db::begin_as(&self.pool, &Caller::service()).await?;
-        if schema.config.db_pre_request.is_some() {
-            let schemas = &schema.config.db_schemas;
-            seen.prepare(&mut tx, schemas).await?.ask_gate(&mut tx).await?;
-        }
-        let description = openapi::describe(&mut tx, schema, &self.public_url).await?;
-        let kind = "application/openapi+json; charset=utf-8";
-        Ok(([(header::CONTENT_TYPE, kind)], description.to_string()).into_response())
-    }
 }
 
-async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
+async fn answer(State(rest): State<Arc<Rest>>, mut request: Request) -> Response {
     let Some(schema) = rest.schemas.current(PATIENCE).await else {
         let body = json!({
             "code": "PGRST002", "details": null, "hint": null,
@@ -152,17 +136,6 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
         let body = json!({ "code": "0A000", "details": null, "hint": hint, "message": refused });
         return (StatusCode::NOT_IMPLEMENTED, axum::Json(body)).into_response();
     }
-    if request.uri().path() == "/" && matches!(*request.method(), Method::GET | Method::HEAD) {
-        let seen = Seen::new(request.method(), request.uri(), request.headers());
-        return rest.describe(&schema, seen).await.unwrap_or_else(|error| {
-            let error = DbError::from(error);
-            if error.as_database().is_none() {
-                tracing::error!(%error, "could not describe the schema");
-            }
-            postrust_engine::error_response(error.into(), true).map(Body::from)
-        });
-    }
-    let mut request = request;
     if let Some(uri) = legible(request.uri()) {
         *request.uri_mut() = uri;
     }
@@ -172,26 +145,8 @@ async fn answer(State(rest): State<Arc<Rest>>, request: Request) -> Response {
     if let Some(token) = rest.anonymous(request.headers()) {
         request.headers_mut().insert(header::AUTHORIZATION, token);
     }
-    let accept = request.headers().get(header::ACCEPT).map(HeaderValue::as_bytes);
-    let as_csv = accept.is_some_and(|accept| accept.starts_with(b"text/csv"));
-    if as_csv {
-        let json = HeaderValue::from_static("application/json");
-        request.headers_mut().insert(header::ACCEPT, json);
-    }
     let snapshot = Snapshot { rest, schema };
-    let mut response = postrust_engine::handle(&snapshot, request).await;
-    if as_csv && response.status().is_success() && !response.body().is_empty() {
-        let Some(rows) = csv::from_json(response.body()) else {
-            let body = json!({
-                "code": "PGRST107", "details": null, "hint": null,
-                "message": "None of these media types are available: text/csv",
-            });
-            return (StatusCode::NOT_ACCEPTABLE, axum::Json(body)).into_response();
-        };
-        *response.body_mut() = rows.into();
-        let kind = HeaderValue::from_static("text/csv; charset=utf-8");
-        response.headers_mut().insert(header::CONTENT_TYPE, kind);
-    }
+    let response = postrust_engine::handle(&snapshot, request).await;
     as_postgrest(response, snapshot.schema.config.default_schema()).map(Body::from)
 }
 
@@ -254,7 +209,10 @@ fn without_quotes(terms: &str) -> String {
 fn as_postgrest(mut response: Response<Bytes>, schema: &str) -> Response<Bytes> {
     const PROFILE: HeaderName = HeaderName::from_static("content-profile");
     let kind = response.headers().get(header::CONTENT_TYPE).map(HeaderValue::as_bytes);
-    if kind == Some(b"application/json") {
+    if kind == Some(b"text/csv; charset=utf-8") && response.body().ends_with(b"\n") {
+        let end = response.body().len() - 1;
+        response.body_mut().truncate(end);
+    } else if kind == Some(b"application/json") {
         let kind = HeaderValue::from_static("application/json; charset=utf-8");
         response.headers_mut().insert(header::CONTENT_TYPE, kind);
     }

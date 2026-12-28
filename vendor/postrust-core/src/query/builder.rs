@@ -33,9 +33,12 @@ impl QueryBuilder {
             ));
         }
 
+        // The rows are called what the FROM clause above calls them.
+        let rows = plan.from_alias.as_deref().unwrap_or(&plan.from.name);
+
         // SELECT columns
         for field in &plan.select {
-            let col_frag = Self::build_select_field(field)?;
+            let col_frag = Self::build_select_field(field, rows)?;
             builder = builder.column_raw(col_frag);
         }
         for condition in Self::build_conditions(plan)? {
@@ -52,7 +55,11 @@ impl QueryBuilder {
         // row per distinct combination of those columns, so every one of them
         // has to be grouped -- PostgreSQL rejects the query otherwise.
         if plan.select.iter().any(|f| f.aggregate.is_some()) {
-            for field in plan.select.iter().filter(|f| f.aggregate.is_none()) {
+            // Not by what is only there to be ordered by. PostgreSQL refuses to
+            // order by what the rows are not grouped by, and grouping by it
+            // would answer something else.
+            let plain = plan.select.iter().filter(|f| f.aggregate.is_none());
+            for field in plain.filter(|f| !f.carries_order) {
                 builder = builder.group_by(&field.field.name);
             }
         }
@@ -78,32 +85,28 @@ impl QueryBuilder {
         Ok(builder.build())
     }
 
-    /// Ferrumbase: the conditions a query answers for whoever wraps it.
+    /// The plan's [`ReadPlan::conditions`] as columns.
     fn build_conditions(plan: &ReadPlan) -> Result<Vec<SqlFragment>> {
         let build = |(position, condition): (usize, &CoercibleLogicTree)| {
             let mut frag = Self::build_logic_tree(condition)?.parens();
-            frag.push(&format!(" AS {}", escape_ident(&format!("{CONDITION_PREFIX}{position}"))));
+            frag.push(" AS ");
+            frag.push(&escape_ident(&format!("{CONDITION_PREFIX}{position}")));
             Ok(frag)
         };
         plan.conditions.iter().enumerate().map(build).collect()
     }
 
-    /// Ferrumbase: the name a SELECT field comes back under.
-    pub fn output_name(field: &CoercibleSelectField) -> String {
-        if let Some(alias) = &field.alias {
-            return alias.clone();
-        }
-        match &field.aggregate {
-            Some(_) if field.field.name.is_empty() => "count".to_string(),
-            Some(aggregate) => aggregate.to_sql().to_lowercase(),
-            None if field.field.transform.is_some() => field.field.name.clone(),
-            None => json_path_alias(&field.field.name, &field.field.json_path),
-        }
-    }
-
-    /// Build a SELECT field.
-    fn build_select_field(field: &CoercibleSelectField) -> Result<SqlFragment> {
+    /// Build a SELECT field. `rows` is the name that the query's rows go by.
+    fn build_select_field(field: &CoercibleSelectField, rows: &str) -> Result<SqlFragment> {
         let mut frag = SqlFragment::new();
+
+        // As it would be in ORDER BY.
+        if field.carries_order {
+            frag.push(&Self::order_sql(&field.field, rows));
+            frag.push(" AS ");
+            frag.push(&escape_ident(&Self::output_name(field)));
+            return Ok(frag);
+        }
 
         // `*` reaches here only where the columns are not known ahead of time
         // -- a function's result, where the plan has no table to expand it
@@ -111,6 +114,21 @@ impl QueryBuilder {
         if field.field.name == "*" && field.aggregate.is_none() && field.cast.is_none() {
             frag.push("*");
             return Ok(frag);
+        }
+
+        // An aggregate other than a count gives a value of the type it is over,
+        // or of one like it: the greatest array is an array, and a sum of
+        // `real`s a `real`. So it needs the rendering that type does.
+        let aggregate_as_json = match (&field.aggregate, &field.aggregate_cast, &field.cast) {
+            (None, ..) => false,
+            _ if field.native => false,
+            (Some(_), Some(cast), _) => !decodable_cast(cast),
+            (Some(crate::api_request::AggregateFunction::Count), None, _) => false,
+            (Some(_), None, Some(cast)) => !decodable_cast(cast),
+            (Some(_), None, None) => !decodable_type(&field.field.ir_type),
+        };
+        if aggregate_as_json {
+            frag.push("to_jsonb(");
         }
 
         // Aggregate function
@@ -126,8 +144,11 @@ impl QueryBuilder {
                 frag.push("::");
                 frag.push(cast);
             }
+            if aggregate_as_json {
+                frag.push(")");
+            }
             frag.push(" AS ");
-            frag.push(&escape_ident(field.alias.as_deref().unwrap_or("count")));
+            frag.push(&escape_ident(&Self::output_name(field)));
             return Ok(frag);
         }
 
@@ -145,7 +166,8 @@ impl QueryBuilder {
         // generic fallback would render it some other way instead. A `bytea`
         // with a base64 representation came out as `\x` and hex, which is
         // PostgreSQL's rendering of bytes and not the schema's.
-        let render_as_json = field.aggregate.is_none()
+        let render_as_json = !field.native
+            && field.aggregate.is_none()
             && field.cast.is_none()
             && field.field.transform.is_none()
             && field.field.json_path.is_empty()
@@ -166,7 +188,8 @@ impl QueryBuilder {
         // all, `oid_array_col::_int4` -- would come back null for the same
         // reason an unreadable column does, so the database renders the cast
         // value: `to_jsonb(col::_int4)`.
-        let cast_as_json = field.aggregate.is_none()
+        let cast_as_json = !field.native
+            && field.aggregate.is_none()
             && field
                 .cast
                 .as_deref()
@@ -212,55 +235,56 @@ impl QueryBuilder {
         }
 
         // Close aggregate, then any cast applied to its result.
-        if let Some(agg) = &field.aggregate {
+        if field.aggregate.is_some() {
             frag.push(")");
             if let Some(cast) = &field.aggregate_cast {
                 frag.push("::");
                 frag.push(cast);
             }
-            // An aggregate is an expression, so it needs a name. PostgREST
-            // uses the function's own, lowercased.
+            if aggregate_as_json {
+                frag.push(")");
+            }
+            // An aggregate is an expression, so it needs a name.
             frag.push(" AS ");
-            frag.push(&escape_ident(
-                field
-                    .alias
-                    .as_deref()
-                    .unwrap_or(&agg.to_sql().to_lowercase()),
-            ));
+            frag.push(&escape_ident(&Self::output_name(field)));
             return Ok(frag);
         }
 
         // Alias
         //
-        // A JSON path always needs one: `data -> 'a' ->> 'b'` is an expression,
-        // and PostgreSQL would label the column `?column?`. PostgREST names it
-        // after the last key in the path, falling back to the column itself
-        // when the path ends in an array index.
-        let implicit_alias = if field.alias.is_some() {
-            None
-        } else if field.field.transform.is_some() {
-            Some(field.field.name.clone())
-        } else if !field.field.json_path.is_empty() {
-            Some(json_path_alias(&field.field.name, &field.field.json_path))
-        } else if cast_as_json {
-            // `to_jsonb(..)` would otherwise name the column after itself.
-            Some(field.field.name.clone())
-        } else if field.field.computed.is_some() {
-            // A call is an expression, and PostgreSQL would label it after the
-            // function -- which is the right name, but only by coincidence of
-            // the two agreeing. Naming it outright keeps a schema-qualified
-            // call from arriving under some other label.
-            Some(field.field.name.clone())
-        } else {
-            None
-        };
-
-        if let Some(alias) = field.alias.as_deref().or(implicit_alias.as_deref()) {
+        // An expression always needs one, or PostgreSQL labels the column
+        // itself: `?column?` for a JSON path, `to_jsonb` for a value rendered
+        // that way. A computed field's label would be the right name, but only
+        // by coincidence of the two agreeing. A bare column names itself.
+        let is_expression = field.field.transform.is_some()
+            || !field.field.json_path.is_empty()
+            || cast_as_json
+            || field.field.computed.is_some();
+        if field.alias.is_some() || is_expression {
             frag.push(" AS ");
-            frag.push(&escape_ident(alias));
+            frag.push(&escape_ident(&Self::output_name(field)));
         }
 
         Ok(frag)
+    }
+
+    /// The name a selected field has in the result.
+    ///
+    /// The alias the request gave it, or else what PostgREST calls it: an
+    /// aggregate is its function, lowercased, and a JSON path is the last key
+    /// in it.
+    pub fn output_name(field: &CoercibleSelectField) -> String {
+        if let Some(alias) = &field.alias {
+            return alias.clone();
+        }
+        match &field.aggregate {
+            Some(_) if field.field.name.is_empty() => "count".to_string(),
+            Some(aggregate) => aggregate.to_sql().to_lowercase(),
+            None if field.field.transform.is_none() => {
+                json_path_alias(&field.field.name, &field.field.json_path)
+            }
+            None => field.field.name.clone(),
+        }
     }
 
     /// Build a logic tree.
@@ -462,9 +486,12 @@ impl QueryBuilder {
         // it PostgreSQL rejects the query with `operator does not exist:
         // integer = text`. A JSON path already yields text, so it is left as-is.
         let cast = if filter.field.json_path.is_empty() {
-            // Ferrumbase: a list of `char(n)` compares with no `varchar[]`.
-            castable_type(&filter.field.ir_type)
-                .filter(|cast| *cast != "_varchar" || filter.field.ir_type == "_varchar")
+            // A list of `char(n)` or `bit(n)` compares with none of the type that
+            // is the same without a length.
+            let pg_type = filter.field.ir_type.as_str();
+            castable_type(pg_type)
+                .filter(|cast| !matches!(*cast, "_varchar" | "_varbit") || *cast == pg_type)
+                .or_else(|| qualified_name(pg_type))
         } else {
             // A JSON path leaves either `jsonb` (`->`) or `text` (`->>`) on the
             // left. Text needs no cast, but `jsonb = $1` with the placeholder
@@ -475,7 +502,8 @@ impl QueryBuilder {
         // `match` is `~`, and on an `ltree` the right-hand side of `~` is an
         // `lquery` rather than another `ltree`: `path=match.*.Science` is a
         // pattern, not a path. Casting it to the column's own type -- which is
-        // what every other operator wants -- finds no operator at all.
+        // what every other operator wants -- finds no operator at all. The two
+        // are of one schema, whichever that is, and PostgreSQL knows it.
         let cast = match (&filter.op_expr.operation, filter.field.ir_type.as_str()) {
             (
                 crate::api_request::Operation::Quant {
@@ -485,8 +513,8 @@ impl QueryBuilder {
                     quantifier: None,
                     ..
                 },
-                "ltree",
-            ) => Some("lquery"),
+                name,
+            ) if name.rsplit('.').next() == Some("ltree") => None,
             _ => cast,
         };
         // A schema that declared how one of its domains is written also
@@ -506,9 +534,9 @@ impl QueryBuilder {
                 Some(pg_type) => {
                     frag.push_typed_param(value, pg_type);
                 }
-                // Ferrumbase: a type that cannot be named here -- its schema may
-                // not be the caller's to use -- is left to PostgreSQL, which
-                // takes the column's for a literal, as it does for PostgREST.
+                // A type that cannot be named here, whose schema need not be
+                // the caller's to use, is left to PostgreSQL. It takes the
+                // column's for a literal, and `text` for a parameter.
                 None if filter.field.json_path.is_empty() => {
                     frag.push(&literal(&value));
                 }
@@ -581,7 +609,7 @@ impl QueryBuilder {
                         Some(pg_type) => {
                             frag.push_typed_param(value.clone(), &format!("{}[]", pg_type));
                         }
-                        // Ferrumbase: a list as text is no list.
+                        // As a literal it is a list of the column's type.
                         None => {
                             frag.push(&literal(value));
                         }
@@ -647,21 +675,17 @@ impl QueryBuilder {
         Ok(frag)
     }
 
-    /// Build an ORDER BY term.
-    ///
-    /// Ferrumbase: over `rows`, the name the rows go by. A bare name is the
-    /// column of the result where there is one: an enum sorted by its letters,
-    /// as the JSON it is selected as does.
-    fn build_order_term(term: &CoercibleOrderTerm, rows: &str) -> OrderExpr {
+    /// What a term of the order sorts by.
+    fn order_sql(field: &crate::plan::CoercibleField, rows: &str) -> String {
         // A computed field is a call, not a column, and ordering by its name
         // asks for a column the table does not have. Everything that reads a
         // field reference has to go through the same place, or the ones that
         // do not silently mean something else.
-        let mut order = if term.field.json_path.is_empty() && term.field.computed.is_none() {
-            OrderExpr::raw(Self::qualified_column_sql(Some(rows), &term.field))
+        if field.json_path.is_empty() && field.computed.is_none() {
+            Self::qualified_column_sql(Some(rows), field)
         } else {
             let mut frag = SqlFragment::new();
-            push_field_ref(&mut frag, &term.field);
+            push_field_ref(&mut frag, field);
             // `OrderExpr` carries SQL and no parameters, so anything bound
             // here would be dropped and every `$n` after it would be reading
             // the wrong value -- silently, and only for the requests that take
@@ -672,8 +696,18 @@ impl QueryBuilder {
                 "an ORDER BY term bound a parameter, which this discards: {}",
                 frag.sql()
             );
-            OrderExpr::raw(frag.sql())
-        };
+            frag.sql().to_string()
+        }
+    }
+
+    /// Build an ORDER BY term over `rows`, the name the rows go by.
+    ///
+    /// A column is written with that name. On its own it would mean the column
+    /// of the *result*, where there is one of the same name, and what is
+    /// selected there need not sort alike: an enum that is rendered as JSON
+    /// sorts by its letters, and an alias is another column altogether.
+    fn build_order_term(term: &CoercibleOrderTerm, rows: &str) -> OrderExpr {
+        let mut order = OrderExpr::raw(Self::order_sql(&term.field, rows));
 
         if let Some(dir) = &term.direction {
             order = match dir {
@@ -973,13 +1007,17 @@ impl QueryBuilder {
             frag.push(&from_qi(&qi));
             frag.push("(");
         }
+        let rows = match read.map(|tree| tree.root.from.name.as_str()) {
+            None | Some("") => &plan.function.name,
+            Some(alias) => alias,
+        };
         match read.filter(|tree| !tree.root.select.is_empty()) {
             Some(tree) => {
                 for (i, field) in tree.root.select.iter().enumerate() {
                     if i > 0 {
                         frag.push(", ");
                     }
-                    let column = Self::build_select_field(field)?;
+                    let column = Self::build_select_field(field, rows)?;
                     frag.append(column);
                 }
                 for condition in Self::build_conditions(&tree.root)? {
@@ -1104,11 +1142,21 @@ impl QueryBuilder {
                 frag.append(expr);
             }
 
+            // As over a table: one row for each combination of the plain columns.
+            let select = &tree.root.select;
+            if select.iter().any(|f| f.aggregate.is_some()) {
+                let plain = select
+                    .iter()
+                    .filter(|f| f.aggregate.is_none() && !f.carries_order);
+                for (i, field) in plain.enumerate() {
+                    frag.push(if i == 0 { " GROUP BY " } else { ", " });
+                    frag.push(&escape_ident(&field.field.name));
+                }
+            }
+
             for (i, term) in tree.root.order.iter().enumerate() {
                 frag.push(if i == 0 { " ORDER BY " } else { ", " });
-                let rows = Some(tree.root.from.name.as_str()).filter(|name| !name.is_empty());
-                let order = Self::build_order_term(term, rows.unwrap_or(&plan.function.name))
-                    .into_fragment();
+                let order = Self::build_order_term(term, rows).into_fragment();
                 frag.append(order);
             }
 
@@ -1139,12 +1187,15 @@ impl QueryBuilder {
 /// `character varying(255)`, or the `ARRAY`/`USER-DEFINED` placeholders that
 /// `information_schema` reports) yields `None` and the value is bound
 /// uncast, preserving the previous behaviour.
-/// Ferrumbase: what a column that a relationship joins on is named, and one that
-/// says whether a condition holds. Both are for the query around, see
-/// `ReadPlan::conditions` and `EmbedPlan::carried`.
+/// What the names of the columns that relationships join on begin with.
 pub const JOIN_PREFIX: &str = "pgrst_join_";
-/// See [`JOIN_PREFIX`].
+
+/// What the names of the columns that answer [`ReadPlan::conditions`] begin with.
 pub const CONDITION_PREFIX: &str = "pgrst_where_";
+
+/// What the names of the columns that carry a term of the order begin with, for
+/// the query around to order by.
+pub const ORDER_PREFIX: &str = "pgrst_order_";
 
 /// The column that says whether a row was created or merged into.
 pub const INSERTED_COLUMN: &str = "pgrst_inserted";
@@ -1269,9 +1320,12 @@ fn push_json_body(
         }
         frag.push(&escape_ident(&column.name));
         frag.push(" ");
-        // Ferrumbase: only a name of ours has a point in it, see `cast_type`.
-        let named = Some(column.ir_type.as_str()).filter(|name| name.contains('.'));
-        frag.push(castable_type(&column.ir_type).or(named).unwrap_or("text"));
+        let pg_type = column.ir_type.as_str();
+        frag.push(
+            castable_type(pg_type)
+                .or_else(|| qualified_name(pg_type))
+                .unwrap_or("text"),
+        );
     }
     // One paren closes the column definition list; the `LIMIT 1` then applies
     // to the lateral subquery, whose own paren closes after it.
@@ -1444,7 +1498,7 @@ fn push_json_path(frag: &mut SqlFragment, path: &crate::api_request::JsonPath) {
 
         match operand {
             JsonOperand::Key(key) => {
-                frag.push(&literal(key));
+                frag.push(&postrust_sql::quote_literal(key));
             }
             JsonOperand::Idx(index) => {
                 frag.push(&index.to_string());
@@ -1479,8 +1533,8 @@ fn json_path_alias(column: &str, path: &crate::api_request::JsonPath) -> String 
 /// instead. An empty type is a field with no column behind it, such as
 /// `count()`, and never reaches this.
 ///
-/// Ferrumbase: not `time with time zone`, which came back as null, nor `real`,
-/// which came with the digits of a double.
+/// `time with time zone` is one that fails, and `real` one that comes back with
+/// digits it does not have, read as the double that JSON's numbers are.
 fn decodable_type(data_type: &str) -> bool {
     matches!(
         data_type,
@@ -1549,14 +1603,36 @@ fn decodable_cast(cast: &str) -> bool {
     )
 }
 
-/// Ferrumbase: a value as a literal. One with a NUL ends the message it is sent
-/// in, so PostgreSQL is told of it in a way it can refuse.
+/// `name` where it is a type with its schema as `quote_ident` writes the two,
+/// `shop."Kind"`, which is how the schema cache has them.
+fn qualified_name(name: &str) -> Option<&str> {
+    let mut rest = name;
+    for part in 0..2 {
+        if part == 1 {
+            rest = rest.strip_prefix('.')?;
+        }
+        let end = match rest.strip_prefix('"') {
+            Some(quoted) => {
+                let unescaped = quoted.replace("\"\"", "__");
+                unescaped.find('"').filter(|length| *length > 0)? + 2
+            }
+            None => rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len()),
+        };
+        rest = rest.get(end..).filter(|_| end > 0)?;
+    }
+    rest.is_empty().then_some(name)
+}
+
+/// A value as a literal. One with a NUL in it would end the statement there, so
+/// it is written as an escape, which PostgreSQL refuses for what it is.
 fn literal(value: &str) -> String {
     if !value.contains('\0') {
         return postrust_sql::quote_literal(value);
     }
-    let escaped = value.replace('\\', "\\\\").replace('\'', "''").replace('\0', "\\x00");
-    format!("E'{escaped}'")
+    let escaped = value.replace('\\', "\\\\").replace('\'', "''");
+    format!("E'{}'", escaped.replace('\0', "\\x00"))
 }
 
 fn castable_type(pg_type: &str) -> Option<&str> {
@@ -1616,6 +1692,32 @@ mod tests {
     }
 
     #[test]
+    fn a_qualified_name_is_two_names_and_nothing_else() {
+        for name in [
+            "shop.kind",
+            "shop.\"Kind\"",
+            "\"my shop\"._mood",
+            "\"a\"\"b.c\".\"d.e\"",
+        ] {
+            assert_eq!(qualified_name(name), Some(name));
+        }
+        for name in [
+            "",
+            "kind",
+            "shop.",
+            ".kind",
+            "a.b.c",
+            "a.b; DROP",
+            "a.\"b",
+            "a.\"\"",
+            "a.b[]",
+            "a.\"b\"c",
+        ] {
+            assert_eq!(qualified_name(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn castable_type_rejects_unsafe_names() {
         assert_eq!(castable_type(""), None);
         assert_eq!(castable_type("character varying"), None);
@@ -1642,6 +1744,15 @@ mod tests {
         assert!(sql.contains("int4[]"), "got {sql}");
         assert_eq!(params.len(), 1);
         assert!(params[0].contains("{1,2,3}"), "got {:?}", params[0]);
+    }
+
+    #[test]
+    fn a_tree_is_matched_with_a_pattern_whatever_its_schema() {
+        for name in ["ltree", "public.ltree", "\"My\".ltree"] {
+            let (sql, params) = filter_sql_for("path=match.*.Science", name);
+            assert!(sql.ends_with("\"path\" ~ '*.Science'"), "got {sql}");
+            assert!(params.is_empty(), "got {params:?}");
+        }
     }
 
     #[test]
@@ -1682,7 +1793,7 @@ mod tests {
         let render = |cast: &str| {
             let mut field = CoercibleSelectField::simple("nums", "integer");
             field.cast = Some(cast.to_string());
-            QueryBuilder::build_select_field(&field)
+            QueryBuilder::build_select_field(&field, "lists")
                 .unwrap()
                 .sql()
                 .to_string()

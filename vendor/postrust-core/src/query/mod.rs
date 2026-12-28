@@ -5,7 +5,7 @@
 mod builder;
 
 pub use builder::{
-    QueryBuilder, CONDITION_PREFIX, INSERTED_COLUMN, JOIN_PREFIX, PARENT_ROW_COLUMN,
+    QueryBuilder, CONDITION_PREFIX, INSERTED_COLUMN, JOIN_PREFIX, ORDER_PREFIX, PARENT_ROW_COLUMN,
 };
 
 use crate::error::Result;

@@ -68,8 +68,8 @@ function compare(name: string, asks: (string | Ask)[], where = () => [reference,
 test("describes the schema in the same words", async () => {
   const described = async (stack: Stack) => {
     const { body } = await ask(stack, { path: "/" });
-    // Where each runs, and nothing else, may differ.
-    return { ...body, host: "", basePath: "", schemes: [] };
+    // Where each runs and which PostgREST it describes, and nothing else, may differ.
+    return { ...body, host: "", basePath: "", schemes: [], info: { ...body.info, version: "" } };
   };
   assert.deepEqual(await described(ours), await described(reference));
 });
@@ -225,7 +225,11 @@ compare("answers one row, or none", [
   { path: "/animals?select=id&id=eq.1", headers: ONE },
   { path: "/animals?select=id", headers: ONE },
   { path: "/animals?select=id&id=eq.99", headers: ONE },
-  { path: "/animals?select=id,name&order=id", headers: { Accept: "text/csv" } },
+  ...[
+    "/animals?select=id,name&order=id",
+    "/animals?select=id,weight,speed,legs,tame,mood,tags,scores,born,data,stay,big&order=id",
+    "/rpc/sum_of?numbers=1",
+  ].map((path) => ({ path, headers: { Accept: "text/csv" } })),
   {
     path: "/animals?select=id,mood&order=id",
     headers: { Accept: "application/vnd.pgrst.array+json;nulls=stripped" },
@@ -674,21 +678,22 @@ compare(
     ).flatMap(([column, value, other]) => {
       const one = encodeURIComponent(value);
       const listed = encodeURIComponent(`"${value.replaceAll('"', '\\"')}"`);
+      // PostgreSQL has no `=` between a domain over an enum and a word, for either.
+      const refused = column === "final" && { wording: "says which type the word has" };
       return [
-        `/Order?select=id,${column}&${column}=eq.${one}`,
-        `/Order?select=id&${column}=neq.${one}&order=id`,
-        `/Order?select=id&${column}=gte.${one}&order=id`,
+        { path: `/Order?select=id,${column}&${column}=eq.${one}`, ...refused },
+        { path: `/Order?select=id&${column}=neq.${one}&order=id`, ...refused },
+        { path: `/Order?select=id&${column}=gte.${one}&order=id`, ...refused },
         {
           path: `/Order?select=id&${column}=in.(${listed},${other})&order=id`,
-          // PostgreSQL has no `=` between a domain over an enum and a word, for either.
-          ...(column === "final" && { wording: "calls the word a word" }),
+          ...refused,
         },
-        `/Order?select=id&${column}=isdistinct.${one}&order=id`,
-        `/Order?select=id&${column}=not.eq.${one}&order=id`,
-        `/Order?select=id&${column}=eq(any).{${listed}}&order=id`,
-        `/Order?select=id&or=(${column}.eq.${listed},id.eq.3)&order=id`,
+        { path: `/Order?select=id&${column}=isdistinct.${one}&order=id`, ...refused },
+        { path: `/Order?select=id&${column}=not.eq.${one}&order=id`, ...refused },
+        { path: `/Order?select=id&${column}=eq(any).{${listed}}&order=id`, ...refused },
+        { path: `/Order?select=id&or=(${column}.eq.${listed},id.eq.3)&order=id`, ...refused },
         `/Order?select=id&order=${column}.desc,id`,
-        `/Order?select=id&${column}=eq.nonsense`,
+        { path: `/Order?select=id&${column}=eq.nonsense`, ...refused },
       ];
     }),
     "/Order?select=id&past=cs.{NEW}&order=id",
@@ -718,6 +723,7 @@ compare(
     },
     {
       path: "/Order?final=eq.NEW&id=eq.10&select=status,past",
+      wording: "says which type the word has",
       method: "PATCH",
       body: { past: [] },
       headers: BACK,
@@ -759,7 +765,10 @@ compare(
     // These reach the statement as literals.
     ...ESCAPES.flatMap((value) => [
       `/Order?select=id&id=gt.1&size=eq.${value}`,
-      `/Order?select=id&id=gt.1&past=eq(any).${value}`,
+      {
+        path: `/Order?select=id&id=gt.1&past=eq(any).${value}`,
+        wording: "names the list that no list can be of otherwise",
+      },
       `/things?select=id&title=eq.a&when_due=gt.${value}`,
       `/things?select=id,kinds!things_by_mark_fkey(id)&kinds.size=neq.${value}&id=eq.1`,
       `/things?select=id,kinds!things_by_mark_fkey(id)&or=(by_size.eq."${value === "%22" || value.startsWith("%5C") ? "x" : value}",kinds.is.null)`,

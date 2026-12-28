@@ -2132,9 +2132,9 @@ dependencies = [
 
 [[package]]
 name = "postrust-auth"
-version = "4.0.1"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d8f2e85735b7585d8f6de576d8de5f45e53577c6188f45984f7ebd20a200be6"
+checksum = "d88bcb791c8e66fc2ca8232b4ab92f3064b3d314d7d33953809c4ab29d54fef6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2151,7 +2151,7 @@ dependencies = [
 
 [[package]]
 name = "postrust-core"
-version = "4.0.1"
+version = "5.1.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2174,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "postrust-engine"
-version = "4.0.1"
+version = "5.1.0"
 dependencies = [
  "bytes",
  "http",
@@ -2184,6 +2184,7 @@ dependencies = [
  "postrust-core",
  "postrust-response",
  "postrust-sql",
+ "serde",
  "serde_json",
  "tracing",
  "web-time",
@@ -2191,9 +2192,9 @@ dependencies = [
 
 [[package]]
 name = "postrust-response"
-version = "4.0.1"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8211aa29c226ae71da4021b47505fe3d8aed58fb1074b02754185b6cc830dab9"
+checksum = "eca0efb073a7107bc93544d950fea3683055aa2c0c15b30e0c333eb662140be7"
 dependencies = [
  "bytes",
  "http",
@@ -2207,7 +2208,9 @@ dependencies = [
 
 [[package]]
 name = "postrust-sql"
-version = "4.0.1"
+version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63974a0f97db5e61b7bface0596f0114b40b10b171f3aefe140ff130b0944cd4"
 dependencies = [
  "bytes",
  "chrono",

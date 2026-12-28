@@ -17,9 +17,9 @@ pub struct ReadPlan {
     pub from_alias: Option<String>,
     /// WHERE conditions
     pub where_clauses: Vec<CoercibleLogicTree>,
-    /// Ferrumbase: conditions on columns that are to be weighed together with
-    /// whether an embedded resource is there, which is only known around this
-    /// query. They come back as columns, [`crate::query::CONDITION_PREFIX`].
+    /// Conditions on columns that count together with whether an embed matched,
+    /// which only the query around this one knows. Each is answered as a column
+    /// named [`crate::query::CONDITION_PREFIX`] and its place here.
     #[serde(default)]
     pub conditions: Vec<CoercibleLogicTree>,
     /// ORDER BY terms
@@ -51,19 +51,16 @@ impl ReadPlan {
 
         // Build select fields
         let mut select = build_select_fields(&request.query_params.select, table)?;
-        // Ferrumbase: `*,id` beside an embedded resource is joined by a name
-        // that must not be there twice.
-        if request.query_params.select.iter().any(|i| !matches!(i, SelectItem::Field { .. })) {
-            let mut seen = std::collections::HashSet::new();
-            select.retain(|field| seen.insert(format!("{field:?}")));
-        }
 
         // A schema may declare how a value of one of its domains is written on
         // the wire -- a `color` as `"#01E240"` rather than as the integer it is
         // stored as. The cast it declared does the rendering, in the database,
         // which is also the only place that knows about it.
         for field in select.iter_mut() {
-            if field.field.transform.is_some() || field.aggregate.is_some() || is_join(&field.alias) {
+            if field.field.transform.is_some()
+                || field.aggregate.is_some()
+                || is_join(&field.field.name, &field.alias)
+            {
                 continue;
             }
             let Some(column) = table.get_column(&field.field.name) else {
@@ -147,14 +144,10 @@ impl ReadPlan {
 
         // A computed field is a function of the row it is read from, and the
         // rows here are the statement's result rather than the table's.
-        for field in plan.select.iter_mut() {
-            if let Some(computed) = field.field.computed.as_mut() {
-                computed.relation = crate::query::MUTATION_RESULT.to_string();
-            }
-        }
-        // Ferrumbase: and so is one the rows are ordered by.
-        for term in plan.order.iter_mut() {
-            if let Some(computed) = term.field.computed.as_mut() {
+        let selected = plan.select.iter_mut().map(|field| &mut field.field);
+        let ordered = plan.order.iter_mut().map(|term| &mut term.field);
+        for field in selected.chain(ordered) {
+            if let Some(computed) = field.computed.as_mut() {
                 computed.relation = crate::query::MUTATION_RESULT.to_string();
             }
         }
@@ -178,10 +171,10 @@ impl ReadPlan {
     }
 }
 
-/// Ferrumbase: whether a column is selected to join on. It comes as it is, since
-/// how it is rendered is not how it compares.
-fn is_join(alias: &Option<String>) -> bool {
-    alias.as_ref().is_some_and(|alias| alias.starts_with(crate::query::JOIN_PREFIX))
+/// Whether a column is selected for relationships to join on. It is left as it
+/// is, since how a value is rendered is not how it compares.
+fn is_join(column: &str, alias: &Option<String>) -> bool {
+    *alias == Some(crate::embed::join_name(column))
 }
 
 /// Build select fields from select items.
@@ -239,19 +232,20 @@ fn build_select_fields(items: &[SelectItem], table: &Table) -> Result<Vec<Coerci
                         .filter(|c| !c.takes_arguments),
                 };
 
-                let pg_type = if field.name.is_empty() || legacy_count || is_join(alias) {
-                    String::new()
-                } else if let Some(computed) = computed {
-                    computed.data_type.clone()
-                } else {
-                    table
-                        .get_column(&field.name)
-                        .ok_or_else(|| {
-                            Error::ColumnNotFound(format!("{}.{}", table.name, field.name))
-                        })?
-                        .data_type
-                        .clone()
-                };
+                let pg_type =
+                    if field.name.is_empty() || legacy_count || is_join(&field.name, alias) {
+                        String::new()
+                    } else if let Some(computed) = computed {
+                        computed.data_type.clone()
+                    } else {
+                        table
+                            .get_column(&field.name)
+                            .ok_or_else(|| {
+                                Error::ColumnNotFound(format!("{}.{}", table.name, field.name))
+                            })?
+                            .data_type
+                            .clone()
+                    };
 
                 let (field, aggregate) = if legacy_count {
                     (
@@ -275,6 +269,8 @@ fn build_select_fields(items: &[SelectItem], table: &Table) -> Result<Vec<Coerci
                     aggregate_cast: aggregate_cast.clone(),
                     cast: cast.clone(),
                     alias: alias.clone(),
+                    native: false,
+                    carries_order: false,
                 });
             }
             // Relations are handled separately
@@ -319,20 +315,19 @@ pub fn resolve_top_level_range(request: &ApiRequest) -> Range {
     range
 }
 
-/// Build where clauses from request filters.
-///
-/// Ferrumbase: and the conditions that have to wait, see `ReadPlan::conditions`.
+/// Build where clauses from request filters, and the conditions that have to
+/// wait for the embeds, see [`ReadPlan::conditions`].
 fn build_where_clauses(
     request: &ApiRequest,
     table: &Table,
 ) -> Result<(Vec<CoercibleLogicTree>, Vec<CoercibleLogicTree>)> {
-    // `cast_type` (the underlying `udt_name`) is used rather than `data_type`
+    // `filter_type` (the underlying `udt_name`) is used rather than `data_type`
     // because it is always castable: `information_schema` reports arrays as
     // `ARRAY` and enums as `USER-DEFINED`, neither valid in a `::type` cast.
     let type_resolver = |name: &str| -> String {
         table
             .get_column(name)
-            .map(|c| c.cast_type.clone())
+            .map(|c| c.filter_type().to_string())
             .unwrap_or_else(|| "text".to_string())
     };
 
@@ -356,17 +351,17 @@ fn build_where_clauses(
 
     // Add logic trees.
     //
-    // One that names embedded resources is about whether those embeds matched,
-    // which nothing here can answer -- the embeds are not in scope until they
-    // have been joined. It is applied out there instead.
-    //
-    // Ferrumbase: with what it says about columns answered here.
+    // One that asks whether an embed matched cannot be answered here -- the
+    // embeds are not in scope until they have been joined. It is applied out
+    // there, with what it asks of columns answered here.
     let mut conditions = Vec::new();
-    for (path, tree) in &request.query_params.logic {
-        if !path.is_empty() {
-            continue;
-        }
-        if !tree.names_any(&embeds) {
+    for (_, tree) in request
+        .query_params
+        .logic
+        .iter()
+        .filter(|(path, _)| path.is_empty())
+    {
+        if !tree.tests_embed(&embeds) {
             clauses.push(CoercibleLogicTree::from_logic_tree(tree, type_resolver));
             continue;
         }
@@ -580,7 +575,7 @@ impl ReadPlanTree {
                 from: QualifiedIdentifier::unqualified(""),
                 from_alias: None,
                 where_clauses: vec![],
-            conditions: vec![],
+                conditions: vec![],
                 order: vec![],
                 range: Range::default(),
                 rel_name: String::new(),

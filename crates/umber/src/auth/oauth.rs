@@ -385,6 +385,10 @@ impl Auth {
             }
             other => AuthError::grant(other.to_string()),
         })?;
+        let one_of_many = matches!(provider.kind, Kind::Apple | Kind::Azure);
+        if one_of_many && !issuer.is_empty() && claims["iss"] != issuer {
+            return Err(AuthError::invalid("Provided issuer does not match ID token issuer"));
+        }
         // Facebook does not hash it as the others have the application do.
         let skips = provider.own.as_ref().is_some_and(|own| own.skips_nonce);
         if provider.kind != Kind::Facebook && !skips {

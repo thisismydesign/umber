@@ -216,7 +216,7 @@ impl Provider {
                 let tenant = claims["tid"].as_str().and_then(|id| id.parse::<Uuid>().ok());
                 let tenant = tenant.unwrap_or_default().to_string();
                 let by = |name: &str| claims["iss"] == name.replace("{tenantid}", &tenant);
-                let named = by(&issuer.name) || self.aliases().iter().any(|alias| by(alias));
+                let named = by(&issuer.name) || self.kind.aliases().iter().any(|alias| by(alias));
                 (named && key.issuer.as_deref().is_none_or(by)).then_some(claims)
             });
             read.into_iter()
@@ -240,15 +240,6 @@ impl Provider {
             }
         }
         Ok(claims)
-    }
-
-    /// What else tokens of its may say they are from.
-    pub(super) fn aliases(&self) -> &'static [&'static str] {
-        match self.kind {
-            Kind::Apple => &["https://account.apple.com"],
-            Kind::Google => &["accounts.google.com"],
-            _ => &[],
-        }
     }
 }
 

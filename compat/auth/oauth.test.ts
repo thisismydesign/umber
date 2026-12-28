@@ -638,6 +638,11 @@ onBoth("an issuer instead of a name", { signup: true, providers: ["keycloak"] },
     for (const [asked, code] of [
       [{ issuer: "https://elsewhere.test", client_id: "a" }, "validation_failed"],
       [{ issuer: "https://accounts.google.com", client_id: "a" }, "provider_disabled"],
+      [{ issuer: "https://accounts.snapchat.com", client_id: "a" }, "validation_failed"],
+      [
+        { issuer: "https://accounts.snapchat.com/accounts/oauth2/token", client_id: "a" },
+        "provider_disabled",
+      ],
       [{ provider: "google" }, "provider_disabled"],
       [{ provider: "github" }, "validation_failed"],
     ] as const) {

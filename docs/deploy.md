@@ -403,7 +403,7 @@ A function in a migration that is `security definer` runs as whoever ran `migrat
 
 - To rotate an API key, add the new one to the list, move clients over, remove the old one. Of S3 pairs there is one, so its clients change with it.
 - To rotate the JWT secret, move it to `UMBER_PREVIOUS_JWT_SECRETS` and set a new one. Sessions and storage links signed before stay valid until they expire; then drop it.
-- `UMBER_JWT_KEYS` lets anybody verify a session without asking the server, as `getClaims()` and Edge Functions then do. `umber keys signing` prints a list with one key for ES256; it is what `supabase gen signing-key` writes, and those for RS256 work too. Keep it in a file only the server reads. The JWT secret is still needed.
+- `UMBER_JWT_KEYS` lets anybody verify a session without asking the server, as `getClaims()` and Edge Functions then do. `umber keys signing` prints a list with one key for ES256; it is what `supabase gen signing-key` writes, and those for RS256 work too. RS512 and EdDSA are for others than auth-js, whose `getClaims()` throws for them. Keep it in a file only the server reads. The JWT secret is still needed.
 - To rotate a signing key without anybody being refused:
   1. Add the new one with `"key_ops": ["verify"]` and restart. Wait ten minutes, until nobody has an older list of public keys.
   2. Give the new one `["sign", "verify"]` and the old one `["verify"]`, and restart. Wait an hour (`UMBER_JWT_EXPIRY`), until every client has refreshed.

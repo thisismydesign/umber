@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
@@ -578,7 +578,11 @@ impl<S: Send + Sync> FromRequestParts<S> for Device {
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
         let user_agent = parts.headers.get(header::USER_AGENT);
         let asked = parts.headers.get("x-jwt-aud");
-        let asked = asked.map(|asked| String::from_utf8_lossy(asked.as_bytes()).into_owned());
+        // `fetch` sends a letter beyond ASCII as the one byte Latin-1 has for it.
+        let latin = |bytes: &[u8]| bytes.iter().map(|&byte| char::from(byte)).collect();
+        let asked = asked.map(HeaderValue::as_bytes);
+        let asked =
+            asked.map(|asked| String::from_utf8(asked.into()).unwrap_or_else(|_| latin(asked)));
         Ok(Self {
             user_agent: user_agent.and_then(|value| value.to_str().ok()).map(str::to_owned),
             // Whatever it is, never passed over.

@@ -1503,11 +1503,15 @@ async fn refuses_id_tokens_meant_for_something_else() {
     }
     let named = json!({ "issuer": "https://elsewhere.test", "client_id": "any", "id_token": "x" });
     assert_eq!(refusal(&grant(&app, named).await), refused(400, "validation_failed"));
-    acme.describe("/v2.0", &acme.url, &[&acme.key]);
-    for issuer in [&acme.url, "https://login.microsoftonline.com/a-tenant/v2.0"] {
-        let named = json!({ "issuer": issuer, "client_id": "any", "id_token": token(json!({})) });
-        assert_eq!(grant(&app, named).await.status, StatusCode::OK, "{issuer}");
-    }
+    let named = json!({ "issuer": acme.url, "client_id": "any", "id_token": token(json!({})) });
+    assert_eq!(grant(&app, named).await.status, StatusCode::OK);
+    acme.describe("/v2.0", "https://login.microsoftonline.com/{tenantid}/v2.0", &[&acme.key]);
+    let from = |tenant: &str| format!("https://login.microsoftonline.com/{tenant}/v2.0");
+    let theirs = token(json!({ "iss": from(TENANT), "tid": TENANT }));
+    let named = |issuer: &str| json!({ "issuer": issuer, "client_id": "a", "id_token": theirs });
+    assert_eq!(grant(&app, named(&from(TENANT))).await.status, StatusCode::OK);
+    let other = grant(&app, named(&from("another"))).await;
+    assert_eq!(refusal(&other), refused(400, "validation_failed"));
     let without = |config: &mut Config| config.oauth_providers = OAuthProviders::default();
     let off = json!({ "provider": "google", "id_token": "x" });
     let off = grant(&self::app(&acme, without).await, off).await;

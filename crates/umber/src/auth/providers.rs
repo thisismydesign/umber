@@ -57,6 +57,30 @@ pub enum Kind {
 }
 
 impl Kind {
+    fn issued_by(self, url: &str) -> String {
+        match self {
+            Self::Azure => format!("{url}/v2.0"),
+            Self::Snapchat => format!("{url}/accounts/oauth2/token"),
+            _ => url.to_owned(),
+        }
+    }
+
+    /// What else its tokens may say they are from.
+    pub(super) fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Apple => &["https://account.apple.com"],
+            Self::Google => &["accounts.google.com"],
+            _ => &[],
+        }
+    }
+
+    fn issues_as(self, url: &str, issuer: &str) -> bool {
+        const TENANTS: &str = "https://login.microsoftonline.com/";
+        self.issued_by(url) == issuer
+            || self.aliases().contains(&issuer)
+            || self == Self::Azure && issuer.starts_with(TENANTS)
+    }
+
     fn issues_tokens(self) -> bool {
         use Kind::*;
         matches!(
@@ -419,13 +443,18 @@ impl OAuthProviders {
     /// As GoTrue knows them without a name.
     pub fn issuing_as(&self, issuer: &str) -> Option<&Arc<Provider>> {
         let mut known = self.all.iter().filter(|provider| provider.kind != Kind::Oidc);
-        known.find(|provider| provider.issues_tokens() && provider.issues_as(issuer))
+        known.find(|provider| {
+            provider.issues_tokens() && provider.kind.issues_as(&provider.url, issuer)
+        })
     }
 
-    /// Whether there is one that a deployment could turn on.
+    /// Whether there is one that a deployment could turn on: by its name, or else by its issuer.
     pub fn could_issue(name: &str, issuer: &str) -> bool {
         let mut places = PLACES.iter().filter(|place| place.kind.issues_tokens());
-        places.any(|place| place.name == name || !issuer.is_empty() && place.url == issuer)
+        places.any(|place| match name {
+            "" => place.kind.issues_as(place.url, issuer),
+            _ => place.name == name,
+        })
     }
 }
 
@@ -481,11 +510,7 @@ pub type Problem = String;
 impl Provider {
     /// Where its discovery document and its tokens say they are from.
     pub fn issued_by(&self) -> String {
-        match self.kind {
-            Kind::Azure => format!("{}/v2.0", self.url),
-            Kind::Snapchat => format!("{}/accounts/oauth2/token", self.url),
-            _ => self.url.clone(),
-        }
+        self.kind.issued_by(&self.url)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -495,13 +520,6 @@ impl Provider {
     /// Whether ID tokens of its may be traded for a session.
     pub fn issues_tokens(&self) -> bool {
         self.kind.issues_tokens()
-    }
-
-    fn issues_as(&self, issuer: &str) -> bool {
-        const TENANTS: &str = "https://login.microsoftonline.com/";
-        self.issued_by() == issuer
-            || self.aliases().contains(&issuer)
-            || self.kind == Kind::Azure && issuer.starts_with(TENANTS)
     }
 
     /// Whether it takes a challenge, and holds this server to it.

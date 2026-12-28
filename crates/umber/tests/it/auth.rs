@@ -699,7 +699,7 @@ async fn keeps_the_people_of_each_audience_apart() {
     let odd = HeaderValue::from_bytes(b"caf\xe9").unwrap();
     let odd =
         app.call("GET", "/auth/v1/admin/users").key(SECRET_KEY).header_value("x-jwt-aud", odd);
-    assert_eq!(odd.send().await.json()["aud"], "caf\u{fffd}");
+    assert_eq!(odd.send().await.json()["aud"], "café");
 
     // One made by SQL, which says nothing of it.
     app.new_user("bob@x.test").await;

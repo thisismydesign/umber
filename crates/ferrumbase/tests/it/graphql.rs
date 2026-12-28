@@ -207,6 +207,57 @@ async fn bounds_what_a_request_may_cost() {
 }
 
 #[tokio::test]
+async fn brings_what_a_role_has_set() {
+    let one_for_all = |config: &mut ferrumbase::Config| config.max_connections = 1;
+    let app = on("graphql/shop", one_for_all).await;
+    let [eve, finn] = ["eve", "finn"].map(|name| format!("{name}_{}", app.database.name));
+    let make = [&eve, &finn].map(|role| {
+        format!("create role {role}; grant {role} to authenticator; grant usage on schema public to {role};")
+    });
+    app.database
+        .run(&format!(
+            "{} alter role {eve} set work_mem = '7MB'; alter role {eve} set \"TimeZone\" = 'Asia/Tokyo';
+             create function public.mine() returns text language sql stable as
+               $$ select concat_ws(' ', current_user, current_setting('work_mem'), current_setting('TimeZone')) $$;
+             create function public.doze() returns text language sql volatile as
+               $$ select 'rested' from pg_sleep(1) $$;",
+            make.concat()
+        ))
+        .await;
+    let usual = app
+        .database
+        .scalar("current_setting('work_mem') || ' ' || current_setting('TimeZone')")
+        .await;
+    let usual = json!(format!("{finn} {}", usual.as_str().unwrap()));
+    let mine = async |role: &str| query(&app, role, "{ mine }").await["data"]["mine"].clone();
+    let has = async |settings: &str| {
+        let has = json!(format!("{eve} {settings}"));
+        ferrumbase_testing::until(async || {
+            assert_eq!(mine(&finn).await, usual);
+            mine(&eve).await == has
+        })
+        .await;
+    };
+    has("7MB Asia/Tokyo").await;
+    for (work_mem, zone) in [("9MB", "Asia/Seoul"), ("11MB", "Asia/Dubai")] {
+        let change = format!(
+            "alter role {eve} set work_mem = '{work_mem}'; alter role {eve} set \"TimeZone\" = '{zone}'; notify pgrst, 'reload config'"
+        );
+        app.database.run(&change).await;
+        has(&format!("{work_mem} {zone}")).await;
+    }
+
+    let limit =
+        format!("alter role {eve} set statement_timeout = '200ms'; notify pgrst, 'reload config'");
+    app.database.run(&limit).await;
+    let doze = async |role: &str| query(&app, role, "mutation { doze }").await;
+    let ended = refusal("canceling statement due to statement timeout");
+    ferrumbase_testing::until(async || doze(&eve).await == ended).await;
+    assert_eq!(doze(&finn).await, json!({ "data": { "doze": "rested" } }));
+    app.database.run(&format!("drop owned by {eve}, {finn}; drop role {eve}, {finn}")).await;
+}
+
+#[tokio::test]
 async fn refuses_who_it_does_not_know_and_what_it_cannot_read() {
     let app = shop().await;
     let send = async |token: &str, body: &str| {

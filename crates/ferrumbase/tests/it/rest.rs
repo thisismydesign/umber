@@ -306,6 +306,15 @@ async fn heeds_what_the_database_tells_postgrest() {
         assert!(ask(seen).await.contains("blocked"), "{path}");
         assert!(!ask("/other").await.contains("blocked"), "{path}");
     }
+    let refuses = async || {
+        let call = app.call("POST", "/graphql/v1").key(SECRET_KEY).header("x-blocked", "/");
+        let answer = call.json(json!({ "query": "{ __typename }" })).send().await;
+        answer.json()["errors"][0]["message"] == "blocked"
+    };
+    set("reset pgrst.db_pre_request").await;
+    ferrumbase_testing::until(async || !refuses().await).await;
+    set("set pgrst.db_pre_request = 'public.gate'").await;
+    ferrumbase_testing::until(refuses).await;
 
     let refused = async |setting: &str| {
         let (name, value) = setting.split_once(" = ").unwrap();

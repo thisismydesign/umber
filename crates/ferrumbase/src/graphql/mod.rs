@@ -30,9 +30,9 @@ use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Row};
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::config::Config;
-use crate::db::{self, Caller};
+use crate::db::Caller;
 use crate::jwt::{Jwt, JwtError};
-use crate::seen::Seen;
+use crate::seen::{Preset, Seen};
 use catalog::Catalog;
 use compile::{Answer, Change, Param, Work};
 use document::{Document, Operation};
@@ -103,10 +103,16 @@ impl From<sqlx::Error> for Stop {
     }
 }
 
-/// Schemas by role, as long as somebody asks.
+/// What is the same for all of a role's requests until the database changes.
+struct Known {
+    schema: Schema,
+    preset: Preset,
+}
+
+/// What is known by role, as long as somebody asks.
 #[derive(Default)]
 struct Kept {
-    schemas: HashMap<String, Arc<Schema>>,
+    known: HashMap<String, Arc<Known>>,
     asked: Option<Instant>,
     /// Counts what was thrown away, so that what was read before is not kept after.
     edition: u64,
@@ -123,9 +129,9 @@ const MAX_ANSWER: usize = 32_000_000;
 const LARGE: usize = 32_000;
 /// Values in a body, each of which takes some eighty bytes however short it is.
 const MAX_VALUES: usize = 100_000;
-/// Where the database says its schema changed.
+/// Where the database says that its schema or settings changed.
 const CHANNEL: &str = "pgrst";
-/// How long schemas are kept after the last request.
+/// How long what is known is kept after the last request.
 const IDLE: Duration = Duration::from_secs(300);
 
 impl Graphql {
@@ -155,13 +161,13 @@ impl Graphql {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The caller's schema: a kept one, or one read as them.
-    async fn schema(self: &Arc<Self>, caller: &Caller, seen: &Seen) -> Result<Arc<Schema>, Stop> {
+    /// What was kept for the caller's role, or is read now, the schema as them.
+    async fn known(self: &Arc<Self>, caller: &Caller, seen: &Seen) -> Result<Arc<Known>, Stop> {
         let edition = {
             let mut kept = self.kept();
             kept.asked = Some(Instant::now());
-            if let Some(schema) = kept.schemas.get(&caller.role) {
-                return Ok(schema.clone());
+            if let Some(known) = kept.known.get(&caller.role) {
+                return Ok(known.clone());
             }
             if !std::mem::replace(&mut kept.watched, true) {
                 // On its own, since whoever asked may leave.
@@ -169,19 +175,20 @@ impl Graphql {
             }
             kept.edition
         };
-        let mut tx = db::begin_as(&self.pool, caller).await?;
-        seen.prepare(&mut tx, &self.schemas).await?;
+        let mut tx = self.pool.begin().await?;
+        let preset = Preset::read(&mut tx, &caller.role).await?;
+        seen.prepare(&mut tx, caller, &self.schemas, &preset).await?;
         let catalog = Catalog::read(&mut tx, &self.schemas).await.map_err(Stop::Refused)?;
         drop(tx);
-        let schema = Arc::new(Schema::new(catalog));
+        let known = Arc::new(Known { schema: Schema::new(catalog), preset });
         let mut kept = self.kept();
         if kept.listening && kept.edition == edition {
-            kept.schemas.insert(caller.role.clone(), schema.clone());
+            kept.known.insert(caller.role.clone(), known.clone());
         }
-        Ok(schema)
+        Ok(known)
     }
 
-    /// Throws schemas away when the database's changes, and ends with the last of them when nobody asks.
+    /// Throws what is known away when the database changes, and ends with the last of them when nobody asks.
     async fn watch(self: Arc<Self>) {
         let Ok(mut listener) = listen(&self.database_url).await else {
             self.kept().watched = false;
@@ -200,7 +207,7 @@ impl Graphql {
             // A lost connection may have missed something.
             let over = matches!(changed, Ok(Ok(None) | Err(_))) || (changed.is_err() && idle);
             let stale = over || changed.is_ok();
-            kept.schemas.retain(|_, _| !stale);
+            kept.known.retain(|_, _| !stale);
             kept.edition += u64::from(stale);
             if over {
                 kept.watched = false;
@@ -212,11 +219,13 @@ impl Graphql {
 
     /// The answer, in JSON; none to a request that is not.
     async fn run(self: &Arc<Self>, body: Bytes, caller: &Caller, seen: Seen) -> Option<String> {
-        let stop = match self.plan(body, caller, &seen).await {
-            Ok(plan) => match self.answer(plan, caller, seen).await {
-                Ok(answer) => return Some(answer),
-                Err(refusal) => Stop::Failed(refusal),
-            },
+        let done = async {
+            let known = self.known(caller, &seen).await?;
+            let plan = self.plan(body, known.clone()).await?;
+            self.answer(plan, caller, &seen, &known.preset).await.map_err(Stop::Failed)
+        };
+        let stop = match done.await {
+            Ok(answer) => return Some(answer),
             Err(stop) => stop,
         };
         let answer = match stop {
@@ -230,20 +239,14 @@ impl Graphql {
     }
 
     /// Works out what to do on a thread of its own, while nothing of the database's waits.
-    async fn plan(
-        self: &Arc<Self>,
-        body: Bytes,
-        caller: &Caller,
-        seen: &Seen,
-    ) -> Result<Plan, Stop> {
-        let schema = self.schema(caller, seen).await?;
+    async fn plan(&self, body: Bytes, known: Arc<Known>) -> Result<Plan, Stop> {
         let large = body.len() > LARGE;
         let places = if large { &self.large_places } else { &self.places };
         let place = places.clone().acquire_owned().await.expect("it is never closed");
         let plan = move || {
             // Nobody can end this, so it keeps its place also when whoever asked has left.
             let _place = place;
-            plan(&schema, &body)
+            plan(&known.schema, &body)
         };
         if !large {
             let planned = tokio::task::spawn_blocking(plan).await;
@@ -260,12 +263,17 @@ impl Graphql {
     }
 
     /// Fails as a whole, after which nothing has happened.
-    async fn answer(&self, plan: Plan, caller: &Caller, seen: Seen) -> Result<String, Refusal> {
-        let mut tx = db::begin_as(&self.pool, caller).await?;
+    async fn answer(
+        &self,
+        plan: Plan,
+        caller: &Caller,
+        seen: &Seen,
+        preset: &Preset,
+    ) -> Result<String, Refusal> {
+        let mut tx = self.pool.begin().await?;
         let started = Instant::now();
-        let prepared = seen.prepare(&mut tx, &self.schemas).await?;
-        prepared.ask_gate(&mut tx).await?;
-        let limit = prepared.limit;
+        let limit = seen.prepare(&mut tx, caller, &self.schemas, preset).await?;
+        preset.ask_gate(&mut tx).await?;
         let mut data: Vec<(String, String)> = vec![];
         let mut errors = vec![];
         match plan {

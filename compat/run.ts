@@ -32,6 +32,7 @@ const tests = spawn(process.execPath, ["--test", "--test-force-exit", ...files],
       COMPAT_PUBLISHABLE_KEY: stack.publishableKey,
       COMPAT_SECRET_KEY: stack.secretKey,
       COMPAT_ANON_KEY: stack.anonKey,
+      COMPAT_DATABASE_URL: stack.databaseUrl,
     }),
   },
 });

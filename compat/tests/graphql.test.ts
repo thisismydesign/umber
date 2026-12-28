@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import pg from "pg";
 import { PUBLISHABLE_KEY, SECRET_KEY, http, newUser } from "../lib/client.ts";
 
 const ask = (query: string, init: { variables?: object; token?: string; key?: string } = {}) => {
@@ -94,3 +96,34 @@ test("refuses what it cannot read", async () => {
   assert.deepEqual([unread.status, Object.keys(unread.body)], [200, ["errors"]]);
   assert.match(unread.body.errors[0].message, /^query parse error/);
 });
+
+const databaseUrl = process.env.COMPAT_DATABASE_URL;
+test(
+  "applies what a role has set, and a change of it once told",
+  { skip: !databaseUrl && "needs the database" },
+  async () => {
+    const owner = new pg.Client(databaseUrl);
+    await owner.connect();
+    const has = async () => (await ask("{ workMem }")).body.data?.workMem;
+    const until = async (value: string) => {
+      for (let tries = 0; (await has()) !== value; tries++) {
+        assert.ok(tries < 100, `it never became ${value}`);
+        await sleep(100);
+      }
+    };
+    try {
+      await owner.query(`
+        create function public."workMem"() returns text language sql stable as $$ select current_setting('work_mem') $$;
+        grant execute on function public."workMem"() to anon;
+        alter role anon set work_mem = '7MB'; notify pgrst, 'reload config'`);
+      await until("7MB");
+      await owner.query("alter role anon set work_mem = '9MB'; notify pgrst, 'reload config'");
+      await until("9MB");
+    } finally {
+      await owner.query(
+        `alter role anon reset work_mem; drop function if exists public."workMem"(); notify pgrst, 'reload config'`,
+      );
+      await owner.end();
+    }
+  },
+);

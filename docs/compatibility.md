@@ -213,6 +213,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - `!inner` with a page of its own keeps the rows whose page is empty.
 - Some refusals are worded differently: columns named without their table, less detail on where parsing stopped, one message for every bad token, other names for a type. Status and code agree.
 - `response.headers` and `response.status` count for nothing in what GraphQL calls, and a role's `default_transaction_isolation` only for REST.
+- What a role has set, and `pgrst.…` of `authenticator`, count from a notice on `pgrst`, as there, but whatever it says. GraphQL may heed a change without one: it reads them when a role first asks, and again after some minutes without a request.
 - GraphQL shows the schemas in `FERRUMBASE_SCHEMAS`, not those on a search path.
 - A GraphQL request is refused when it asks for too much: 10,000 fields, 500 collections and records, 1.6 MB of SQL, or so much of each as adds up to that, also by repeating fragments and variables. So is one with a query of more than 200 kB, more than 100,000 values, or 65,535 in one change, fragments that lead to others 100 times over, or an answer of more than 32 MB. Depth ends at 32 on both.
 - Where a role may not read a table's primary key, GraphQL offers no `nodeId`, and refuses cursors. pg_graphql fails.

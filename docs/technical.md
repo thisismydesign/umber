@@ -56,7 +56,7 @@ client ── /auth/v1 ──────┐
     - a column under one of the engine's own names is refused where it could be left out.
     A release that has these ends the copy; a new version is copied and patched again.
   - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly. `FERRUMBASE_REST_URL` puts PostgREST back without another change.
-  - *Footprint* — 1.8 MB of binary.
+  - *Footprint* — 1.8 MB of binary, at 4.0.1.
 
 - **GraphQL without the extension.** pg_graphql has to be compiled into PostgreSQL's machine, which rules out most managed ones and `postgres:17`. Here a request becomes SQL in the server, and the role that asks runs it. `compat/graphql` compares the answers with pg_graphql's. It adds 0.9 MB of binary, of which the parser, `graphql-parser`, pg_graphql's own, is 0.15.
   - *One statement* — a query is one, however deep, so it sees one state of the database and one `statement_timeout` holds for all of it. Mutations run in turn, in one transaction.

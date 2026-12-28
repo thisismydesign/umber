@@ -50,7 +50,7 @@ Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's 
 | Embedding along foreign keys and computed relationships, inner joins, spreads, filters and order inside | yes |
 | Functions by `POST` and `GET`, defaults, overloads, variadics, filters on their rows | yes |
 | PostgREST's error codes and statuses; PostgreSQL's errors in its own words | yes |
-| OpenAPI 2 description, equal to PostgREST's but for its version | yes |
+| OpenAPI 2 description, as PostgREST's | yes |
 | Schema reload when the schema changes, or on `notify pgrst` | yes |
 | Aggregates | refused, as Supabase's default has it, unless `pgrst.db_aggregates_enabled` is on |
 | `alter role authenticator set pgrst.…`: `db_pre_request`, `db_max_rows`, `db_aggregates_enabled`, `db_extra_search_path` | yes; `db_pre_request` goes before GraphQL and the description too. With any other REST answers `501`, naming it |
@@ -200,7 +200,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - Whole floats come as `-2.0`, the same JSON number.
 - CSV quotes a value only where it has to; PostgREST also one with a space, a bracket or a backslash, which it doubles. Embedded resources are written without spaces. Without rows it is empty, not a line break. CSV that a function writes itself loses a line break at its end.
 - An exposed schema that does not exist has nothing in it; PostgREST then answers nothing at all.
-- The REST API's description names PostgREST 16.1 as its version, not 16.5.
+- The REST API's description names PostgREST 16.1 as its version, not 16.5, and leaves out a column that no API role may use.
 - An upsert takes the right to read the primary key, also when `on_conflict` names other columns.
 - A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).
 - `in` works on a column that holds a list, and quotes within a quoted value of `or` need no backslash; PostgREST refuses both.

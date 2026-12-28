@@ -48,6 +48,10 @@ async fn describes_the_schema_as_postgrest_does() {
     assert_eq!(ours, theirs);
     let head = app.call("HEAD", "/rest/v1/").key(SECRET_KEY).send().await;
     assert!(head.header("content-type").starts_with("application/openapi+json"));
+    for path in ["/rest/v1", "/rest/v1/", "/rest/v1//", "/rest/v1///"] {
+        let told = app.call("GET", path).key(PUBLISHABLE_KEY).send().await;
+        assert_eq!(told.status, StatusCode::UNAUTHORIZED, "{path}");
+    }
 }
 
 #[tokio::test]

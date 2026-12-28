@@ -6,7 +6,7 @@ Purpose: the shape of the system and the principles every change MUST respect. I
 
 ```
 client ── /auth/v1 ──────┐
-       ── /rest/v1 ──────┤ gateway ── native, or a reference service at a private address
+       ── /rest/v1 ──────┤ gateway ── services
        ── /graphql/v1 ───┤
        ── /pg ───────────┤
        ── /storage/v1 ───┤             └─ PostgreSQL (roles, policies, functions)
@@ -15,8 +15,8 @@ client ── /auth/v1 ──────┐
 ```
 
 - One process, one port. `Umber` builds an axum router from a `Config`; the server binary only reads the environment and serves it.
-- The gateway turns an API key into a token of its role, unless the request brings a session. Every service behind it sees only tokens, so a native service and the reference one are interchangeable. `Backend` chooses per service.
-- Handlers call the services through `Context`, over the same routes a remote client uses but inside the process. They hold whichever backend answers.
+- The gateway turns an API key into a token of its role, unless the request brings a session. Every service behind it sees only tokens.
+- Handlers call the services through `Context`, over the same routes a remote client uses but inside the process.
 
 ## Principles
 
@@ -24,7 +24,7 @@ client ── /auth/v1 ──────┐
 
 - A request's transaction takes the caller's role and claims, and policies, grants, constraints and triggers do the rest.
 - Role and claims are set for the transaction only, and set on every one, so a pooled connection carries nothing over.
-- The server logs in as `authenticator`, which can become `anon`, `authenticated` and `service_role` and nothing else. Only native Auth reads the `auth` schema, over a login of its own.
+- The server logs in as `authenticator`, which can become `anon`, `authenticated` and `service_role` and nothing else. Only Auth reads the `auth` schema, over a login of its own.
 - The superuser is for `migrate`, never for `serve`.
 
 ### Compatible by measurement
@@ -50,7 +50,7 @@ client ── /auth/v1 ──────┐
   - *Compatibility* — its own replay of PostgREST's suite agrees on 99%. `compat/differential.test.ts` checks what matters here against PostgREST 16.5; what it found is adapted in `rest/mod.rs` or listed in `docs/compatibility.md`.
   - *Security* — role and claims are set per transaction, values are bound. `like` patterns, JSON keys and values of types in other schemas are quoted into the statement instead; the escaping was read, and the differential test tries to break it. No `unsafe`.
   - *Unpatched* — it is used as published. What it still gets wrong and a host cannot put right is offered to it, and listed under [Waiting for Postrust](compatibility.md#waiting-for-postrust).
-  - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly. `UMBER_REST_URL` puts PostgREST back without another change.
+  - *Licence and upkeep* — MIT, active, one main author. The version is pinned exactly.
   - *Footprint* — 1.8 MB of binary, at 4.0.1.
 
 - **GraphQL without the extension.** pg_graphql has to be compiled into PostgreSQL's machine, which rules out most managed ones and `postgres:17`. Here a request becomes SQL in the server, and the role that asks runs it. `compat/graphql` compares the answers with pg_graphql's. It adds 0.9 MB of binary, of which the parser, `graphql-parser`, pg_graphql's own, is 0.15.

@@ -4,23 +4,17 @@
 import { spawn } from "node:child_process";
 import { globSync } from "node:fs";
 import { resolve } from "node:path";
-import { BACKENDS, type Backend, ENCRYPTION_KEYS, start } from "./lib/stack.ts";
+import { ENCRYPTION_KEYS, start } from "./lib/stack.ts";
 
 const [backend, ...patterns] = process.argv.slice(2);
-const external = backend === "external";
-if (!backend || !(external || backend in BACKENDS)) {
-  const names = [...Object.keys(BACKENDS), "external"].join("|");
-  console.error(`Usage: node compat/run.ts <${names}> [test files]`);
+if (backend !== "supabase" && backend !== "native" && backend !== "external") {
+  console.error("Usage: node compat/run.ts <supabase|native|external> [test files]");
   process.exit(2);
 }
 
 const functions = resolve(import.meta.dirname, "supabase/functions");
-const env = {
-  UMBER_SCHEMAS: "public,pgmq_public",
-  // GoTrue would need them as well.
-  ...(backend === "native" && { UMBER_ENCRYPTION_KEYS: ENCRYPTION_KEYS }),
-};
-const stack = external ? undefined : await start(backend as Backend, { functions, env });
+const env = { UMBER_SCHEMAS: "public,pgmq_public", UMBER_ENCRYPTION_KEYS: ENCRYPTION_KEYS };
+const stack = backend === "external" ? undefined : await start(backend, { functions, env });
 const files = patterns.length ? patterns : globSync("compat/tests/*.test.ts").sort();
 const tests = spawn(process.execPath, ["--test", "--test-force-exit", ...files], {
   stdio: "inherit",

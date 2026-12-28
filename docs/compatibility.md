@@ -350,7 +350,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - `migrate` makes `pgmq_public` once, with `pgmq`. What an application then changes, restricts or drops there stays so, and so does what `drop schema pgmq cascade` takes from it.
 - `pgmq`'s functions look for nothing but their own, so a trigger on a queue's table has to name the application's tables in full or `set search_path`.
 - `reset all` shuts the vault for the rest of a migration, or of what `/pg/query` runs.
-- The vault opens on this server's connections and in `umber migrate` only. `psql`, an Edge Function with `SUPABASE_DB_URL` and a PostgREST in place of this server's own do not have the key, and are told so. An Edge Function reads a secret by way of a function in the database.
+- The vault opens on this server's connections and in `umber migrate` only. `psql` and an Edge Function with `SUPABASE_DB_URL` do not have the key, and are told so. An Edge Function reads a secret by way of a function in the database.
 - `vault.secrets` holds what this server sealed, not what pgsodium would open.
 
 ## Waiting for Postrust

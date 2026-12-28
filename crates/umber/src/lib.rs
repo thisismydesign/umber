@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::get;
 use axum::{Extension, Json, Router};
 use serde_json::json;
 use sqlx::PgPool;
@@ -56,7 +56,7 @@ pub use auth::{
 };
 pub use bootstrap::{Applied, MigrateError, bootstrap, migrate, migrate_with};
 pub use client::{Context, ServiceError, Session, User};
-pub use config::{Backend, Config, ConfigError, S3Key};
+pub use config::{Config, ConfigError, S3Key};
 pub use db::Caller;
 pub use functions::{Access, EdgeFunctions};
 pub use gateway::ClientAddr;
@@ -110,41 +110,28 @@ impl Umber {
         let notices = Notices::listen(config.database_url.to_string());
         let background = Background::start(&config, &pool, notices.clone())?;
 
-        let mut native_auth = None;
-        let auth = match &config.auth {
-            Backend::Native => {
-                let url = config.database_url_as("supabase_auth_admin");
-                let pool = db::pool(&url, config.max_connections, &config.encryption_keys)?;
-                let auth = Arc::new(Auth::new(&config, pool, jwt.clone()));
-                native_auth = Some(auth.clone());
-                auth.router()
-            }
-            Backend::Proxy(upstream) => proxied(upstream),
-        };
-        let rest = match &config.rest {
-            Backend::Native => {
-                Rest::new(&config, pool.clone(), jwt.clone(), notices.schema.clone()).router()
-            }
-            Backend::Proxy(upstream) => proxied(upstream),
-        }
-        .layer(from_fn(gateway::guard_unfiltered));
+        let url = config.database_url_as("supabase_auth_admin");
+        let auth_pool = db::pool(&url, config.max_connections, &config.encryption_keys)?;
+        let auth = Arc::new(Auth::new(&config, auth_pool, jwt.clone()));
         let graphql = Graphql::new(&config, pool.clone(), jwt.clone());
-        let rest = rest.layer(from_fn_with_state(graphql.clone(), graphql::over_rpc));
+        let rest = Rest::new(&config, pool.clone(), jwt.clone(), notices.schema.clone())
+            .router()
+            .layer(from_fn(gateway::guard_unfiltered))
+            .layer(from_fn_with_state(graphql.clone(), graphql::over_rpc));
         let storage = Storage::new(&config, pool.clone(), jwt.clone()).router();
         let meta = Meta::new(&config, pool.clone())?.router();
         let realtime = Realtime::new(&config, pool.clone(), jwt.clone());
         let connections = realtime.connections();
 
         // Beside the API, since that is where RFC 8414 has others look.
-        let described = match native_auth.as_ref().filter(|auth| auth.lets_applications_in()) {
-            Some(auth) => {
-                let description = Json(auth.description());
-                Router::new().route(auth::ELSEWHERE, get(async move || description))
-            }
-            None => Router::new(),
+        let described = if auth.lets_applications_in() {
+            let description = Json(auth.description());
+            Router::new().route(auth::ELSEWHERE, get(async move || description))
+        } else {
+            Router::new()
         };
         let services = Router::new()
-            .nest_service("/auth/v1", auth)
+            .nest_service("/auth/v1", auth.clone().router())
             .nest_service("/rest/v1", rest)
             .nest_service("/graphql/v1", graphql.router())
             .nest_service("/storage/v1", storage)
@@ -173,7 +160,7 @@ impl Umber {
                 site_url: config.site_url,
                 publishable_key: config.publishable_keys[0].clone(),
                 secret_key: config.secret_keys[0].clone(),
-                auth: native_auth,
+                auth,
                 services,
                 pool,
             },
@@ -292,11 +279,6 @@ impl Umber {
             Ok(())
         }
     }
-}
-
-fn proxied(upstream: &axum::http::Uri) -> Router {
-    let proxy = Proxy::new(upstream.clone());
-    Router::new().fallback(any(async move |request| proxy.forward(request).await))
 }
 
 async fn health(pool: PgPool) -> Response {

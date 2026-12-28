@@ -7,7 +7,7 @@ scripts/fetch-services.sh
 node --input-type=module -e '
   import { writeFileSync } from "node:fs";
   import { start } from "./compat/lib/stack.ts";
-  const stack = await start("postgrest", { migrations: "compat/zoo" });
+  const stack = await start("gotrue_postgrest", { migrations: "compat/zoo" });
   try {
     const response = await fetch(`${stack.url}/rest/v1/`, { headers: { apikey: stack.secretKey } });
     writeFileSync("crates/umber/tests/it/zoo.json", JSON.stringify(await response.json()) + "\n");

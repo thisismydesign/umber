@@ -23,8 +23,6 @@ fn with_everything(config: &mut Config) {
     config.encryption_keys =
         umber::EncryptionKeys::parse("a=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
     config.s3_key = Some(umber::S3Key { id: "tools-id".into(), secret: "tools-password".into() });
-    config.auth =
-        umber::Backend::Proxy("http://me:proxys-password@127.0.0.1:9999".parse().unwrap());
     config.function_upstreams =
         [("prices".into(), "http://127.0.0.1:9000".parse().unwrap())].into();
 }
@@ -75,8 +73,6 @@ async fn tells_what_it_runs_with_to_a_secret_key_and_keeps_secrets() {
     assert_eq!(about["functions"], json!({ "hello": "Rust", "prices": "Elsewhere" }));
     assert_eq!((&about["sql"], &about["websockets"]), (&json!(true), &json!(0)));
     let settings = &about["settings"];
-    assert_eq!(settings["UMBER_AUTH_URL"], "127.0.0.1:9999/");
-    assert_eq!(settings["UMBER_REST_URL"], "this server");
     assert_eq!(settings["UMBER_SMTP_URL"], "set");
     assert_eq!(settings["UMBER_S3_ACCESS_KEY_ID"], "set");
     assert_eq!(settings["UMBER_ENCRYPTION_KEYS"], "set");
@@ -87,7 +83,6 @@ async fn tells_what_it_runs_with_to_a_secret_key_and_keeps_secrets() {
         SECRET_KEY,
         "owners-password",
         "mails-password",
-        "proxys-password",
         "tools-",
         "disposable",
     ] {

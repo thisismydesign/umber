@@ -40,8 +40,8 @@ jobs:
           name: umber-${{ matrix.arch }}-linux
           path: release/
 
-  # That the tests are right, by asking Supabase the same; the server with GoTrue or PostgREST behind it; GraphQL and
-  # the schema compared with Supabase's; and a move from there to here with the documented script.
+  # That the tests are right, by asking Supabase the same; GraphQL and the schema compared with Supabase's; and a move
+  # from there to here with the documented script.
   supabase:
     needs: release
     runs-on: ubuntu-latest
@@ -76,8 +76,6 @@ jobs:
           node-version-file: .tool-versions
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run compat gotrue_postgrest
-      - run: pnpm run compat postgrest
       - run: pnpm run compat:graphql
       - run: pnpm run compat:meta
       # GHCR throttles pulls now and then; images pulled before that stay, so a retry finishes the rest.

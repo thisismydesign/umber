@@ -3,23 +3,22 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
+import type { Server } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import pg from "pg";
+import { startGateway } from "./gateway.ts";
 
 const run = promisify(execFile);
 const ROOT = resolve(import.meta.dirname, "../..");
 
-/** What answers `/auth/v1` and `/rest/v1`; `supabase` is the reference itself. */
-export const BACKENDS = {
-  supabase: undefined,
-  gotrue_postgrest: { auth: "gotrue", rest: "postgrest" },
-  postgrest: { auth: "native", rest: "postgrest" },
-  native: { auth: "native", rest: "native" },
-} as const;
-export type Backend = keyof typeof BACKENDS;
+/**
+ * What answers: Supabase as its CLI starts it, this server, or GoTrue and PostgREST on a database this server prepared,
+ * with this server for everything else.
+ */
+export type Backend = "supabase" | "native" | "gotrue_postgrest";
 
 export type Stack = {
   url: string;
@@ -34,7 +33,7 @@ export type Stack = {
   /** By name, for measuring. */
   processes: Record<string, number>;
   stop: () => Promise<void>;
-  /** Stops every process and starts another combination on the same database and files. */
+  /** Stops every process and starts another backend on the same database and files. */
   restart: (backend: Backend, env?: Record<string, string>, gotrue?: object) => Promise<void>;
 };
 
@@ -70,8 +69,7 @@ export const ENCRYPTION_KEYS = `compat=${Buffer.alloc(32, 7).toString("base64url
 const SERVICE_PASSWORD = "disposable";
 
 export async function start(backend: Backend, options: Options = {}): Promise<Stack> {
-  const services = BACKENDS[backend];
-  return services ? startUmber(services, options) : startReference();
+  return backend === "supabase" ? startReference() : startUmber(backend, options);
 }
 
 async function startReference(): Promise<Stack> {
@@ -88,7 +86,7 @@ async function startReference(): Promise<Stack> {
     databaseUrl: status.DB_URL,
     processes: {},
     stop: async () => void (await cli("stop", "--no-backup")),
-    restart: () => Promise.reject(new Error("The reference has only one combination")),
+    restart: () => Promise.reject(new Error("Supabase keeps its own database")),
   };
 }
 
@@ -118,10 +116,7 @@ async function answers(url: string, child: ChildProcess) {
   throw new Error(`${child.spawnfile} never answered at ${url}`);
 }
 
-async function startUmber(
-  services: { auth: string; rest: string },
-  options: Options,
-): Promise<Stack> {
+async function startUmber(backend: Backend, options: Options): Promise<Stack> {
   const adminUrl = process.env.TEST_DATABASE_URL;
   if (!adminUrl) throw new Error("Set TEST_DATABASE_URL to a PostgreSQL superuser's URL");
   const binary = options.binary ?? join(ROOT, "target/release/umber");
@@ -138,6 +133,7 @@ async function startUmber(
   const url = `http://127.0.0.1:${port}`;
   const processes: Record<string, number> = {};
   let children: ChildProcess[] = [];
+  let gateway: Server | undefined;
 
   const query = async (url: string, sql: string) => {
     const client = new pg.Client(url);
@@ -146,6 +142,9 @@ async function startUmber(
   };
   const admin = (sql: string) => query(adminUrl, sql);
   const quit = async () => {
+    gateway?.close();
+    gateway?.closeAllConnections();
+    gateway = undefined;
     for (const child of children.toReversed()) {
       if (child.exitCode !== null) continue;
       const gone = new Promise((done) => child.once("exit", done));
@@ -183,24 +182,20 @@ async function startUmber(
     ADMIN_DATABASE_URL: databaseUrl,
     DATABASE_URL: as("authenticator", SERVICE_PASSWORD),
   };
-  const serve = async (services: { auth: string; rest: string }, extra = {}, gotrue = {}) => {
-    const upstream: Record<string, string> = {};
-    if (services.auth === "gotrue") {
-      const at = await freePort();
+  const serve = async (backend: Backend, extra = {}, gotrue = {}) => {
+    const own = backend === "native" ? port : await freePort();
+    if (backend === "gotrue_postgrest") {
+      const [auth, rest, restAdmin] = [await freePort(), await freePort(), await freePort()];
       processes.gotrue = await launch(
         join(ROOT, ".bin/gotrue/auth"),
         ["serve"],
         {
-          ...gotrueEnv(at, url, as("supabase_auth_admin", SERVICE_PASSWORD)),
+          ...gotrueEnv(auth, url, as("supabase_auth_admin", SERVICE_PASSWORD)),
           ...options.gotrue,
           ...gotrue,
         },
-        `http://127.0.0.1:${at}/health`,
+        `http://127.0.0.1:${auth}/health`,
       );
-      upstream.UMBER_AUTH_URL = `http://127.0.0.1:${at}`;
-    }
-    if (services.rest === "postgrest") {
-      const [at, adminAt] = [await freePort(), await freePort()];
       processes.postgrest = await launch(
         join(ROOT, ".bin/postgrest"),
         [],
@@ -212,19 +207,28 @@ async function startUmber(
           PGRST_DB_ANON_ROLE: "anon",
           PGRST_JWT_SECRET: options.jwks ?? JWT_SECRET,
           PGRST_SERVER_HOST: "127.0.0.1",
-          PGRST_SERVER_PORT: String(at),
-          PGRST_ADMIN_SERVER_PORT: String(adminAt),
+          PGRST_SERVER_PORT: String(rest),
+          PGRST_ADMIN_SERVER_PORT: String(restAdmin),
         },
-        `http://127.0.0.1:${adminAt}/ready`,
+        `http://127.0.0.1:${restAdmin}/ready`,
       );
-      upstream.UMBER_REST_URL = `http://127.0.0.1:${at}`;
+      gateway = await startGateway({
+        port,
+        routes: [
+          { path: "/auth/v1", to: auth, stripped: true },
+          { path: "/rest/v1", to: rest, stripped: true },
+          { path: "/", to: own },
+        ],
+        keys: { [PUBLISHABLE_KEY]: "anon", [SECRET_KEY]: "service_role" },
+        secret: JWT_SECRET,
+      });
     }
     processes.umber = await launch(
       binary,
       ["serve"],
       {
         DATABASE_URL: env.DATABASE_URL,
-        UMBER_LISTEN: `127.0.0.1:${port}`,
+        UMBER_LISTEN: `127.0.0.1:${own}`,
         UMBER_PUBLIC_URL: url,
         UMBER_SITE_URL: "http://localhost:3000",
         UMBER_REDIRECT_URLS: "http://localhost:4000/*",
@@ -242,11 +246,10 @@ async function startUmber(
           HOME: process.env.HOME,
         }),
         ...(options.sql && { UMBER_META_DATABASE_URL: databaseUrl }),
-        ...upstream,
         ...options.env,
         ...extra,
       },
-      `${url}/healthz`,
+      `http://127.0.0.1:${own}/healthz`,
     );
   };
 
@@ -254,7 +257,7 @@ async function startUmber(
     await admin(`create database ${database}`);
     const migrations = options.migrations ?? join(ROOT, "compat/supabase/migrations");
     await run(options.migrate ?? binary, ["migrate", migrations], { env });
-    await serve(services);
+    await serve(backend);
     return {
       url,
       publishableKey: PUBLISHABLE_KEY,
@@ -264,10 +267,9 @@ async function startUmber(
       processes,
       stop,
       restart: async (backend, extra, gotrue) => {
-        const services = BACKENDS[backend];
-        if (!services) throw new Error("Only this server's own combinations share a database");
+        if (backend === "supabase") throw new Error("Supabase keeps its own database");
         await quit();
-        await serve(services, extra, gotrue);
+        await serve(backend, extra, gotrue);
       },
     };
   } catch (error) {

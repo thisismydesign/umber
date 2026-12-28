@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use umber::{Backend, Chain, Config, ConfigError};
+use umber::{Chain, Config, ConfigError};
 
 use crate::factors::Log;
 
@@ -25,7 +25,6 @@ fn error(extra: &[(&str, &str)]) -> String {
 fn needs_only_a_database_a_secret_and_keys() {
     let config = read(&[]).ok().unwrap();
     assert_eq!(config.secret_keys, ["sb_secret_a", "sb_secret_b"]);
-    assert_eq!(config.auth, Backend::Native);
     assert_eq!(config.max_rows, Some(1000));
     assert_eq!(
         config.database_url_as("supabase_auth_admin"),
@@ -64,8 +63,6 @@ fn reads_every_variable() {
         ("UMBER_STUDIO", "true"),
         ("UMBER_META_DATABASE_URL", "postgres://owner:x@db/app"),
         ("UMBER_FUNCTIONS", "prices=http://127.0.0.1:9000/"),
-        ("UMBER_AUTH_URL", "http://127.0.0.1:9999"),
-        ("UMBER_REST_URL", "http://127.0.0.1:3000/"),
         ("UMBER_MAX_ROWS", "0"),
         ("UMBER_MAX_CONNECTIONS", "3"),
         ("UMBER_SHUTDOWN_GRACE", "4"),
@@ -118,8 +115,6 @@ fn reads_every_variable() {
     assert!(config.studio);
     assert_eq!(config.meta_database_url.unwrap().username(), "owner");
     assert_eq!(config.function_upstreams["prices"], "http://127.0.0.1:9000");
-    assert_eq!(config.auth, Backend::Proxy("http://127.0.0.1:9999".parse().unwrap()));
-    assert!(matches!(config.rest, Backend::Proxy(_)));
     assert_eq!(config.max_rows, None);
     assert_eq!((config.max_connections, config.jwt_expiry), (3, 60));
     assert_eq!(config.shutdown_grace, 4);
@@ -205,7 +200,6 @@ fn says_what_is_wrong_with_a_value() {
         ("UMBER_REDIRECT_URLS", "a.example/*", "want a URL"),
         ("UMBER_FUNCTIONS", "prices", "want name=url"),
         ("UMBER_FUNCTIONS", "prices=ftp://x", "want http://host:port"),
-        ("UMBER_AUTH_URL", "https://auth", "want http://host:port"),
         ("UMBER_META_DATABASE_URL", "http://db", "want postgres://"),
         ("UMBER_MAX_ROWS", "many", "invalid digit"),
         ("UMBER_ENABLE_SIGNUP", "yes", "`true` or `false`"),

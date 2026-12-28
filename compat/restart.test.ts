@@ -1,4 +1,4 @@
-// What survives a restart, and a change of backend: `node --test compat/restart.test.ts`.
+// What survives a restart, and a move to GoTrue and PostgREST and back: `node --test compat/restart.test.ts`.
 
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomUUID } from "node:crypto";

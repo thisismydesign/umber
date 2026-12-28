@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::config::{Backend, Config};
+use crate::config::Config;
 use crate::gateway;
 use crate::keys::ApiKeys;
 use crate::realtime::Connections;
@@ -127,20 +127,11 @@ async fn server(State(studio): State<Arc<Studio>>) -> Json<Value> {
 
 /// What may be told, by the variable that sets it. Of a secret, only whether it is there.
 fn settings(config: &Config) -> Value {
-    let backend = |backend: &Backend| match backend {
-        Backend::Native => "this server".into(),
-        // Without the name and password it may hold.
-        Backend::Proxy(upstream) => {
-            upstream.to_string().split('@').next_back().unwrap_or_default().to_owned()
-        }
-    };
     let set = |set: bool| if set { "set" } else { "not set" };
     json!({
         "UMBER_PUBLIC_URL": config.public_url,
         "UMBER_SITE_URL": config.site_url,
         "UMBER_REDIRECT_URLS": config.redirect_urls,
-        "UMBER_AUTH_URL": backend(&config.auth),
-        "UMBER_REST_URL": backend(&config.rest),
         "UMBER_SCHEMAS": config.schemas,
         "UMBER_MAX_ROWS": config.max_rows,
         "UMBER_MAX_CONNECTIONS": config.max_connections,

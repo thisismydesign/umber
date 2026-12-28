@@ -14,16 +14,6 @@ use crate::auth::{
 use crate::functions::{EdgeFunctions, read_secrets};
 use crate::signing::SigningKeys;
 
-/// Who answers a service's requests.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Backend {
-    /// This process.
-    #[default]
-    Native,
-    /// The reference service (GoTrue or PostgREST) at a private address.
-    Proxy(Uri),
-}
-
 /// The pair S3 tools sign with, for a secret key's rights.
 #[derive(Clone)]
 pub struct S3Key {
@@ -60,8 +50,6 @@ pub struct Config {
     pub max_connections: u32,
     /// Seconds the requests under way have to finish once the server is asked to stop.
     pub shutdown_grace: u32,
-    pub auth: Backend,
-    pub rest: Backend,
     /// Seconds an access token lasts.
     pub jwt_expiry: u32,
     /// Seconds a rotated refresh token still answers, for clients that lost the response.
@@ -190,8 +178,6 @@ impl Config {
             meta_database_url: None,
             max_connections: 10,
             shutdown_grace: 30,
-            auth: Backend::Native,
-            rest: Backend::Native,
             jwt_expiry: 3600,
             refresh_reuse_interval: 10,
             otp_expiry: 3600,
@@ -345,9 +331,7 @@ impl Config {
                     let problem = format!("entry {}: want name=url", index + 1);
                     ConfigError::Invalid("UMBER_FUNCTIONS", problem)
                 })?;
-                config
-                    .function_upstreams
-                    .insert(name.into(), parse_upstream("UMBER_FUNCTIONS", url)?);
+                config.function_upstreams.insert(name.into(), parse_upstream(url)?);
             }
         }
         const TIMEOUT: &str = "UMBER_FUNCTIONS_TIMEOUT";
@@ -373,13 +357,6 @@ impl Config {
             config.edge_functions = Some(edge);
         } else if let Some(path) = env_file {
             config.function_secrets = read_secrets(Path::new(&path))?;
-        }
-        for (name, backend) in
-            [("UMBER_AUTH_URL", &mut config.auth), ("UMBER_REST_URL", &mut config.rest)]
-        {
-            if let Some(url) = var(name) {
-                *backend = Backend::Proxy(parse_upstream(name, &url)?);
-            }
         }
 
         macro_rules! parsed {
@@ -591,13 +568,13 @@ pub(crate) fn parse_database_url(name: &'static str, value: &str) -> Result<Url,
     Ok(url)
 }
 
-fn parse_upstream(name: &'static str, value: &str) -> Result<Uri, ConfigError> {
+fn parse_upstream(value: &str) -> Result<Uri, ConfigError> {
     value
         .trim_end_matches('/')
         .parse::<Uri>()
         .ok()
         .filter(|uri| uri.scheme_str() == Some("http") && uri.authority().is_some())
-        .ok_or_else(|| ConfigError::Invalid(name, "want http://host:port".into()))
+        .ok_or_else(|| ConfigError::Invalid("UMBER_FUNCTIONS", "want http://host:port".into()))
 }
 
 pub(crate) fn parse<T: std::str::FromStr>(name: &'static str, value: &str) -> Result<T, ConfigError>

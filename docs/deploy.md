@@ -89,7 +89,6 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_PUBLIC_URL` | `http://127.0.0.1:8000` | Where clients reach the server |
 | `UMBER_SITE_URL` | `http://localhost:3000` | The web app |
 | `UMBER_REDIRECT_URLS` | | Other addresses auth links may return to; a trailing `*`, after the host's slash, matches the rest. One anywhere else stops the server |
-| `UMBER_AUTH_URL`, `UMBER_REST_URL` | | GoTrue and PostgREST, when they answer instead of this process. The variables here for Auth, or for REST, are then without effect: theirs count |
 | `UMBER_FUNCTIONS` | | `name=http://127.0.0.1:9000,…`: functions served by other processes |
 | `UMBER_FUNCTIONS_DIR` | | A `supabase/functions` directory for Deno to run |
 | `UMBER_FUNCTIONS_ENV_FILE` | the directory's `.env` | Secrets for those functions and for [those in Rust](functions-in-rust.md), `NAME=value`, in place of the `.env` files there: one for all, and in a function's own directory one for it alone, which those in Rust do not get |
@@ -438,15 +437,3 @@ Whoever signed in with a provider there goes on doing so. For somebody who had a
 If none of that was ever so in your project, it is safe.
 
 To go back, point clients at the old address again; what was written since stays behind. Until then nothing there has changed.
-
-## With GoTrue and PostgREST
-
-Neither is needed. Either can answer in this server's place: set its URL. The database is the same, so changing over is stopping one and starting the other, in both directions; sessions and passwords carry over. `compat/restart.test.ts` does it.
-
-Both run as native binaries on private addresses; `scripts/fetch-services.sh` downloads the versions the suite tests. Order matters:
-
-1. `umber migrate`: creates the roles both log in as, and GoTrue's schema with its migrations marked as applied.
-2. GoTrue as `supabase_auth_admin`, PostgREST as `authenticator`, both with the password in `DATABASE_URL` and the same JWT secret. With `UMBER_JWT_KEYS`, GoTrue needs the same list in `GOTRUE_JWT_KEYS` with the secret as one more key, and PostgREST the public halves and the secret as a key set in `PGRST_JWT_SECRET`. GoTrue has settings of its own; this server's for Auth, hooks among them, then count for nothing.
-3. `umber serve` with `UMBER_AUTH_URL` and `UMBER_REST_URL`.
-
-`compat/lib/stack.ts` holds a complete environment for each.

@@ -108,7 +108,7 @@ describe("queues for clients", () => {
   });
 });
 
-// With PostgREST in place of this server's own, its connections have no key.
+// A server started elsewhere may have no key.
 describe("the vault", { skip: !onSupabase && BACKEND !== "native" }, () => {
   test("keeps secrets sealed, and opens them for whoever may ask", async () => {
     const name = `secret ${randomUUID()}`;

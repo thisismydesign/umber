@@ -1,32 +1,21 @@
-use axum::extract::Path;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
-use axum::response::IntoResponse;
-use axum::routing::{any, get, post};
+use axum::routing::{any, get};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{EncodingKey, Header, encode};
 use serde_json::{Value, json};
-use umber::{Access, Backend, Caller};
-use uuid::Uuid;
+use umber::{Access, Config};
 
 use umber_testing::{App, JWT_SECRET, PUBLISHABLE_KEY, SECRET_KEY, sign};
 
-async fn listen(router: Router) -> Backend {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await });
-    Backend::Proxy(format!("http://{address}/base").parse().unwrap())
-}
-
-/// An upstream that answers what it was asked.
-async fn echo() -> Backend {
+/// With a function `echo` in another process, which answers what it was asked.
+async fn echo(configure: impl FnOnce(&mut Config)) -> App {
     let answer = |method: Method, uri: Uri, headers: HeaderMap, body: String| async move {
         let seen = |name: &str| headers.get(name).map(|v| v.to_str().unwrap().to_owned());
         let body = json!({
             "method": method.as_str(), "uri": uri.to_string(), "body": body,
-            "authorization": seen("authorization"), "prefer": seen("prefer"),
-            "for": seen("x-forwarded-for"), "te": seen("te"),
+            "prefer": seen("prefer"), "for": seen("x-forwarded-for"), "te": seen("te"),
         });
         let headers = [
             ("content-range", "0-0/1"),
@@ -34,38 +23,22 @@ async fn echo() -> Backend {
         ];
         (StatusCode::PARTIAL_CONTENT, headers, Json(body))
     };
-    listen(Router::new().fallback(any(answer))).await
-}
-
-async fn proxied() -> App {
-    let (auth, rest) = (echo().await, echo().await);
-    App::with(
-        move |config| {
-            config.auth = auth;
-            config.rest = rest;
-        },
-        |app| app,
-    )
-    .await
-}
-
-/// The role in the token an upstream received.
-fn role(answer: &Value) -> String {
-    let token = answer["authorization"].as_str().unwrap();
-    let mut validation = jsonwebtoken::Validation::default();
-    validation.validate_aud = false;
-    let key = jsonwebtoken::DecodingKey::from_secret(umber_testing::JWT_SECRET.as_bytes());
-    let token = token.strip_prefix("Bearer ").unwrap();
-    let claims = jsonwebtoken::decode::<Value>(token, &key, &validation).unwrap();
-    claims.claims["role"].as_str().unwrap().into()
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = format!("http://{}/base", listener.local_addr().unwrap()).parse().unwrap();
+    let router = Router::new().fallback(any(answer));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let configure = |config: &mut Config| {
+        config.function_upstreams.insert("echo".into(), upstream);
+        configure(config);
+    };
+    App::with(configure, |app| app).await
 }
 
 #[tokio::test]
 async fn passes_requests_and_answers_on_unchanged() {
-    let app = proxied().await;
+    let app = echo(|_| {}).await;
     let answer = app
-        .call("PATCH", "/rest/v1/lists?id=eq.1&data-%3E%3Ea=eq.b%20c")
-        .key(PUBLISHABLE_KEY)
+        .call("PATCH", "/functions/v1/echo/lists?id=eq.1&data-%3E%3Ea=eq.b%20c")
         .header("prefer", "return=representation")
         .header("te", "trailers")
         .header("x-forwarded-for", "6.6.6.6")
@@ -79,7 +52,7 @@ async fn passes_requests_and_answers_on_unchanged() {
     assert_eq!(origins.iter().collect::<Vec<_>>(), ["*"]);
     let seen = answer.json();
     assert_eq!(seen["method"], "PATCH");
-    assert_eq!(seen["uri"], "/base/lists?id=eq.1&data-%3E%3Ea=eq.b%20c");
+    assert_eq!(seen["uri"], "/base/echo/lists?id=eq.1&data-%3E%3Ea=eq.b%20c");
     assert_eq!(seen["prefer"], "return=representation");
     assert_eq!(seen["body"], "{}");
     assert_eq!(seen["te"], Value::Null);
@@ -88,9 +61,9 @@ async fn passes_requests_and_answers_on_unchanged() {
 
 #[tokio::test]
 async fn turns_keys_into_roles() {
-    let app = proxied().await;
-    let get = |key: &str| app.call("GET", "/rest/v1/lists").key(key);
-    let role_for = async |key: &str| role(&get(key).send().await.json());
+    let app = App::start().await;
+    let get = |key: &str| app.call("GET", "/rest/v1/rpc/whoami").key(key);
+    let role_for = async |key: &str| get(key).send().await.json()["user"].clone();
     assert_eq!(role_for(PUBLISHABLE_KEY).await, "anon");
     assert_eq!(role_for(SECRET_KEY).await, "service_role");
     // The keys Supabase used to hand out were themselves tokens.
@@ -101,9 +74,11 @@ async fn turns_keys_into_roles() {
         .header("authorization", &format!("Bearer {PUBLISHABLE_KEY}"))
         .send()
         .await;
-    assert_eq!(role(&repeated.json()), "anon");
-    let session = get(SECRET_KEY).header("authorization", "Bearer of-a-session").send().await;
-    assert_eq!(session.json()["authorization"], "Bearer of-a-session");
+    assert_eq!(repeated.json()["user"], "anon");
+    let (id, token) = app.user().await;
+    let session =
+        get(SECRET_KEY).header("authorization", &format!("Bearer {token}")).send().await.json();
+    assert_eq!((&session["user"], &session["uid"]), (&json!("authenticated"), &json!(id)));
 
     for key in ["", "sb_secret_guess", &sign(json!({ "role": "postgres" }))] {
         assert_eq!(get(key).send().await.status, StatusCode::UNAUTHORIZED, "{key}");
@@ -162,7 +137,7 @@ async fn takes_a_token_signed_with_a_secret_under_any_name() {
 
 #[tokio::test]
 async fn opens_only_what_a_browser_opens_itself() {
-    let app = proxied().await;
+    let app = App::start().await;
     for (method, path, open) in [
         ("GET", "/auth/v1/verify?token=x", true),
         ("POST", "/auth/v1/verify", false),
@@ -177,54 +152,50 @@ async fn opens_only_what_a_browser_opens_itself() {
         ("GET", "/rest/v1/", false),
     ] {
         let answer = app.call(method, path).send().await;
-        let refused = answer.status == StatusCode::UNAUTHORIZED;
+        let refused = answer.json()["message"] == "No API key found in request";
         assert_eq!(refused, !open, "{method} {path}");
     }
 }
 
 #[tokio::test]
 async fn guards_what_supabase_guards_around_the_rest_api() {
-    let app = proxied().await;
-    let send = async |method: &str, path: &str, key: &str| {
-        app.call(method, path).key(key).send().await.status
+    let app = App::start().await;
+    let send =
+        async |method: &str, path: &str, key: &str| app.call(method, path).key(key).send().await;
+    assert_eq!(send("GET", "/rest/v1/", SECRET_KEY).await.status, StatusCode::OK);
+    assert_eq!(send("GET", "/rest/v1/", PUBLISHABLE_KEY).await.status, StatusCode::UNAUTHORIZED);
+    let stopped = async |method: &str, path: &str| {
+        let answer = send(method, path, SECRET_KEY).await;
+        let stopped = answer.json()["code"] == "21000";
+        assert!(!stopped || answer.status == StatusCode::BAD_REQUEST, "{method} {path}");
+        stopped
     };
-    let through = StatusCode::PARTIAL_CONTENT;
-    assert_eq!(send("GET", "/rest/v1/", SECRET_KEY).await, through);
-    assert_eq!(send("GET", "/rest/v1/", PUBLISHABLE_KEY).await, StatusCode::UNAUTHORIZED);
-    for (path, status) in [
-        ("/rest/v1/lists", StatusCode::BAD_REQUEST),
-        ("/rest/v1/lists?select=id&limit=1", StatusCode::BAD_REQUEST),
-        ("/rest/v1/lists?select=id,items(id)&items.id=eq.1", StatusCode::BAD_REQUEST),
-        ("/rest/v1/lists?items.or=(a.eq.1)", StatusCode::BAD_REQUEST),
-        ("/rest/v1/lists?%22items%22.id=eq.1", StatusCode::BAD_REQUEST),
-        ("/rest/v1/lists?select=id,not:items(id)&not.id=eq.1", StatusCode::BAD_REQUEST),
-        ("/rest/v1/lists?_id=eq.1", through),
-        ("/rest/v1/lists?id=nonsense", through),
-        ("/rest/v1/lists?not.or=(id.eq.1)", through),
-        ("/rest/v1/lists?data-%3E%3Ea.b=eq.1", through),
-        ("/rest/v1/lists?%22a.b%22=eq.1", through),
-        ("/rest/v1/lists?id=eq.1", through),
-        ("/rest/v1/lists?or=(id.eq.1,id.eq.2)", through),
+    for (path, stops) in [
+        ("/rest/v1/lists", true),
+        ("/rest/v1/lists?select=id&limit=1", true),
+        ("/rest/v1/lists?select=id,items(id)&items.id=eq.1", true),
+        ("/rest/v1/lists?items.or=(a.eq.1)", true),
+        ("/rest/v1/lists?%22items%22.id=eq.1", true),
+        ("/rest/v1/lists?select=id,not:items(id)&not.id=eq.1", true),
+        ("/rest/v1/lists?_id=eq.1", false),
+        ("/rest/v1/lists?id=nonsense", false),
+        ("/rest/v1/lists?not.or=(id.eq.1)", false),
+        ("/rest/v1/lists?data-%3E%3Ea.b=eq.1", false),
+        ("/rest/v1/lists?%22a.b%22=eq.1", false),
+        ("/rest/v1/lists?id=eq.1", false),
+        ("/rest/v1/lists?or=(id.eq.1,id.eq.2)", false),
     ] {
-        assert_eq!(send("DELETE", path, SECRET_KEY).await, status, "{path}");
-        assert_eq!(send("PATCH", path, SECRET_KEY).await, status, "{path}");
+        assert_eq!(stopped("DELETE", path).await, stops, "{path}");
+        assert_eq!(stopped("PATCH", path).await, stops, "{path}");
     }
-    assert_eq!(send("POST", "/rest/v1/lists", SECRET_KEY).await, through);
+    assert!(!stopped("POST", "/rest/v1/lists").await);
 }
 
 #[tokio::test]
 async fn believes_forwarded_addresses_only_when_told_to() {
-    let rest = echo().await;
-    let app = App::with(
-        move |config| {
-            config.rest = rest;
-            config.trust_forwarded_for = true;
-        },
-        |app| app,
-    )
-    .await;
+    let app = echo(|config| config.trust_forwarded_for = true).await;
     let seen = async |forwarded: &str| {
-        let call = app.call("GET", "/rest/v1/lists").key(PUBLISHABLE_KEY);
+        let call = app.call("GET", "/functions/v1/echo");
         let answer = call.header("x-forwarded-for", forwarded).send().await;
         answer.json()["for"].clone()
     };
@@ -260,83 +231,4 @@ async fn reports_its_health() {
     let down = App::with(|config| config.database_url.set_path("/missing"), |app| app).await;
     let down = down.call("GET", "/healthz").send().await;
     assert_eq!(down.status, StatusCode::SERVICE_UNAVAILABLE);
-}
-
-#[tokio::test]
-async fn lets_handlers_use_whichever_auth_service_answers() {
-    let id = Uuid::new_v4();
-    let user = json!({ "id": id, "email": "ada@example.test" });
-    let taken = (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(json!({ "error_code": "email_exists", "msg": "Taken" })),
-    );
-    let session =
-        json!({ "access_token": "a", "refresh_token": "r", "expires_at": 9, "user": user });
-    let create = {
-        let user = user.clone();
-        move |Json(body): Json<Value>| async move {
-            assert_eq!(body["email_confirm"], true);
-            if body["email"] == "taken@example.test" {
-                taken.into_response()
-            } else {
-                Json(user).into_response()
-            }
-        }
-    };
-    let link = move |Json(body): Json<Value>| async move {
-        let known = body["email"] == "ada@example.test";
-        let (id, kind) = if known { (id, "magiclink") } else { (Uuid::nil(), "signup") };
-        Json(json!({ "id": id, "hashed_token": "h", "verification_type": kind }))
-    };
-    // Twice somebody else's link has replaced this one's.
-    let replaced = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(2));
-    let verify = move |Json(body): Json<Value>| async move {
-        assert_eq!(body, json!({ "type": "magiclink", "token_hash": "h" }));
-        let ordering = std::sync::atomic::Ordering::Relaxed;
-        if replaced.try_update(ordering, ordering, |left| left.checked_sub(1)).is_ok() {
-            let expired = json!({ "error_code": "otp_expired", "msg": "Expired" });
-            return (StatusCode::FORBIDDEN, Json(expired)).into_response();
-        }
-        Json(session).into_response()
-    };
-    let upstream = Router::new()
-        .route("/base/admin/users", post(create))
-        .route(
-            "/base/admin/users/{id}",
-            get(move || async { Json(user) }).delete(|Path(gone): Path<Uuid>| async move {
-                if gone.is_nil() { "{}" } else { "not JSON" }
-            }),
-        )
-        .route("/base/admin/generate_link", post(link))
-        .route("/base/verify", post(verify));
-    let auth = listen(upstream).await;
-    let rest = echo().await;
-    let app = App::with(
-        move |config| {
-            config.auth = auth;
-            config.rest = rest;
-        },
-        |app| app,
-    )
-    .await;
-
-    let made = app.context.create_user("ada@example.test", "password");
-    assert_eq!(made.await.unwrap().id, id);
-    let taken = app.context.create_user("taken@example.test", "password");
-    let taken = taken.await.unwrap_err();
-    assert_eq!((taken.code.as_str(), taken.status.as_u16()), ("email_exists", 422));
-    assert_eq!(app.context.user(id).await.unwrap().email, "ada@example.test");
-    // Asking for a link has just created them, so they are removed again.
-    assert_eq!(
-        app.context.mint_session("typo@example.test").await.unwrap_err().code,
-        "user_not_found"
-    );
-    let minted = app.context.mint_session("ada@example.test").await.unwrap();
-    assert_eq!((minted.refresh_token.as_str(), minted.expires_at), ("r", 9));
-    // An answer that is not what the service promises is an error, not a panic.
-    let garbled = app.context.delete_user(id).await.unwrap_err();
-    assert_eq!(garbled.code, "internal");
-    let description = app.context.rest_description().await.unwrap();
-    assert_eq!(description["uri"], "/base/");
-    assert_eq!(role(&description), Caller::service().role);
 }

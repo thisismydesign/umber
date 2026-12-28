@@ -17,7 +17,7 @@ crates/umber/tests/it/ integration tests, each on a disposable database
 crates/umber-server/   the `umber` binary
 crates/umber-testing/  the harness those tests and the examples share
 examples/              applications on the library; anything about one application belongs here
-compat/                black-box tests in TypeScript with the real client, run against Supabase and every backend
+compat/                black-box tests in TypeScript with the real client, run against Supabase and this server
 bench/                 footprint and speed next to Supabase
 scripts/               coverage gate, reference service binaries, generators
 ```
@@ -34,14 +34,12 @@ scripts/coverage.sh                            # the same, and fails on a line t
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 pnpm install && pnpm run lint && pnpm run typecheck
 cargo build --release && scripts/fetch-services.sh
-pnpm run compat native                         # this server alone
-pnpm run compat gotrue_postgrest               # with GoTrue and PostgREST behind it
-pnpm run compat postgrest                      # with PostgREST behind it
+pnpm run compat native                         # this server
 pnpm run compat:differential                   # the same requests to PostgREST and this server, answers compared whole
 pnpm run compat:graphql                        # the same for GraphQL, next to pg_graphql (needs Docker)
 pnpm run compat:meta                           # `/pg` next to postgres-meta, and types next to the CLI's (needs Docker)
 pnpm run compat:auth                           # Auth with mail, phones, guests, second factors, passkeys, wallets, captcha, providers, signing keys, hooks, rules and other settings, on GoTrue and this server
-pnpm run compat:restart                        # what survives a restart and a change of backend
+pnpm run compat:restart                        # what survives a restart, and a move to GoTrue and PostgREST and back
 pnpm run compat:huddle                         # two people use examples/huddle in a browser; screenshots in .bin/huddle
 pnpm run compat:studio                         # somebody uses the dashboard in a browser; screenshots in .bin/studio
 pnpm run compat:import                         # moving an application over from Supabase
@@ -49,7 +47,7 @@ scripts/clean-machine.sh                       # the suite on a machine with Pos
 scripts/signoff.sh                             # what CI checks, here; signed off, so that CI skips it. Then push
 gh workflow run ci.yml                         # all of CI, whatever was signed off; now and then
 cargo publish --dry-run -p umber-backend       # what goes to crates.io
-gh workflow run full.yml                       # what no push runs: Supabase itself, GoTrue and PostgREST behind, the import, the release
+gh workflow run full.yml                       # what no push runs: Supabase itself, the import, the release
 scripts/bench.sh                               # measures this next to Supabase, all or a part, and writes the results into the documents; see docs/benchmarks.md
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
 COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, with the servers' logs

@@ -9,7 +9,7 @@ use axum::routing::{any, get};
 use futures_util::{FutureExt, StreamExt, stream};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use umber::{Access, Backend, Caller, ClientAddr, Config, Context, Umber};
+use umber::{Access, Caller, ClientAddr, Config, Context, Umber};
 
 use umber_testing::{Answer, App, PUBLISHABLE_KEY, SECRET_KEY, sign};
 
@@ -262,6 +262,15 @@ async fn asks_the_services_as_a_client_would() {
     assert_eq!(ask(&bearer, &app.context.publishable_key).await.1["uid"], json!(id));
     assert_eq!(ask("", &app.context.secret_key).await.1["user"], "service_role");
     assert_eq!(ask("", "sb_secret_guess").await.0, StatusCode::UNAUTHORIZED);
+    let description = app.context.rest_description().await.unwrap();
+    assert_eq!(description["swagger"], "2.0");
+}
+
+#[tokio::test]
+async fn fails_a_call_that_no_request_can_carry() {
+    let app = App::with(|config| config.secret_keys = vec!["two\nlines".into()], |app| app).await;
+    let failed = app.context.create_user("ada@x.test", "a long password").await.unwrap_err();
+    assert_eq!((failed.status.as_u16(), failed.code.as_str()), (500, "internal"));
 }
 
 #[tokio::test]
@@ -286,23 +295,26 @@ async fn limits_guesses_made_through_handlers() {
 }
 
 #[tokio::test]
-async fn tells_a_reference_service_whom_a_handler_asks_for() {
-    let upstream = Router::new().fallback(any(|headers: HeaderMap| async move {
-        headers["x-forwarded-for"].to_str().unwrap().to_owned()
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
-    tokio::spawn(async move { axum::serve(listener, upstream).await });
-    let app = App::with(|config| config.auth = Backend::Proxy(address), |app| app).await;
-    for (from, told) in [(None, "127.0.0.1"), (Some([203, 0, 113, 7]), "203.0.113.7")] {
-        let request = Request::get("/auth/v1/settings").header("apikey", PUBLISHABLE_KEY);
+async fn tells_the_database_whom_a_handler_asks_for() {
+    let app = App::start().await;
+    let told = "create function public.asked_from() returns text language sql stable
+                as $$ select current_setting('request.headers')::json ->> 'x-forwarded-for' $$";
+    app.database.run(told).await;
+    let ask = async |from: Option<[u8; 4]>| {
+        let request = Request::get("/rest/v1/rpc/asked_from").header("apikey", PUBLISHABLE_KEY);
         let mut request = request.header("x-forwarded-for", "a claim").body(Body::empty()).unwrap();
         if let Some(from) = from {
             request.extensions_mut().insert(ClientAddr(from.into()));
         }
-        let answer = app.context.send(request).await.into_body();
-        assert_eq!(axum::body::to_bytes(answer, usize::MAX).await.unwrap(), told);
-    }
+        let answer = app.context.send(request).await;
+        let found = answer.status() == StatusCode::OK;
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        found.then(|| serde_json::from_slice::<String>(&body).unwrap())
+    };
+    // The API takes a moment to notice a new function.
+    umber_testing::until(async || ask(None).await.is_some()).await;
+    assert_eq!(ask(None).await.unwrap(), "127.0.0.1");
+    assert_eq!(ask(Some([203, 0, 113, 7])).await.unwrap(), "203.0.113.7");
 }
 
 async fn pause() {

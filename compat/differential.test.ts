@@ -9,7 +9,7 @@ import { type Stack, start } from "./lib/stack.ts";
 
 const both = (schema: string) => {
   const migrations = join(import.meta.dirname, schema);
-  return Promise.all([start("postgrest", { migrations }), start("native", { migrations })]);
+  return Promise.all([start("gotrue_postgrest", { migrations }), start("native", { migrations })]);
 };
 let reference: Stack;
 let ours: Stack;

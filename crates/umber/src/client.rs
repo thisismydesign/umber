@@ -1,7 +1,6 @@
 //! What an application's handlers may ask of the services beside them, with a secret key's rights.
 //!
-//! Calls go through the same routes a remote client's do, without leaving the process, so they hold whichever
-//! backend answers them.
+//! Calls go through the same routes a remote client's do, without leaving the process.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -36,8 +35,7 @@ pub struct Context {
     pub secret_key: String,
     pub(crate) secrets: Arc<BTreeMap<String, String>>,
     pub(crate) work: Work,
-    /// When this process answers Auth.
-    pub(crate) auth: Option<Arc<Auth>>,
+    pub(crate) auth: Arc<Auth>,
     pub(crate) services: Router,
     pub(crate) pool: PgPool,
 }
@@ -129,45 +127,11 @@ impl Context {
 
     /// Signs an existing user in without their password, and without sending mail.
     pub async fn mint_session(&self, email: &str) -> Result<Session, ServiceError> {
-        if let Some(auth) = &self.auth {
-            return auth.mint(email).await.map_err(|error| ServiceError {
-                status: error.status,
-                code: error.code.into(),
-                message: error.message,
-            });
-        }
-        // A user has one such token at a time, so whoever asks at the same moment may have replaced it.
-        const ATTEMPTS: usize = 5;
-        let mut attempt = 1;
-        loop {
-            match self.mint_through_link(email).await {
-                Err(error) if error.code == "otp_expired" && attempt < ATTEMPTS => attempt += 1,
-                minted => return minted,
-            }
-        }
-    }
-
-    async fn mint_through_link(&self, email: &str) -> Result<Session, ServiceError> {
-        #[derive(Deserialize)]
-        struct Link {
-            id: Uuid,
-            hashed_token: String,
-            verification_type: String,
-        }
-        let body = json!({ "type": "magiclink", "email": email });
-        let link: Link =
-            self.call(Method::POST, "/auth/v1/admin/generate_link", Some(body)).await?;
-        if link.verification_type != "magiclink" {
-            // There was nobody by that address, and asking has just made somebody.
-            self.delete_user(link.id).await?;
-            return Err(ServiceError {
-                status: StatusCode::NOT_FOUND,
-                code: "user_not_found".into(),
-                message: "User not found".into(),
-            });
-        }
-        let body = json!({ "type": "magiclink", "token_hash": link.hashed_token });
-        self.call(Method::POST, "/auth/v1/verify", Some(body)).await
+        self.auth.mint(email).await.map_err(|error| ServiceError {
+            status: error.status,
+            code: error.code.into(),
+            message: error.message,
+        })
     }
 
     /// A public address for a private object, good for `seconds`.

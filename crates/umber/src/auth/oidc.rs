@@ -243,7 +243,7 @@ impl Provider {
     }
 
     /// What else tokens of its may say they are from.
-    fn aliases(&self) -> &'static [&'static str] {
+    pub(super) fn aliases(&self) -> &'static [&'static str] {
         match self.kind {
             Kind::Apple => &["https://account.apple.com"],
             Kind::Google => &["accounts.google.com"],

@@ -623,6 +623,30 @@ onBoth(
   },
 );
 
+onBoth("an issuer instead of a name", { signup: true, providers: ["keycloak"] }, (bench) => {
+  const grant = (body: object) => bench.post("/token?grant_type=id_token", body);
+
+  test("is enough where it is one Auth knows", async () => {
+    const person = bench.provider.add({ email: bench.anyEmail(), verified: true });
+    const id_token = bench.provider.idToken(person, {}, "keycloak");
+    const issuer = `${bench.provider.url}/keycloak`;
+    const { status, body } = await grant({ id_token, issuer, client_id: "anything" });
+    assert.equal(status, 200);
+    assert.equal(body.user.app_metadata.provider, "keycloak");
+    const alone = await grant({ id_token, issuer });
+    assert.equal(alone.body.error_description, "provider or client_id and issuer required");
+    for (const [asked, code] of [
+      [{ issuer: "https://elsewhere.test", client_id: "a" }, "validation_failed"],
+      [{ issuer: "https://accounts.google.com", client_id: "a" }, "provider_disabled"],
+      [{ provider: "google" }, "provider_disabled"],
+      [{ provider: "github" }, "validation_failed"],
+    ] as const) {
+      const { status, body } = await grant({ id_token, ...asked });
+      assert.deepEqual([status, body.error_code], [400, code]);
+    }
+  });
+});
+
 /** Public, so nobody looks it up, and nobody is asked. */
 const FAR = "https://93.184.216.34";
 

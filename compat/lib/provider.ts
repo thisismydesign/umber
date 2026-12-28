@@ -68,7 +68,9 @@ const TOKEN: Record<string, string> = {
 /** Those that take the secret in a header alone, and those that take it in the body alone. */
 const BASIC = ["bitbucket", "figma", "notion", "x", "zoom"];
 const POSTED = ["kakao", "linkedin", "slack", "snapchat", "twitch", "workos"];
-const issuers: Record<string, string> = { acme: "/acme", azure: "/azure/v2.0" };
+const issuers: Record<string, string> = {
+  ...{ acme: "/acme", azure: "/azure/v2.0", keycloak: "/keycloak" },
+};
 
 export type Provider = Awaited<ReturnType<typeof startProvider>>;
 

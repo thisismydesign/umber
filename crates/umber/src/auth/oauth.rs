@@ -21,7 +21,7 @@ use super::links::{ReturnTo, with_query};
 use super::notices::Notice;
 use super::oidc::Refused;
 use super::pkce::Challenge;
-use super::providers::{Kind, Provider};
+use super::providers::{Kind, OAuthProviders, Provider};
 use super::sessions::{Device, Issued, OAUTH};
 use super::users::User;
 use super::web::Web;
@@ -347,12 +347,11 @@ impl Auth {
     ) -> Result<Response, AuthError> {
         let given = |field: &str| body[field].as_str().filter(|text| !text.is_empty());
         let token = given("id_token").ok_or_else(|| AuthError::grant("id_token required"))?;
-        let Some(name) = given("provider") else {
-            if given("client_id").is_some() && given("issuer").is_some() {
-                return Err(AuthError::unsupported("Naming an issuer instead of a provider"));
-            }
+        let name = given("provider").unwrap_or_default();
+        let issuer = given("issuer").unwrap_or_default();
+        if name.is_empty() && (issuer.is_empty() || given("client_id").is_none()) {
             return Err(AuthError::grant("provider or client_id and issuer required"));
-        };
+        }
         self.limit(device.address)?;
         let mut target = None;
         if body["link_identity"] == true {
@@ -360,13 +359,19 @@ impl Auth {
             self.may_link(&signed_in)?;
             target = Some(signed_in);
         }
-        let found = self.named(name).await?.filter(|provider| provider.issues_tokens());
+        let found = match name {
+            "" => self.providers.issuing_as(issuer).cloned(),
+            _ => self.named(name).await?.filter(|provider| provider.issues_tokens()),
+        };
+        let off = |message| AuthError::new(StatusCode::BAD_REQUEST, "provider_disabled", message);
         let provider = &found.ok_or_else(|| {
+            if OAuthProviders::could_issue(name, issuer) {
+                return off(format!("Provider (issuer {issuer:?}) is not enabled"));
+            }
             AuthError::invalid(format!("Custom OIDC provider {name:?} not allowed"))
         })?;
         if !provider.is_enabled() {
-            let message = format!("Custom provider {name:?} is disabled");
-            return Err(AuthError::new(StatusCode::BAD_REQUEST, "provider_disabled", message));
+            return Err(off(format!("Custom provider {name:?} is disabled")));
         }
         let web = &self.web_for(provider);
         let claims = provider.read(web, token, given("access_token")).await;

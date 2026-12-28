@@ -85,8 +85,13 @@ impl Key {
         let algorithm = match (text("alg"), text("kty")) {
             (Some("ES256"), Some("EC")) => Algorithm::ES256,
             (Some("RS256"), Some("RSA")) => Algorithm::RS256,
+            (Some("RS512"), Some("RSA")) => Algorithm::RS512,
+            (Some("EdDSA"), Some("OKP")) => Algorithm::EdDSA,
             (Some("HS256"), Some("oct")) => Algorithm::HS256,
-            _ => return Err("want `alg` ES256, RS256 or HS256, and the `kty` that goes with it"),
+            _ => {
+                let known = "want `alg` ES256, EdDSA, RS256, RS512 or HS256, and the `kty` that goes with it";
+                return Err(known);
+            }
         };
         let secret = || {
             let secret = text("k").and_then(|secret| URL_SAFE_NO_PAD.decode(secret).ok());
@@ -111,7 +116,8 @@ impl Key {
         let long = |field| number(key, field).is_some_and(|part| part.len() == 32);
         let whole = match algorithm {
             Algorithm::ES256 => key["crv"] == "P-256" && long("x") && long("y") && on_curve(key),
-            Algorithm::RS256 => (2048..=8192).contains(&bits("n")),
+            Algorithm::EdDSA => key["crv"] == "Ed25519" && long("x"),
+            Algorithm::RS256 | Algorithm::RS512 => (2048..=8192).contains(&bits("n")),
             _ => true,
         };
         if !whole {
@@ -127,6 +133,7 @@ impl Key {
             _ if !signs => None,
             Algorithm::HS256 => Some(EncodingKey::from_secret(&secret()?)),
             Algorithm::ES256 => Some(EncodingKey::from_ec_der(&elliptic(key).ok_or(PRIVATE)?)),
+            Algorithm::EdDSA => Some(EncodingKey::from_ed_der(&edwards(key).ok_or(PRIVATE)?)),
             _ => Some(EncodingKey::from_rsa_der(&rsa(key).ok_or(PRIVATE)?)),
         };
         let key = Self { id, algorithm, verifying, verifies, signs };
@@ -175,6 +182,14 @@ fn elliptic(key: &Value) -> Option<Vec<u8>> {
     Some([P256[0], &part("d")?, P256[1], &part("x")?, &part("y")?].concat())
 }
 
+/// PKCS #8 around a private key on Ed25519.
+const ED25519: &[u8] = b"\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20";
+
+fn edwards(key: &Value) -> Option<Vec<u8>> {
+    let private = number(key, "d").filter(|part| part.len() == 32)?;
+    Some([ED25519, &private].concat())
+}
+
 /// PKCS #1.
 fn rsa(key: &Value) -> Option<Vec<u8>> {
     let field = |tag: u8, content: &[u8]| {
@@ -219,12 +234,23 @@ mod tests {
     /// Made for this test, by `openssl genrsa`.
     const RSA: &str = include_str!("../tests/it/rsa.json");
 
+    /// Of RFC 8037.
+    fn edwards() -> Value {
+        json!({
+            "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "ed", "key_ops": ["sign", "verify"],
+            "d": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+            "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+        })
+    }
+
     #[test]
     fn reads_what_the_supabase_cli_writes() {
         let made: Value = serde_json::from_str(&generate()).unwrap();
         assert_ne!(made[0]["d"], serde_json::from_str::<Value>(&generate()).unwrap()[0]["d"]);
         let rsa: Value = serde_json::from_str(RSA).unwrap();
-        for key in [&made[0], &rsa] {
+        let (mut longer, edwards) = (rsa.clone(), edwards());
+        longer["alg"] = json!("RS512");
+        for key in [&made[0], &rsa, &longer, &edwards] {
             // Alone, too, as the command prints it.
             let SigningKeys(keys) = SigningKeys::parse(&key.to_string()).ok().unwrap();
             let public = &keys[0].verifying;
@@ -281,7 +307,15 @@ mod tests {
             (with(json!({ "kid": "" })), "entry 1: a key needs a `kid`"),
             (
                 with(json!({ "alg": "ES512" })),
-                "entry 1: want `alg` ES256, RS256 or HS256, and the `kty` that goes with it",
+                "entry 1: want `alg` ES256, EdDSA, RS256, RS512 or HS256, and the `kty` that goes with it",
+            ),
+            (
+                with(json!({ "kty": "OKP", "alg": "EdDSA" })),
+                "entry 1: its public half cannot be read",
+            ),
+            (
+                with(json!({ "kty": "OKP", "alg": "EdDSA", "crv": "Ed25519" })),
+                "entry 1: its private half cannot be read",
             ),
             (with(json!({ "x": "" })), "entry 1: its public half cannot be read"),
             (with(json!({ "x": part(48) })), "entry 1: its public half cannot be read"),

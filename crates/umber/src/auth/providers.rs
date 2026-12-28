@@ -56,6 +56,24 @@ pub enum Kind {
     OAuth2,
 }
 
+impl Kind {
+    fn issues_tokens(self) -> bool {
+        use Kind::*;
+        matches!(
+            self,
+            Apple
+                | Azure
+                | Facebook
+                | Google
+                | Kakao
+                | Keycloak
+                | Oidc
+                | Snapchat
+                | VercelMarketplace
+        )
+    }
+}
+
 /// Where a provider is, and what it wants.
 struct Place {
     name: &'static str,
@@ -397,6 +415,18 @@ impl OAuthProviders {
         let name = name.to_lowercase();
         self.all.iter().find(|provider| provider.name.to_lowercase() == name)
     }
+
+    /// As GoTrue knows them without a name.
+    pub fn issuing_as(&self, issuer: &str) -> Option<&Arc<Provider>> {
+        let mut known = self.all.iter().filter(|provider| provider.kind != Kind::Oidc);
+        known.find(|provider| provider.issues_tokens() && provider.issues_as(issuer))
+    }
+
+    /// Whether there is one that a deployment could turn on.
+    pub fn could_issue(name: &str, issuer: &str) -> bool {
+        let mut places = PLACES.iter().filter(|place| place.kind.issues_tokens());
+        places.any(|place| place.name == name || !issuer.is_empty() && place.url == issuer)
+    }
 }
 
 impl Provider {
@@ -464,19 +494,14 @@ impl Provider {
 
     /// Whether ID tokens of its may be traded for a session.
     pub fn issues_tokens(&self) -> bool {
-        use Kind::*;
-        matches!(
-            self.kind,
-            Apple
-                | Azure
-                | Facebook
-                | Google
-                | Kakao
-                | Keycloak
-                | Oidc
-                | Snapchat
-                | VercelMarketplace
-        )
+        self.kind.issues_tokens()
+    }
+
+    fn issues_as(&self, issuer: &str) -> bool {
+        const TENANTS: &str = "https://login.microsoftonline.com/";
+        self.issued_by() == issuer
+            || self.aliases().contains(&issuer)
+            || self.kind == Kind::Azure && issuer.starts_with(TENANTS)
     }
 
     /// Whether it takes a challenge, and holds this server to it.

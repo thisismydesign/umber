@@ -395,8 +395,6 @@ async fn takes_id_tokens_as_each_provider_makes_them() {
 
     let github = json!({ "provider": "github", "id_token": acme.token("ada", json!({})) });
     assert_eq!(refusal(&grant(&app, github).await), refused(400, "validation_failed"));
-    let named = json!({ "issuer": acme.url, "client_id": "client", "id_token": "x" });
-    assert_eq!(refusal(&grant(&app, named).await), refused(501, "not_supported"));
 }
 
 #[tokio::test]
@@ -1503,6 +1501,17 @@ async fn refuses_id_tokens_meant_for_something_else() {
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
         assert_eq!(answer.json()["error_description"], message);
     }
+    let named = json!({ "issuer": "https://elsewhere.test", "client_id": "any", "id_token": "x" });
+    assert_eq!(refusal(&grant(&app, named).await), refused(400, "validation_failed"));
+    acme.describe("/v2.0", &acme.url, &[&acme.key]);
+    for issuer in [&acme.url, "https://login.microsoftonline.com/a-tenant/v2.0"] {
+        let named = json!({ "issuer": issuer, "client_id": "any", "id_token": token(json!({})) });
+        assert_eq!(grant(&app, named).await.status, StatusCode::OK, "{issuer}");
+    }
+    let without = |config: &mut Config| config.oauth_providers = OAuthProviders::default();
+    let off = json!({ "provider": "google", "id_token": "x" });
+    let off = grant(&self::app(&acme, without).await, off).await;
+    assert_eq!(refusal(&off), refused(400, "provider_disabled"));
     let good = json!({ "provider": "google", "nonce": "n", "id_token": token(json!({ "nonce": hashed })) });
     assert_eq!(grant(&app, good).await.status, StatusCode::OK);
 }

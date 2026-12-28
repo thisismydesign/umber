@@ -47,7 +47,7 @@ The larger gaps; the tables below have the smaller ones.
 | `signInWithOAuth` with all of Supabase's providers and, as `custom:<name>`, any OpenID issuer; PKCE; the provider's tokens in the session; accepting an invitation (`invite_token`) | with `UMBER_OAUTH_PROVIDERS` |
 | `signInWithIdToken` for those that make ID tokens: Apple, Azure, Facebook, Google, Kakao, Keycloak, Snapchat, Vercel Marketplace and `custom:<name>` | yes |
 | `linkIdentity`, `unlinkIdentity`; a guest who links becomes a member | off unless `UMBER_ENABLE_MANUAL_LINKING` |
-| Sessions signed with ES256 or RS256, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `UMBER_JWT_KEYS` |
+| Sessions signed with ES256, RS256, RS512 or EdDSA, `/.well-known/jwks.json`, `getClaims` without asking the server; several keys, to change them | with `UMBER_JWT_KEYS` |
 | Hooks, as functions in PostgreSQL or over HTTP: `custom_access_token`, `send_email`, `send_sms`, `before_user_created`, `after_user_created`, `mfa_verification_attempt`, `password_verification_attempt` | yes |
 | People of another audience than `authenticated`, kept apart: `X-JWT-AUD`, `aud` | yes |
 | Adding and changing providers while the server runs: `admin.customProviders`, any that speaks OAuth 2 or OpenID Connect | yes |
@@ -104,7 +104,7 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 
 ## Dashboard
 
-A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead of Supabase's Studio: rows, columns, policies, indexes, SQL, users, files, functions, webhooks and their answers, jobs, queues, the audit log, settings. It makes no tables, policies or webhooks, but by SQL.
+A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead of Supabase's Studio: rows, columns, policies, indexes, SQL, users of the audience `authenticated`, files, functions, webhooks and their answers, jobs, queues, the audit log, settings. It makes no tables, policies or webhooks, but by SQL.
 
 ## Storage
 
@@ -205,7 +205,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - CMYK images without a colour profile come out brighter.
 
 - Without `UMBER_JWT_KEYS` sessions are signed with the shared secret, so `/.well-known/jwks.json` is empty and `getClaims` asks the server. With it, API roles and storage links are still signed with the secret.
-- Signing keys are for ES256, RS256 or HS256; ES512, RS512, EdDSA and keys in AWS KMS stop the server at start. The secret is accepted beside them without being among them; GoTrue then wants it in the list.
+- Signing keys are for ES256, RS256, RS512, EdDSA or HS256; ES512 and keys in AWS KMS stop the server at start. The secret is accepted beside them without being among them; GoTrue then wants it in the list.
 - What a hook elsewhere refuses leaves nothing behind, unless it is `after_user_created`, and nothing in the database waits for it: what it is asked about has been tried and undone. An account that keeps changing meanwhile is `409`. So is every new one if a trigger gives it something else each time, such as a random id in `raw_app_meta_data`: with a token hook over HTTP, set that in the hook, in an `after insert` trigger, or from the user's own id. GoTrue keeps its transaction open.
 - An HTTP hook MUST have a secret. Its signatures are separated by a space, as Standard Webhooks has it; GoTrue puts a comma too, with which the first of two does not verify. A call that is repeated keeps its `webhook-id`.
 - A hook that refuses with an `http_code` that is no error answers `500`; GoTrue answers with that code. One that decides neither to `continue` nor to `reject` fails, and so does an `error` without a message, which GoTrue lets pass.
@@ -302,9 +302,9 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
   - What does not fit the table, such as a name of more than 100 characters, is `400`, not `500`. A provider named in `UMBER_OAUTH_PROVIDERS` cannot be added again, and is not listed.
 - Unlinking never gives an account an address that is not verified.
 - Every provider known to take a PKCE challenge is sent one, except Slack, where an application has to turn it on for good; GoTrue does so only for some. What Twitter gives a browser to take back works only for the sign-in it was given for. The secret goes in the one way a provider documents, where GoTrue tries both. `linkedin_oidc` and `vercel_marketplace` are found as their issuers describe themselves, and `UMBER_OAUTH_<NAME>_URL` is then another issuer. Azure, Google and Keycloak are asked for `openid email profile`, and need no scopes to be named. A parameter given twice is sent once. `redirect_to` and `invite_token` are not passed on to them.
-- An address or a number that somebody of another audience has is `email_exists` or `phone_exists`, where GoTrue answers `500`. Whoever has no `aud` in the table is of `authenticated`.
+- An address or a number that somebody of another audience has is `email_exists` or `phone_exists`, where GoTrue answers `500`. Whoever has no `aud` in the table is of `authenticated`. `getUser` and `unlinkIdentity` hold `X-JWT-AUD` against the account, not against what a hook made of the token's `aud`.
 - Azure is told apart by the tenant in the token, and a tenant may be configured by its domain. Tokens of its version 1 are refused.
-- ID tokens are signed with RS256, ES256 or PS256, and name their provider; `issuer` with `client_id` instead is `501`.
+- ID tokens are signed with RS256, ES256 or PS256. `issuer` with `client_id` instead of `provider` finds the providers GoTrue knows by it, for the client IDs a deployment has set. GoTrue's `ALLOWED_ID_TOKEN_ISSUERS`, for others, takes a token made for whichever client a request names; use `custom:<name>`.
 - A code from a provider is tried once: when that fails, signing in starts over.
 - An application that somebody let in reads who they are and signs itself out. It changes nothing about the account: no address, password, second factor or provider, and it lets no other application in. GoTrue takes its token for the person's own.
 - Whoever has a second factor lets an application in only once they have used it; with GoTrue the password is enough. An application that was let in stays when the password changes, as there.

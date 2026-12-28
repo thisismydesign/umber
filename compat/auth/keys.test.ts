@@ -1,19 +1,26 @@
 // Sessions signed with a key of their own, whose public half is for everybody.
 
 import assert from "node:assert/strict";
-import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHmac, createPublicKey, generateKeyPairSync, randomUUID, verify } from "node:crypto";
 import { test } from "node:test";
 import { type Bench, onBoth } from "../lib/auth.ts";
 import { claims } from "../lib/claims.ts";
 
 const password = "a long password";
 
+type Algorithm = "ES256" | "RS256" | "RS512" | "EdDSA";
+/** Those the client library can verify. */
+const KNOWN: Algorithm[] = ["ES256", "RS256"];
+
 /** As `supabase gen signing-key` makes them. */
-function key(alg: "ES256" | "RS256", key_ops = ["sign", "verify"]) {
-  const { privateKey } =
-    alg === "ES256"
-      ? generateKeyPairSync("ec", { namedCurve: "P-256" })
-      : generateKeyPairSync("rsa", { modulusLength: 2048 });
+function key(alg: Algorithm, key_ops = ["sign", "verify"]) {
+  const pair = {
+    ES256: () => generateKeyPairSync("ec", { namedCurve: "P-256" }),
+    EdDSA: () => generateKeyPairSync("ed25519"),
+    RS256: () => generateKeyPairSync("rsa", { modulusLength: 2048 }),
+    RS512: () => generateKeyPairSync("rsa", { modulusLength: 2048 }),
+  };
+  const { privateKey } = pair[alg]();
   return { ...privateKey.export({ format: "jwk" }), kid: randomUUID(), use: "sig", key_ops, alg, ext: true }; // prettier-ignore
 }
 const head = (token: string) =>
@@ -28,7 +35,7 @@ async function member(bench: Bench) {
   return { db, email, session: data.session! };
 }
 
-for (const alg of ["ES256", "RS256"] as const) {
+for (const alg of ["ES256", "RS256", "RS512", "EdDSA"] as const) {
   const [signing, standby] = [key(alg), key("ES256", ["verify"])];
   onBoth(`sessions signed by ${alg}`, { keys: [standby, signing] }, (bench) => {
     test("are signed with the one key that signs", async () => {
@@ -44,7 +51,14 @@ for (const alg of ["ES256", "RS256"] as const) {
       const sorted = (keys: any[]) => keys.toSorted((a, b) => a.kid.localeCompare(b.kid));
       assert.deepEqual(sorted(keys), sorted([open(signing), open(standby)]));
 
-      const { db, email } = await member(bench);
+      const { db, email, session } = await member(bench);
+      const [head, body, signature] = session.access_token.split(".");
+      const known = createPublicKey({ key: keys.find((one: any) => one.kid === signing.kid), format: "jwk" }); // prettier-ignore
+      const digest = { ES256: "sha256", RS256: "sha256", RS512: "sha512", EdDSA: null }[alg];
+      const encoded = { key: known, dsaEncoding: "ieee-p1363" as const };
+      const [signed, by] = [Buffer.from(`${head}.${body}`), Buffer.from(signature, "base64url")];
+      assert.ok(verify(digest, signed, encoded, by));
+      if (!KNOWN.includes(alg)) return;
       const asked: string[] = [];
       const real = globalThis.fetch;
       globalThis.fetch = (input, init) => {

@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::error::{AuthError, Told};
+use super::identities::Whose;
 use super::links::{ReturnTo, with_query};
 use super::notices::Notice;
 use super::oidc::Refused;
@@ -31,8 +32,9 @@ use super::{Auth, Shared, SignedIn};
 const EXPIRY: f64 = 300.0;
 
 /// What a request says that is for this server, or that this server says to the provider itself.
-const OURS: [&str; 14] = [
+const OURS: [&str; 15] = [
     "provider",
+    "invite_token",
     "scope",
     "scopes",
     "redirect_to",
@@ -59,6 +61,17 @@ struct Flow {
     code: bool,
     verifier: Option<Uuid>,
     target: Option<Uuid>,
+    invitation: Option<String>,
+}
+
+impl Flow {
+    fn whose(&self) -> Whose<'_> {
+        match (self.target, &self.invitation) {
+            (Some(account), _) => Whose::Account(account),
+            (None, Some(token)) => Whose::Invited(token),
+            (None, None) => Whose::TheirOwn,
+        }
+    }
 }
 
 fn found(address: &str) -> Response {
@@ -94,8 +107,16 @@ impl Auth {
             pair.map(|(_, value)| value.as_str()).unwrap_or_default()
         };
         let (provider, web) = self.provider(given("provider"))?;
-        if !given("invite_token").is_empty() {
-            return Err(AuthError::unsupported("Accepting an invitation with a provider"));
+        let invitation = Some(given("invite_token")).filter(|token| !token.is_empty());
+        if let Some(token) = invitation {
+            let mut tx = self.pool.begin().await?;
+            let invited = self.open_token(&mut tx, "invite", &[token]).await?;
+            // It is only spent on the way back.
+            tx.rollback().await?;
+            invited.ok_or_else(|| {
+                let message = "User identified by token not found";
+                AuthError::new(StatusCode::NOT_FOUND, "user_not_found", message)
+            })?;
         }
         let challenge = json!({
             "code_challenge": given("code_challenge"),
@@ -159,9 +180,9 @@ impl Auth {
              )
              insert into auth.flow_state (id, provider_type, authentication_method, auth_code,
                code_challenge, code_challenge_method, referrer, linking_target_id, email_optional,
-               oauth_client_state_id, provider_access_token, provider_refresh_token, created_at, updated_at)
+               oauth_client_state_id, provider_access_token, provider_refresh_token, invite_token, created_at, updated_at)
              select $1, $2, 'oauth', case when $4::text is not null then gen_random_uuid() end,
-               $4, $5::auth.code_challenge_method, $6, $7, $8, id, '', '', now(), now() from kept",
+               $4, $5::auth.code_challenge_method, $6, $7, $8, id, '', '', $9, now(), now() from kept",
         )
         .bind(state)
         .bind(&provider.name)
@@ -171,6 +192,7 @@ impl Auth {
         .bind(return_to)
         .bind(target.map(|signed_in| signed_in.user.id))
         .bind(provider.email_optional)
+        .bind(invitation)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -183,10 +205,11 @@ impl Auth {
             AuthError::new(StatusCode::BAD_REQUEST, "bad_oauth_callback", missing)
         })?;
         let id: Uuid = state.parse().map_err(|_| stale("OAuth state parameter is invalid"))?;
-        type Row = (String, Option<String>, bool, Option<Uuid>, Option<Uuid>, bool, bool);
+        type Row =
+            (String, Option<String>, bool, Option<Uuid>, Option<Uuid>, Option<String>, bool, bool);
         let row: Option<Row> = sqlx::query_as(
             "select provider_type, referrer, code_challenge is not null, oauth_client_state_id,
-               linking_target_id, user_id is not null,
+               linking_target_id, invite_token, user_id is not null,
                created_at < now() - make_interval(secs => $2)
              from auth.flow_state where id = $1 and authentication_method = 'oauth'",
         )
@@ -195,7 +218,7 @@ impl Auth {
         .fetch_optional(&self.pool)
         .await?;
         let row = row.ok_or_else(|| stale("OAuth state not found or expired"))?;
-        let (provider, return_to, code, verifier, target, used, old) = row;
+        let (provider, return_to, code, verifier, target, invitation, used, old) = row;
         if old {
             return Err(stale("OAuth state has expired"));
         }
@@ -203,7 +226,7 @@ impl Auth {
             return Err(used_up());
         }
         let return_to = return_to.unwrap_or_else(|| self.site_url.clone());
-        Ok(Flow { id, provider, return_to, code, verifier, target })
+        Ok(Flow { id, provider, return_to, code, verifier, target, invitation })
     }
 
     /// Where the browser goes with what the provider had to say.
@@ -245,7 +268,7 @@ impl Auth {
 
         // Gone if its user changed their password meanwhile, perhaps because it was not them who left.
         let over = || stale("OAuth state not found or expired");
-        let enter = || self.enter(provider, &profile, flow.target, &flow.return_to, device);
+        let enter = || self.enter(provider, &profile, flow.whose(), &flow.return_to, device);
         if flow.code {
             let (mut tx, user) = enter().await?;
             let code: Option<String> = sqlx::query_scalar(
@@ -350,9 +373,10 @@ impl Auth {
         }
         let profile = Profile::of_token(provider.kind, &claims);
         let account = target.as_ref().map(|signed_in| signed_in.user.id);
+        let whose = account.map_or(Whose::TheirOwn, Whose::Account);
         let open = || async {
             let (mut tx, user) =
-                self.enter(provider, &profile, account, &self.site_url, &device).await?;
+                self.enter(provider, &profile, whose, &self.site_url, &device).await?;
             if let Some(signed_in) = &target {
                 self.may_still_link(&mut tx, signed_in).await?;
             }

@@ -299,6 +299,14 @@ onBoth(
       assert.deepEqual([factor_type, status, `+${number}`], ["phone", "verified", phone]);
       assert.deepEqual(refusal((await enroll("other")).error), [422, "mfa_verified_factor_exists"]);
       assert.equal((await db.auth.getUser()).data.user!.id, id);
+
+      const next = bench.anyPhone();
+      const changed = await bench.changeFactor(id, factorId, { phone: `+${next}` });
+      const { friendly_name, phone: now, status: still } = changed.body;
+      assert.deepEqual([friendly_name, now, still], ["mine", next, "verified"]);
+      const bad = await bench.changeFactor(id, factorId, { phone: "x" });
+      assert.deepEqual(told(bad), [400, "validation_failed"]);
+      assert.equal(bad.body.msg, "Invalid phone number format (E.164 required)");
       assert.equal((await db.auth.mfa.unenroll({ factorId })).error, null);
     });
 

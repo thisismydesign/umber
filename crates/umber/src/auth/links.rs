@@ -290,6 +290,35 @@ impl Auth {
         Ok(opened)
     }
 
+    /// Whose the token of a hash is, and what it is stored as. It works once.
+    pub(super) async fn open_token(
+        &self,
+        db: &mut PgConnection,
+        kind: &str,
+        hashes: &[&str],
+    ) -> Result<Option<(Uuid, String)>, AuthError> {
+        // Before any token, here and wherever tokens change, so that two at once take turns. Rows that refer to the
+        // user do not wait for this, nor this for them.
+        sqlx::query(
+            "select from auth.users where id in
+               (select user_id from auth.one_time_tokens where token_hash = any($1)) for no key update",
+        )
+        .bind(hashes)
+        .execute(&mut *db)
+        .await?;
+        let opened = sqlx::query_as(
+            // Only one that was mailed, and to the address it speaks for: codes to a phone are kept beside them.
+            "delete from auth.one_time_tokens t using auth.users u
+             where t.user_id = u.id and token_hash = any($1) and token_type::text = any($2)
+               and relates_to like '%@%' and relates_to = lower(case token_type
+                 when 'email_change_token_new' then u.email_change else u.email end)
+               and t.created_at > (now() at time zone 'utc') - make_interval(secs => $3)
+             returning t.user_id, token_type::text",
+        );
+        let opened = opened.bind(hashes).bind(opened_by(kind)?).bind(f64::from(self.otp_expiry));
+        Ok(opened.fetch_optional(db).await?)
+    }
+
     /// Gives the user as they were, too.
     async fn spend(
         &self,
@@ -299,29 +328,7 @@ impl Auth {
         pkce: bool,
     ) -> Result<(Transaction<'static, Postgres>, (Opened, User)), AuthError> {
         let mut tx = self.pool.begin().await?;
-        // Before any token, here and wherever tokens change, so that two at once take turns. Rows that refer to the
-        // user do not wait for this, nor this for them.
-        sqlx::query(
-            "select from auth.users where id in
-               (select user_id from auth.one_time_tokens where token_hash = any($1)) for no key update",
-        )
-        .bind(hashes)
-        .execute(&mut *tx)
-        .await?;
-        let opened: Option<(Uuid, String)> = sqlx::query_as(
-            // Only one that was mailed, and to the address it speaks for: codes to a phone are kept beside them.
-            "delete from auth.one_time_tokens t using auth.users u
-             where t.user_id = u.id and token_hash = any($1) and token_type::text = any($2)
-               and relates_to like '%@%' and relates_to = lower(case token_type
-                 when 'email_change_token_new' then u.email_change else u.email end)
-               and t.created_at > (now() at time zone 'utc') - make_interval(secs => $3)
-             returning t.user_id, token_type::text",
-        )
-        .bind(hashes)
-        .bind(opened_by(kind)?)
-        .bind(f64::from(self.otp_expiry))
-        .fetch_optional(&mut *tx)
-        .await?;
+        let opened = self.open_token(&mut tx, kind, hashes).await?;
         let (user, stored) =
             opened.ok_or_else(|| expired("Email link is invalid or has expired"))?;
         let user = User::by_id(&mut tx, user).await?.ok_or_else(AuthError::no_user)?;

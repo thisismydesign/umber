@@ -21,6 +21,17 @@ use super::sessions::{self, Device, banned};
 use super::users::{NewUser, User};
 use super::{Auth, Shared, SignedIn};
 
+/// Which account somebody comes for.
+#[derive(Clone, Copy)]
+pub enum Whose<'a> {
+    /// The one that is theirs, or a new one.
+    TheirOwn,
+    /// This one, to which they add the provider.
+    Account(Uuid),
+    /// The one they were invited to with this token.
+    Invited(&'a str),
+}
+
 /// What became of them.
 enum Admitted {
     User(User),
@@ -33,6 +44,11 @@ enum Admitted {
 fn unverified(provider: &Provider, then: &str) -> AuthError {
     let message = format!("Unverified email with {}. {then}", provider.name);
     AuthError::unprocessable("provider_email_needs_verification", message)
+}
+
+fn taken(whose: &str) -> AuthError {
+    let message = format!("Identity is already linked{whose}");
+    AuthError::unprocessable("identity_already_exists", message)
 }
 
 fn no_email() -> AuthError {
@@ -144,23 +160,25 @@ impl User {
 }
 
 impl Auth {
-    /// The account of whoever `profile` is, or `target`, who adds them to theirs. Everything is written, but not yet
-    /// committed.
+    /// The account of whoever `profile` is. Everything is written, but not yet committed.
     pub async fn enter(
         &self,
         provider: &Provider,
         profile: &Profile,
-        target: Option<Uuid>,
+        whose: Whose<'_>,
         return_to: &str,
         device: &Device,
     ) -> Result<(Transaction<'static, Postgres>, User), AuthError> {
         let known = loop {
             let mut tx = self.pool.begin().await?;
-            let admitted = match target {
-                Some(target) => {
+            let admitted = match whose {
+                Whose::Account(target) => {
                     Admitted::User(self.link(&mut tx, target, provider, profile, device).await?)
                 }
-                None => self.admit(&mut tx, provider, profile, device).await?,
+                Whose::Invited(token) => {
+                    Admitted::User(self.accept(&mut tx, token, provider, profile, device).await?)
+                }
+                Whose::TheirOwn => self.admit(&mut tx, provider, profile, device).await?,
             };
             if let Admitted::User(user) = admitted {
                 return Ok((tx, user));
@@ -251,17 +269,57 @@ impl Auth {
         if pending && self.confirms() && !verified.contains(&user.email.as_str()) {
             return Ok(Admitted::Unconfirmed(Some(user)));
         }
-        let new = user.add_identity(db, provider, profile).await?;
-        self.linked(db, &user, new, provider, profile, device).await?;
         let action = if pending { "user_signedup" } else { "login" };
-        self.note(db, Actor::User(&user), action, json!({ "provider": provider.name })).await?;
-        if pending {
+        Ok(Admitted::User(self.receive(db, &user, action, provider, profile, device).await?))
+    }
+
+    /// Lets somebody in as `user`, who from then on is only who the provider says if nobody had shown who they are.
+    async fn receive(
+        &self,
+        db: &mut PgConnection,
+        user: &User,
+        action: &str,
+        provider: &Provider,
+        profile: &Profile,
+        device: &Device,
+    ) -> Result<User, AuthError> {
+        let new = user.add_identity(db, provider, profile).await?;
+        self.linked(db, user, new, provider, profile, device).await?;
+        self.note(db, Actor::User(user), action, json!({ "provider": provider.name })).await?;
+        if !user.email.is_empty() && user.confirmed_at.is_none() {
             user.hand_over(db, provider, profile).await?;
             user.confirm_email(db).await?;
         }
         user.merge_metadata(db, None, Some(&profile.claims)).await?;
         user.update_providers(db).await?;
-        Ok(Admitted::User(user.reload(db).await?))
+        user.reload(db).await
+    }
+
+    /// Whoever holds the token had the mail, so the provider need not vouch for the address.
+    async fn accept(
+        &self,
+        db: &mut PgConnection,
+        token: &str,
+        provider: &Provider,
+        profile: &Profile,
+        device: &Device,
+    ) -> Result<User, AuthError> {
+        // First, as when somebody signs in, who then waits for the user.
+        let owner = owner(db, provider, profile).await?;
+        let invited = self.open_token(db, "invite", &[token]).await?;
+        let (user, _) = invited.ok_or_else(|| {
+            AuthError::new(StatusCode::NOT_FOUND, "invite_not_found", "Invite not found")
+        })?;
+        let user = held(db, user).await?.ok_or_else(AuthError::no_user)?;
+        if !profile.emails.iter().any(|email| email.address == user.email) {
+            let message = "Invited email does not match emails from external provider";
+            return Err(AuthError::invalid(message));
+        }
+        if owner.is_some_and(|owner| owner != user.id) {
+            return Err(taken(" to another user"));
+        }
+        user.forget_tokens(db).await?;
+        self.receive(db, &user, "invite_accepted", provider, profile, device).await
     }
 
     async fn admit_newcomer(
@@ -358,9 +416,7 @@ impl Auth {
             AuthError::unprocessable("user_not_found", "Linking target user not found")
         })?;
         if let Some(owner) = owner {
-            let whose = if owner == user.id { "" } else { " to another user" };
-            let message = format!("Identity is already linked{whose}");
-            return Err(AuthError::unprocessable("identity_already_exists", message));
+            return Err(taken(if owner == user.id { "" } else { " to another user" }));
         }
         let new = user.add_identity(db, provider, profile).await?;
         self.linked(db, &user, new, provider, profile, device).await?;

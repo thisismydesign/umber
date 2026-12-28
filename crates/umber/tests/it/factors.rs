@@ -358,21 +358,27 @@ async fn is_guarded_by_the_factor_it_has() {
 }
 
 #[tokio::test]
-async fn lets_an_administrator_take_a_factor_away() {
+async fn lets_an_administrator_rename_a_factor_and_take_it_away() {
     let app = App::start().await;
-    let ada = Person::new(&app).await;
+    let mut ada = Person::new(&app).await;
     let (factor, secret) = ada.enroll("phone").await;
-    ada.verify(&factor, &code(&secret, 0)).await;
-    let admin = async |method: &str, path: &str| {
+    ada.session = ada.verify(&factor, &code(&secret, 0)).await.json();
+    ada.enroll("tablet").await;
+    let send = async |method: &str, path: &str, body: Value| {
         let path = format!("/auth/v1/admin/users/{path}");
-        app.call(method, &path).key(SECRET_KEY).json(json!({})).send().await
+        app.call(method, &path).key(SECRET_KEY).json(body).send().await
     };
+    let admin = async |method: &str, path: &str| send(method, path, json!({})).await;
     let all = format!("{}/factors", ada.id);
     let one = format!("{all}/{factor}");
+    let same = send("PUT", &one, json!({ "friendly_name": "tablet" })).await;
+    assert_eq!(refusal(&same), refused(422, "mfa_factor_name_conflict"));
+    let named = send("PUT", &one, json!({ "friendly_name": "old", "phone": "x" })).await.json();
+    assert_eq!((&named["friendly_name"], &named["status"]), (&json!("old"), &json!("verified")));
+    app.database.run("delete from auth.mfa_factors where friendly_name = 'tablet'").await;
     assert_eq!(admin("GET", &all).await.json()[0]["id"], json!(factor));
-    assert_eq!(refusal(&admin("PUT", &one).await), refused(501, "not_supported"));
     let gone = admin("DELETE", &one).await.json();
-    assert_eq!((&gone["id"], &gone["friendly_name"]), (&json!(factor), &json!("phone")));
+    assert_eq!((&gone["id"], &gone["friendly_name"]), (&json!(factor), &json!("old")));
     assert_eq!(admin("GET", &all).await.json(), json!([]));
     assert_eq!(refusal(&admin("DELETE", &one).await), refused(404, "mfa_factor_not_found"));
     let nobody = format!("{}/factors", uuid::Uuid::new_v4());

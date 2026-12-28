@@ -1034,7 +1034,7 @@ async fn sends_a_browser_only_where_it_may_go() {
             "authorize?provider=google&code_challenge=short&code_challenge_method=s256",
             "validation_failed",
         ),
-        ("authorize?provider=google&invite_token=x", "not_supported"),
+        ("authorize?provider=google&invite_token=x", "user_not_found"),
     ] {
         let answer = app.call("GET", &format!("/auth/v1/{path}")).send().await;
         assert_eq!(refusal(&answer).1, code);
@@ -1054,6 +1054,41 @@ async fn sends_a_browser_only_where_it_may_go() {
     let address = answer.header("location");
     assert_eq!((address.matches("scope=").count(), address.matches("prompt=").count()), (1, 1));
     assert!(address.contains("scope=openid&") && address.contains("prompt=x"));
+}
+
+#[tokio::test]
+async fn accepts_an_invitation() {
+    let acme = Acme::open().await;
+    let app = app(&acme, |_| {}).await;
+    let invite = async |email: &str| {
+        let body = json!({ "type": "invite", "email": email, "data": { "team": "a" } });
+        let call = app.call("POST", "/auth/v1/admin/generate_link").key(SECRET_KEY).json(body);
+        let made = call.send().await.json();
+        let token = format!("&invite_token={}", made["hashed_token"].as_str().unwrap());
+        (made["id"].clone(), leave(&app, "google", &token).await["state"].clone(), token)
+    };
+    acme.vouch("ada", json!({}));
+    let member = user(&app, &go(&app, "google").await).await;
+
+    // Hers already, though she has been invited at another of her addresses.
+    let (_, state, _) = invite("eve@x.test").await;
+    acme.vouch("ada", json!({ "email": "eve@x.test" }));
+    assert_eq!(back(&app, &state).await["error_code"], "identity_already_exists");
+
+    let (id, state, token) = invite("bob@x.test").await;
+    acme.vouch("bob", json!({ "email": "else@x.test" }));
+    assert_eq!(back(&app, &state).await["error_code"], "validation_failed");
+    let state = leave(&app, "google", &token).await["state"].clone();
+    let late = leave(&app, "google", &token).await["state"].clone();
+    acme.vouch("bob", json!({ "email_verified": false }));
+    let bob = user(&app, &back(&app, &state).await).await;
+    assert_eq!((&bob["id"], &bob["user_metadata"]["team"]), (&id, &json!(null)));
+    assert_ne!(bob["id"], member["id"]);
+    assert!(bob["email_confirmed_at"].is_string());
+    let noted = "select payload->'traits'->>'provider' from auth.audit_log_entries
+                 where payload->>'action' = 'invite_accepted'";
+    assert_eq!(app.database.scalar(noted).await, "google");
+    assert_eq!(back(&app, &late).await["error_code"], "invite_not_found");
 }
 
 #[test]

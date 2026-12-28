@@ -255,6 +255,60 @@ onBoth(
       assert.deepEqual(names(user), ["github"]);
     });
 
+    test("somebody who was invited", async () => {
+      const invite = async (email: string) => {
+        const { data } = await bench.admin.inviteUserByEmail(email, { data: { team: "a" } });
+        const { link } = await bench.mail.next(email);
+        return { id: data.user!.id, invite_token: link.searchParams.get("token")! };
+      };
+      const accept = (invite_token: string, person: Person) =>
+        go(bench, "github", person, undefined, {
+          queryParams: { login_hint: person.id, invite_token },
+        });
+
+      const email = bench.anyEmail();
+      const { id, invite_token } = await invite(email);
+      const stranger = await accept(invite_token, bench.provider.add({ email: bench.anyEmail() }));
+      assert.equal(stranger.told.error_code ?? stranger.asked.error_code, "validation_failed");
+      const message = "Invited email does not match emails from external provider";
+      assert.equal(stranger.told.error_description, message);
+
+      // The mail shows whose the address is, whatever the provider makes of it.
+      const person = bench.provider.add({ email, verified: false });
+      const { told } = await accept(invite_token, person);
+      const { data } = await bench.client().auth.getUser(told.access_token);
+      const user = data.user!;
+      assert.equal(user.id, id);
+      assert.ok(user.email_confirmed_at);
+      assert.deepEqual(names(user), ["github"]);
+      assert.deepEqual(user.app_metadata, { provider: "github", providers: ["github"] });
+      assert.deepEqual([user.user_metadata.team, user.user_metadata.user_name], [undefined, "gil"]);
+      assert.equal(claims(told.access_token).amr[0].method, "oauth");
+
+      const spent = `${bench.stack.url}/auth/v1/authorize?provider=github&invite_token=${invite_token}`;
+      const response = await fetch(spent, { redirect: "manual" });
+      const body: any = await response.json();
+      assert.deepEqual([response.status, body.error_code], [404, "user_not_found"]);
+      assert.equal(body.msg, "User identified by token not found");
+    });
+
+    test("somebody whose invitation was used while they were away", async () => {
+      const email = bench.anyEmail();
+      await bench.admin.inviteUserByEmail(email);
+      const { link } = await bench.mail.next(email);
+      const person = bench.provider.add({ email });
+      const { data } = await bench.client().auth.signInWithOAuth({
+        ...{ provider: "github" },
+        options: {
+          queryParams: { login_hint: person.id, invite_token: link.searchParams.get("token")! },
+        },
+      });
+      const back = await visit(data.url!);
+      assert.ok(read((await hop(link.href)).to).told.access_token);
+      const { told } = read((await hop(back)).to);
+      assert.deepEqual([told.error_code, told.error_description], ["invite_not_found", "Invite not found"]); // prettier-ignore
+    });
+
     test("nobody without an address", async () => {
       const { told } = await go(bench, "github", bench.provider.add({ email: undefined }));
       assert.equal(told.error_description, "Error getting user email from external provider");

@@ -303,6 +303,17 @@ export class Bench {
     return { status: answer.status, body: (await answer.json()) as any };
   }
 
+  /** What no client library has a call for. */
+  async changeFactor(user: string, factor: string, body: object) {
+    const { url, secretKey } = this.stack;
+    const answer = await fetch(`${url}/auth/v1/admin/users/${user}/factors/${factor}`, {
+      method: "PUT",
+      headers: { apikey: secretKey, authorization: `Bearer ${secretKey}` },
+      body: JSON.stringify(body),
+    });
+    return { status: answer.status, body: (await answer.json()) as any };
+  }
+
   /** Straight to the database, for what only time would do. */
   async sql(statement: string, ...values: unknown[]) {
     const db = new pg.Client(this.stack.databaseUrl);

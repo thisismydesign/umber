@@ -193,6 +193,20 @@ onBoth(
       assert.deepEqual(refusal(missing.error), [404, "mfa_factor_not_found"]);
     });
 
+    test("is an administrator's to rename", async () => {
+      const { id: userId, factor: id, db } = await guarded(bench);
+      const change = (body: object, factor = id) => bench.changeFactor(userId, factor, body);
+      const { status, body } = await change({ friendly_name: "tablet", phone: "+15550002222" });
+      assert.equal(status, 200);
+      const { data } = await bench.admin.mfa.listFactors({ userId });
+      assert.deepEqual(body, data!.factors[0]);
+      assert.deepEqual([body.id, body.friendly_name, body.status], [id, "tablet", "verified"]);
+      assert.deepEqual(await level(db), ["aal2", "aal2"]);
+      assert.equal((await change({})).body.friendly_name, "tablet");
+      const missing = await change({ friendly_name: "x" }, crypto.randomUUID());
+      assert.deepEqual([missing.status, missing.body.error_code], [404, "mfa_factor_not_found"]);
+    });
+
     test("answers a challenge of its own, once, and in time", async () => {
       const { db, factor: factorId, app } = await guarded(bench);
       const challenge = async (factorId: string) => {

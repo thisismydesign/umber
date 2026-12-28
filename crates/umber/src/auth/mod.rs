@@ -245,8 +245,7 @@ impl Auth {
             .route("/admin/users/{id}/factors", get(factors::list))
             .route(
                 "/admin/users/{id}/factors/{factor}",
-                delete(factors::delete)
-                    .put(async || AuthError::unsupported("Changing a second factor")),
+                delete(factors::delete).put(factors::update),
             )
             .route("/admin/audit", get(audit::list))
             .route("/factors", post(factors::enroll))

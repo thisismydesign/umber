@@ -41,6 +41,11 @@ pub fn denied(code: &'static str, message: impl Into<String>) -> AuthError {
     AuthError::unprocessable(code, message)
 }
 
+fn name_taken(name: &str) -> AuthError {
+    let message = format!("A factor with the friendly name {name:?} for this user already exists");
+    denied("mfa_factor_name_conflict", message)
+}
+
 fn guarded() -> AuthError {
     let message = "AAL2 required to enroll a new factor";
     AuthError::new(StatusCode::FORBIDDEN, "insufficient_aal", message)
@@ -228,9 +233,7 @@ impl Auth {
         .fetch_one(&mut *db)
         .await?;
         if same {
-            let message =
-                format!("A factor with the friendly name {name:?} for this user already exists");
-            return Err(denied("mfa_factor_name_conflict", message));
+            return Err(name_taken(name));
         }
         if count >= i64::from(self.max_factors) {
             let message = "Maximum number of verified factors reached, unenroll to continue";
@@ -629,6 +632,56 @@ pub async fn delete(
     tx.commit().await?;
     let gone = user.factors().find(|shown| shown["id"] == json!(factor.id));
     Ok(Json(gone).into_response())
+}
+
+/// What an administrator may change of one: its name, and the number of a phone.
+pub async fn update(
+    State(auth): Shared,
+    _: Admin,
+    Path((user, factor)): Path<(String, String)>,
+    device: Device,
+    Input(body): Input,
+) -> Result<Response, AuthError> {
+    let user = known(&auth, &user).await?;
+    let mut tx = auth.pool.begin().await?;
+    user.hold(&mut tx).await?;
+    let factor = Factor::of(&mut tx, user.id, &factor).await?;
+    let given = |field: &str| body[field].as_str().filter(|text| !text.is_empty());
+    let name = given("friendly_name");
+    let phone = given("phone").filter(|_| factor.factor_type == "phone").map(number).transpose()?;
+    let (same_name, same_phone): (bool, bool) = sqlx::query_as(
+        "select coalesce(bool_or(friendly_name = $3), false), coalesce(bool_or(phone = $4), false)
+         from auth.mfa_factors where user_id = $1 and id <> $2",
+    )
+    .bind(user.id)
+    .bind(factor.id)
+    .bind(name)
+    .bind(&phone)
+    .fetch_one(&mut *tx)
+    .await?;
+    if same_name {
+        return Err(name_taken(name.unwrap_or_default()));
+    }
+    if same_phone {
+        return Err(denied("mfa_verified_factor_exists", "Another factor has this phone number"));
+    }
+    sqlx::query(
+        "update auth.mfa_factors set friendly_name = coalesce($2, friendly_name),
+           phone = coalesce($3, phone), updated_at = now() where id = $1",
+    )
+    .bind(factor.id)
+    .bind(name)
+    .bind(&phone)
+    .execute(&mut *tx)
+    .await?;
+    let traits = json!({
+        "user_id": user.id, "factor_id": factor.id, "factor_type": factor.factor_type,
+    });
+    auth.note_from(&mut tx, Actor::Admin, "factor_updated", traits, device.address).await?;
+    let user = user.reload(&mut tx).await?;
+    tx.commit().await?;
+    let changed = user.factors().find(|shown| shown["id"] == json!(factor.id));
+    Ok(Json(changed).into_response())
 }
 
 pub(super) async fn known(auth: &Auth, user: &str) -> Result<User, AuthError> {

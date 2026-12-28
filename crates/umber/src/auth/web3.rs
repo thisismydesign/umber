@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::Auth;
 use super::audit::Actor;
 use super::error::AuthError;
+use super::identities::Whose;
 use super::profiles::Profile;
 use super::providers::Provider;
 use super::sessions::Device;
@@ -272,7 +273,7 @@ impl Auth {
         let (provider, profile) = (Provider::web3(), self.owner_of(chain, &message).await?);
         let open = || async {
             let (mut tx, user) =
-                self.enter(&provider, &profile, None, &self.site_url, &device).await?;
+                self.enter(&provider, &profile, Whose::TheirOwn, &self.site_url, &device).await?;
             // Anybody who saw it could come again. By its text: one message has many signatures.
             // GoTrue has no place for it; this one is cleared by either, and only once the message is too old.
             let digest = Sha256::digest(message.text);

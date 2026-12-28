@@ -461,6 +461,18 @@ async fn keeps_an_account_by_phone_through_its_changes() {
     let path = format!("/auth/v1/factors/{}/challenge", factor["id"].as_str().unwrap());
     let challenge = app.call("POST", &path).key(PUBLISHABLE_KEY).token(token).json(json!({}));
     assert_eq!(refusal(&challenge.send().await), refused(422, "mfa_phone_verify_not_enabled"));
+    let other = json!({ "factor_type": "phone", "phone": "15550900001", "friendly_name": "other" });
+    let factors = app.call("POST", "/auth/v1/factors").key(PUBLISHABLE_KEY).token(token);
+    assert_eq!(factors.json(other).send().await.status, StatusCode::OK);
+    let whose = session["user"]["id"].as_str().unwrap();
+    let path = format!("/auth/v1/admin/users/{whose}/factors/{}", factor["id"].as_str().unwrap());
+    let number = async |phone: &str| {
+        app.call("PUT", &path).key(SECRET_KEY).json(json!({ "phone": phone })).send().await
+    };
+    assert_eq!(number("+15550900002").await.json()["phone"], "15550900002");
+    let taken = refused(422, "mfa_verified_factor_exists");
+    assert_eq!(refusal(&number("15550900001").await), taken);
+    assert_eq!(refusal(&number("x").await), refused(400, "validation_failed"));
 
     *gateway.failing.lock().unwrap() = true;
     let failed = change(json!({ "phone": "15550200001" })).await.json();

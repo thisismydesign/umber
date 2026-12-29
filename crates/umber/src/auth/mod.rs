@@ -110,6 +110,7 @@ pub struct Auth {
     enable_signup: bool,
     enable_anonymous: bool,
     secure_password_change: bool,
+    require_current_password: bool,
     totp_enroll: bool,
     totp_verify: bool,
     phone_enroll: bool,
@@ -186,6 +187,7 @@ impl Auth {
             enable_signup: config.enable_signup,
             enable_anonymous: config.enable_anonymous,
             secure_password_change: config.secure_password_change,
+            require_current_password: config.require_current_password,
             totp_enroll: config.mfa_totp_enroll,
             totp_verify: config.mfa_totp_verify,
             phone_enroll: config.mfa_phone_enroll,
@@ -289,6 +291,7 @@ impl Auth {
         router
             .fallback(async || (StatusCode::NOT_FOUND, "404 page not found\n"))
             .merge(passkeys::router(&self))
+            .layer(from_fn(error::as_dated))
             .with_state(self)
     }
 

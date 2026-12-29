@@ -300,7 +300,7 @@ export class Bench {
       headers: { apikey: this.stack.publishableKey, ...headers },
       body: JSON.stringify(body),
     });
-    return { status: answer.status, body: (await answer.json()) as any };
+    return { status: answer.status, headers: answer.headers, body: (await answer.json()) as any };
   }
 
   /** What no client library has a call for. */

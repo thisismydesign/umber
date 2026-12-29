@@ -69,6 +69,8 @@ pub struct Config {
     pub anonymous_rate_limit: u32,
     /// Changing a password from a session older than a day takes a code from the mail.
     pub secure_password_change: bool,
+    /// Changing a password takes the one before, unless whoever asks came in by mail or text.
+    pub require_current_password: bool,
     /// People may add an authenticator app as a second factor.
     pub mfa_totp_enroll: bool,
     /// They may use the ones they have.
@@ -196,6 +198,7 @@ impl Config {
             enable_anonymous: false,
             anonymous_rate_limit: 30,
             secure_password_change: false,
+            require_current_password: false,
             mfa_totp_enroll: true,
             mfa_totp_verify: true,
             mfa_phone_enroll: false,
@@ -390,6 +393,7 @@ impl Config {
             "UMBER_ENABLE_ANONYMOUS" => enable_anonymous,
             "UMBER_ANONYMOUS_RATE_LIMIT" => anonymous_rate_limit,
             "UMBER_SECURE_PASSWORD_CHANGE" => secure_password_change,
+            "UMBER_REQUIRE_CURRENT_PASSWORD" => require_current_password,
             "UMBER_MFA_TOTP_ENROLL" => mfa_totp_enroll,
             "UMBER_MFA_TOTP_VERIFY" => mfa_totp_verify,
             "UMBER_MFA_PHONE_ENROLL" => mfa_phone_enroll,

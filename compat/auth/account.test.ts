@@ -234,6 +234,57 @@ onBoth("a password in an old session", guarded, (bench) => {
   });
 });
 
+const asking = {
+  ...{ signup: true, mail: { frequency: 0 } },
+  umber: { UMBER_REQUIRE_CURRENT_PASSWORD: "true" },
+  gotrue: { GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_CURRENT_PASSWORD: "true" },
+};
+onBoth("a password that is asked for before it changes", asking, (bench) => {
+  test("is asked of whoever has one, unless they came in by mail", async () => {
+    const { db, email } = await member(bench);
+    const change = async (next: string, current_password?: string) =>
+      refusal((await db.auth.updateUser({ password: next, current_password })).error);
+    const next = "the second password";
+    for (const none of [undefined, ""])
+      assert.deepEqual(await change(next, none), [400, "current_password_required"]);
+    assert.deepEqual(await change(next, "not mine"), [400, "current_password_invalid"]);
+    assert.deepEqual(await change("short", "not mine"), [422, "weak_password"]);
+    assert.deepEqual(await change(password, password), [422, "same_password"]);
+    assert.equal((await db.auth.updateUser({ data: { name: "A" } })).error, null);
+    assert.equal((await db.auth.updateUser({ password: next, current_password: password })).error, null); // prettier-ignore
+
+    const forgot = bench.client();
+    assert.equal((await forgot.auth.resetPasswordForEmail(email)).error, null);
+    const mail = await bench.mail.next(email);
+    const token_hash = new URL(mail.link).searchParams.get("token")!;
+    assert.equal((await forgot.auth.verifyOtp({ token_hash, type: "recovery" })).error, null);
+    assert.equal((await forgot.auth.updateUser({ password: "the third password" })).error, null);
+  });
+});
+
+onBoth("a refusal", { signup: true }, (bench) => {
+  const ask = async (body: object, version: string) => {
+    const headers = { "x-supabase-api-version": version };
+    const answer = await bench.post("/token?grant_type=password", body, headers);
+    return [answer.headers.get("x-supabase-api-version"), answer.body];
+  };
+  const wrong = { email: "nobody@example.test", password };
+
+  test("has the shape of the version that was asked for", async () => {
+    const message = "Invalid login credentials";
+    const older = { code: 400, error_code: "invalid_credentials", msg: message };
+    const newer = { code: "invalid_credentials", message };
+    for (const version of ["2024-01-01", "2030-12-31"])
+      assert.deepEqual(await ask(wrong, version), ["2024-01-01", newer]);
+    for (const version of ["2023-12-31", "yesterday", "2024-02-30"])
+      assert.deepEqual(await ask(wrong, version), [null, older], version);
+    const headers = { "x-supabase-api-version": "2024-01-01" };
+    const weak = await bench.post("/signup", { email: bench.anyEmail(), password: "short" }, headers); // prettier-ignore
+    const { code, weak_password } = weak.body;
+    assert.deepEqual([code, weak_password], ["weak_password", { reasons: ["length"] }]);
+  });
+});
+
 onBoth("a request that asks for more", { signup: true, mail: { frequency: 0 } }, (bench) => {
   const told = ({ status, body }: Awaited<ReturnType<Bench["post"]>>) => [status, body.error_code];
 

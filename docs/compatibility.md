@@ -271,8 +271,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - Mail templates come from files, not URLs, and know `if`, `else`, `eq`, `ne`, `and`, `or` and `not`. Anything else, an unknown name, a condition in a comment, or a value inside a script, a style or an unquoted attribute stops the server at start. GoTrue sends its default, leaves the name empty, or escapes for the script.
 - Values in a mail's subject are written as they are; GoTrue escapes them as HTML. A list or an object in a mail is written as JSON.
 - The hourly limit on mail also holds when addresses confirm themselves. Signing up as someone unconfirmed is then refused; GoTrue opens a session without checking the password.
-- A field of another type than Auth knows it by is `400`, `bad_json`, as in GoTrue, and in Storage `InvalidRequest`. The JSON of a refusal has its older shape (`error_code`) whatever `X-Supabase-Api-Version` asks for; auth-js reads both.
-- `current_password` in `updateUser` is not checked, as in GoTrue unless its settings say so.
+- A field of another type than Auth knows it by is `400`, `bad_json`, as in GoTrue, and in Storage `InvalidRequest`.
 - `/magiclink`, which clients no longer call, answers as `/otp` does.
 - Changing a password or an address, by its owner or an administrator, ends a change of address that was asked for before, and a PKCE code that nobody traded yet; signing out everywhere ends the code too. GoTrue leaves the code, and with a new password the change, so that whoever asked, from a session since ended, may still get the account.
 - A change of address takes both agreements also when addresses confirm themselves, unless `UMBER_MAIL_DOUBLE_CONFIRM` is off; GoTrue then takes either one.

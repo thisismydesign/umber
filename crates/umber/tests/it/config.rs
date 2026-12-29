@@ -91,6 +91,7 @@ fn reads_every_variable() {
         ("UMBER_ENABLE_ANONYMOUS", "true"),
         ("UMBER_ANONYMOUS_RATE_LIMIT", "11"),
         ("UMBER_SECURE_PASSWORD_CHANGE", "true"),
+        ("UMBER_REQUIRE_CURRENT_PASSWORD", "true"),
         ("UMBER_MFA_TOTP_ENROLL", "false"),
         ("UMBER_MFA_TOTP_VERIFY", "false"),
         ("UMBER_MFA_MAX_FACTORS", "2"),
@@ -136,6 +137,7 @@ fn reads_every_variable() {
     assert_eq!((config.realtime_max_message_size, config.realtime_max_wal), (10, 11));
     assert_eq!((config.otp_length, config.anonymous_rate_limit), (8, 11));
     assert!(config.enable_anonymous && config.secure_password_change);
+    assert!(config.require_current_password);
     assert!(!config.mfa_totp_enroll && !config.mfa_totp_verify);
     assert_eq!((config.mfa_max_factors, config.max_passkeys), (2, 3));
     assert!(config.mfa_webauthn_enroll && config.mfa_webauthn_verify && config.enable_passkeys);

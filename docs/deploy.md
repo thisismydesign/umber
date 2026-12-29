@@ -113,6 +113,7 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_ENABLE_ANONYMOUS` | `false` | Guests: accounts without an address, `is_anonymous` in their token. Needs `UMBER_ENABLE_SIGNUP`. They have the role `authenticated`, so policies that mean members only must say so |
 | `UMBER_ANONYMOUS_RATE_LIMIT` | `30` | Guests an hour per address, counted as for `UMBER_AUTH_RATE_LIMIT`; `0` is no limit |
 | `UMBER_SECURE_PASSWORD_CHANGE` | `false` | Changing a password from a session older than a day takes a code from the mail |
+| `UMBER_REQUIRE_CURRENT_PASSWORD` | `false` | Changing a password takes the one before, `current_password` of `updateUser`, but for whoever a mail or a text let in |
 | `UMBER_MFA_TOTP_ENROLL` | `true` | People may add an authenticator app as a second factor. What a session without it may do is for policies to say: `auth.jwt() ->> 'aal'` is `aal2` with it |
 | `UMBER_MFA_TOTP_VERIFY` | `true` | They may use the ones they have |
 | `UMBER_MFA_PHONE_ENROLL`, `UMBER_MFA_PHONE_VERIFY` | `false` | The same for a code sent to a phone, which is worth less: whoever gets hold of the number has it. Needs [text messages](#text-messages) |

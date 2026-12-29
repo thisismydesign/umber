@@ -879,7 +879,12 @@ pub async fn update_self(
     let hash = match password {
         Some(password) => {
             auth.passwords.check(password).await?;
-            if auth.passwords.matches(password, auth.hash_of(&user).as_deref()).await {
+            let before = auth.hash_of(&user);
+            let has_one = user.encrypted_password.as_deref().is_some_and(|hash| !hash.is_empty());
+            if auth.require_current_password && has_one {
+                auth.knows(session, given("current_password"), before.as_deref()).await?;
+            }
+            if auth.passwords.matches(password, before.as_deref()).await {
                 let message = "New password should be different from the old password.";
                 return Err(AuthError::unprocessable("same_password", message));
             }
@@ -956,6 +961,29 @@ pub async fn update_self(
 type Nonce<'a> = Option<(&'a str, bool)>;
 
 impl Auth {
+    /// Whoever a mail or a text let in may have forgotten their password.
+    async fn knows(
+        &self,
+        session: Uuid,
+        current: Option<&str>,
+        hash: Option<&str>,
+    ) -> Result<(), AuthError> {
+        let forgot = "select exists (select from auth.mfa_amr_claims where session_id = $1
+            and authentication_method in ('otp', 'magiclink', 'recovery'))";
+        if sqlx::query_scalar(forgot).bind(session).fetch_one(&self.pool).await? {
+            return Ok(());
+        }
+        let refusal = |code| {
+            let message = "Current password required when setting new password.";
+            Err(AuthError::new(StatusCode::BAD_REQUEST, code, message))
+        };
+        match current {
+            None => refusal("current_password_required"),
+            Some(current) if self.passwords.matches(current, hash).await => Ok(()),
+            Some(_) => refusal("current_password_invalid"),
+        }
+    }
+
     /// Asks the gateway where that is needed, so callers MUST hold no connection.
     async fn nonce<'a>(&self, user: &User, code: Option<&'a str>, device: &Device) -> Nonce<'a> {
         let code = code?;

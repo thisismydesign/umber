@@ -1,13 +1,16 @@
-//! GoTrue's error shape, which auth-js reads codes and messages from.
+//! GoTrue's error shapes, which auth-js reads codes and messages from.
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::extract::Request;
+use axum::http::{HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use chrono::NaiveDate;
+use serde_json::{Value, json};
 
 use crate::jwt::JwtError;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthError {
     pub status: StatusCode,
     pub code: &'static str,
@@ -102,6 +105,13 @@ impl AuthError {
         ]
     }
 
+    fn with_reasons(&self, mut body: Value) -> Value {
+        if self.code == "weak_password" {
+            body["weak_password"] = json!({ "reasons": self.reasons });
+        }
+        body
+    }
+
     pub fn unsupported(what: &str) -> Self {
         let message = format!("{what} is not supported by Umber");
         Self::new(StatusCode::NOT_IMPLEMENTED, "not_supported", message)
@@ -133,12 +143,31 @@ impl IntoResponse for AuthError {
             let body = json!({ "error": self.code, "error_description": self.message });
             return (self.status, Json(body)).into_response();
         }
-        let mut body = json!({
+        let body = self.with_reasons(json!({
             "code": self.status.as_u16(), "error_code": self.code, "msg": self.message,
-        });
-        if self.code == "weak_password" {
-            body["weak_password"] = json!({ "reasons": self.reasons });
-        }
-        (self.status, [("x-sb-error-code", self.code)], Json(body)).into_response()
+        }));
+        let mut response =
+            (self.status, [("x-sb-error-code", self.code)], Json(body)).into_response();
+        response.extensions_mut().insert(self);
+        response
     }
+}
+
+/// What a client asks for by the day from which it knows it.
+const VERSION: &str = "x-supabase-api-version";
+const NEWER: &str = "2024-01-01";
+
+/// Gives a refusal the newer shape where the request asks for it.
+pub async fn as_dated(request: Request, next: Next) -> Response {
+    let asked = request.headers().get(VERSION).and_then(|value| value.to_str().ok());
+    // Days that are written so come in the order of their letters.
+    let is_day = |day: &&str| day.len() == NEWER.len() && day.parse::<NaiveDate>().is_ok();
+    let is_newer = asked.filter(is_day).is_some_and(|day| day >= NEWER);
+    let mut response = next.run(request).await;
+    if let Some(error) = response.extensions_mut().remove::<AuthError>().filter(|_| is_newer) {
+        let body = error.with_reasons(json!({ "code": error.code, "message": error.message }));
+        *response.body_mut() = Json(body).into_response().into_body();
+        response.headers_mut().insert(VERSION, HeaderValue::from_static(NEWER));
+    }
+    response
 }

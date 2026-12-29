@@ -738,3 +738,48 @@ async fn sorts_users_and_finds_them_by_name() {
         assert!(answer.header("link").contains(&query.replace("%20", "+")[..4]), "{query}");
     }
 }
+
+#[tokio::test]
+async fn asks_for_the_password_before() {
+    let app = App::with(|config| config.require_current_password = true, |app| app).await;
+    app.new_user("ada@x.test").await;
+    let session = app.sign_in("ada@x.test").await;
+    let token = session["access_token"].as_str().unwrap();
+    let change = async |token: &str, current: Option<&str>| {
+        let body = json!({ "password": "the second password", "current_password": current });
+        refusal(&app.me("PUT", token, body).await)
+    };
+    for none in [None, Some("")] {
+        assert_eq!(change(token, none).await, refused(400, "current_password_required"));
+    }
+    let wrong = change(token, Some("not mine")).await;
+    assert_eq!(wrong, refused(400, "current_password_invalid"));
+    assert_eq!(change(token, Some(PASSWORD)).await, refused(200, ""));
+
+    let link = app.link(json!({ "type": "recovery", "email": "ada@x.test" })).await;
+    let body = json!({ "type": "recovery", "token_hash": link["hashed_token"] });
+    let forgot = app.auth("/verify", body).await.json();
+    let token = forgot["access_token"].as_str().unwrap();
+    let body = json!({ "password": "the third password" });
+    assert_eq!(app.me("PUT", token, body).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn refuses_in_the_shape_of_the_version_asked_for() {
+    let app = App::start().await;
+    let ask = async |version: &str| {
+        let call = app.call("POST", "/auth/v1/token?grant_type=password").key(PUBLISHABLE_KEY);
+        let call = call.header("x-supabase-api-version", version);
+        let answer = call.json(json!({ "email": "nobody@x.test", "password": "x" })).send().await;
+        (answer.header("x-supabase-api-version").to_owned(), answer.json())
+    };
+    let (code, message) = ("invalid_credentials", "Invalid login credentials");
+    let newer = json!({ "code": code, "message": message });
+    for version in ["2024-01-01", "2030-12-31"] {
+        assert_eq!(ask(version).await, ("2024-01-01".into(), newer.clone()));
+    }
+    let older = json!({ "code": 400, "error_code": code, "msg": message });
+    for version in ["2023-12-31", "2024-02-30", "2024-1-1", "tomorrow"] {
+        assert_eq!(ask(version).await, (String::new(), older.clone()), "{version}");
+    }
+}

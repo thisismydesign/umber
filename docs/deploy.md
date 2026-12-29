@@ -172,7 +172,7 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_S3_REGION` | `local` | What a bucket's location says. Clients may name any |
 | `UMBER_REALTIME_MAX_CONNECTIONS` | `1000` | Open WebSockets; `0` turns Realtime off. Each takes a file descriptor, so the limit on those (`ulimit -n`, `LimitNOFILE`) MUST leave some hundreds beyond this |
 | `UMBER_REALTIME_SHARED` | `false` | Share channels with the [other servers](#several-servers) on the database that have this set |
-| `UMBER_REALTIME_PERSIST` | `false` | Keep for a replay what is said over a WebSocket in a private channel, where a policy lets its sender add a row to `realtime.messages` whose `extension` is `persistence`. Each takes a commit before it goes out, and a policy without a look at `extension` keeps everything |
+| `UMBER_REALTIME_PERSIST` | `false` | Keep for a replay what is said over a WebSocket in a private channel, where a policy lets its sender add a row to `realtime.messages` whose `extension` is `persistence`. Each takes a commit before it goes out. One that waits a second for it goes out without being kept, and so do its sender's others for ten seconds. A policy without a look at `extension` keeps everything |
 | `UMBER_REALTIME_MAX_EVENTS` | `100` | Messages a second, over ten seconds, from one WebSocket, or from one address over HTTP without a secret key; `0` is no limit |
 | `UMBER_REALTIME_MAX_MESSAGE_SIZE` | 256 KiB | Bytes; also of all presence in one channel. A client may lag behind by sixteen such messages before it is cut off |
 | `UMBER_REALTIME_MAX_WAL` | 1 GiB | Bytes PostgreSQL may have to keep of what it wrote for clients that watch tables. Past that it is let go, and they are told that they may have missed changes |

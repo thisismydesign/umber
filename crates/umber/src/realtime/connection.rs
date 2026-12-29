@@ -47,6 +47,10 @@ const FEED_PATIENCE: Duration = Duration::from_secs(60);
 /// How long a client that asked waits for the answer to its joining until its changes reach it.
 const CHANGES_PATIENCE: Duration = Duration::from_secs(15);
 const MOST_CHANGES_PATIENCE: Duration = Duration::from_secs(20);
+/// How long a broadcast waits to be kept, with all else that its sender says; and how long none does after one that
+/// waited in vain.
+const KEEPING_PATIENCE: Duration = Duration::from_secs(1);
+const KEEPING_PAUSE: Duration = Duration::from_secs(10);
 /// Things to watch, and filters on them: in a channel, and over one connection.
 const MAX_WATCHES: usize = 100;
 const MAX_WATCHES_TOGETHER: usize = 500;
@@ -216,6 +220,8 @@ struct Session {
     replies: Vec<Message>,
     heard: Instant,
     vacant: Instant,
+    /// When broadcasts are kept again.
+    keeps: Instant,
 }
 
 /// Takes yes and no as words too, as the reference does.
@@ -359,6 +365,7 @@ impl Session {
             replies: vec![],
             heard: now,
             vacant: now,
+            keeps: now,
             connection,
         }
     }
@@ -747,6 +754,23 @@ impl Session {
         Ok(channel.rights.broadcast == Some(true))
     }
 
+    /// As `keep`, unless the database takes too long.
+    async fn keep_in_time(
+        &mut self,
+        topic: &str,
+        broadcast: &Payload<'_>,
+    ) -> Option<(Uuid, Option<u64>)> {
+        if Instant::now() < self.keeps {
+            return None;
+        }
+        let kept = timeout(KEEPING_PATIENCE, self.keep(topic, broadcast)).await;
+        if kept.is_err() {
+            tracing::warn!(topic, "the database takes too long to keep a broadcast");
+            self.keeps = Instant::now() + KEEPING_PAUSE;
+        }
+        kept.ok().flatten()
+    }
+
     /// Keeps a broadcast where that is to be, before it goes out: then whoever joins meanwhile does not miss it.
     async fn keep(&mut self, topic: &str, broadcast: &Payload<'_>) -> Option<(Uuid, Option<u64>)> {
         #[derive(Deserialize)]
@@ -769,6 +793,8 @@ impl Session {
             }
             Payload::Json(whole) => {
                 let Whole { event, payload } = serde_json::from_str(whole).ok()?;
+                // It could not be replayed in a binary frame.
+                (event.len() <= MAX_NAME).then_some(())?;
                 database.keep_if_it_can(name, &event, &Content::Json(payload.get())).await
             }
         }
@@ -814,7 +840,7 @@ impl Session {
                 let (ack, room) = (channel.ack, channel.topic.clone());
                 let (status, response) = match self.may_broadcast(topic).await {
                     Ok(true) => {
-                        let (id, transaction) = self.keep(topic, broadcast).await.unzip();
+                        let (id, transaction) = self.keep_in_time(topic, broadcast).await.unzip();
                         let hub = &self.connection.hub;
                         hub.broadcast_kept(&room, transaction.flatten(), except, broadcast);
                         ("ok", id.map_or("{}".into(), |id| json!({ "id": id }).to_string()))

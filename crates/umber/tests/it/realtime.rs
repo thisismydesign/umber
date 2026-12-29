@@ -713,7 +713,8 @@ async fn keeps_what_is_said_over_a_socket_where_that_is_on() {
             let join = json!({ "config": config, "access_token": sign(ada.clone()) });
             assert_eq!(client.ask(topic, "phx_join", join).await["status"], "ok");
             // PostgreSQL has no such character. It still goes out, as does what has no event.
-            for message in [said("1"), said("\0"), json!({ "n": 1 })] {
+            let long = json!({ "event": "e".repeat(256), "payload": {} });
+            for message in [said("1"), said("\0"), json!({ "n": 1 }), long] {
                 client.say(json!(["1", "9", topic, "broadcast", message])).await;
                 let answer = client.hear().await[4]["response"].clone();
                 assert_eq!(client.hear().await[4], message);
@@ -732,6 +733,27 @@ async fn keeps_what_is_said_over_a_socket_where_that_is_on() {
             "select encode(binary_payload, 'escape') from realtime.messages where event = 'b'";
         assert_eq!(database.scalar(bytes).await, json!(is_on.then_some("abc")));
     }
+}
+
+#[tokio::test]
+async fn does_not_hold_up_who_speaks_when_nothing_can_be_kept() {
+    let (database, url, ada) = private(|config| config.realtime_persist = true).await;
+    let mut client = Client::connect(&url).await;
+    let topic = "realtime:may:bBK:1";
+    client.enter(topic, &ada).await;
+    let said = json!({ "event": "e", "payload": {} });
+    let first = client.ask(topic, "broadcast", said.clone()).await;
+    assert!(first["response"]["id"].is_string());
+    let mut other = writer(&database).await;
+    run(&mut other, "begin; lock table realtime.messages in access exclusive mode").await;
+    // The first waits a second, and the others do not.
+    let all = async {
+        for _ in 0..20 {
+            let answer = client.ask(topic, "broadcast", said.clone()).await;
+            assert_eq!(answer, json!({ "status": "ok", "response": {} }));
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), all).await.unwrap();
 }
 
 #[tokio::test]

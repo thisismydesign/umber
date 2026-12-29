@@ -1,8 +1,10 @@
 //! What `X-Robots-Tag` may say: a wrong rule is one that no crawler follows.
 
+use axum::http::{HeaderMap, HeaderValue};
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 
 use super::error::StorageError;
+use super::objects::ROBOTS;
 
 const RULES: [&str; 8] = [
     "all",
@@ -18,11 +20,17 @@ const UNTIL: &str = "unavailable_after";
 /// Those that take a value.
 const LIMITS: [&str; 4] = ["max-snippet", "max-image-preview", "max-video-preview", UNTIL];
 
+/// So much goes back out beside an object's other headers.
+const MAX: usize = 1024;
+
 /// The header as it is to be kept, if it says anything.
-pub fn read(said: Option<&str>) -> Result<Option<String>, StorageError> {
-    let Some(said) = said.map(str::trim).filter(|said| !said.is_empty()) else { return Ok(None) };
-    check(said).map_err(|problem| StorageError::robots(&problem))?;
-    Ok(Some(said.to_owned()))
+pub fn read(headers: &HeaderMap) -> Result<Option<String>, StorageError> {
+    let lines = headers.get_all(ROBOTS).iter().map(HeaderValue::to_str);
+    let lines = lines.collect::<Result<Vec<_>, _>>().ok();
+    let said = lines.map(|lines| lines.join(", ")).filter(|said| said.len() <= MAX);
+    let said = said.ok_or_else(|| StorageError::robots("too long, or not ASCII"))?;
+    check(&said).map_err(|problem| StorageError::robots(&problem))?;
+    Ok(Some(said.trim().to_owned()).filter(|said| !said.is_empty()))
 }
 
 pub fn check(said: &str) -> Result<(), String> {
@@ -79,7 +87,10 @@ fn check_limit(name: &str, value: &str) -> Result<(), String> {
         "max-image-preview" => {
             (["none", "standard", "large"].contains(&value), "one of: none, standard, large")
         }
-        _ => (value.parse().is_ok_and(|most: i64| most >= -1), "an integer >= -1"),
+        _ => {
+            let fits = value.parse().is_ok_and(|most: i64| most >= -1) && !value.starts_with('+');
+            (fits, "an integer >= -1")
+        }
     };
     let problem = || format!("X-Robots-Tag {name:?} value must be {wanted}, got: {value:?}");
     fits.then_some(()).ok_or_else(problem)
@@ -96,7 +107,8 @@ fn is_date(text: &str) -> bool {
     let text = if has_zone { rest } else { text };
     let times = ["%d %b %Y %H:%M:%S", "%d %b %Y %H:%M", "%d-%b-%y %H:%M:%S"];
     let times = times.iter().chain(&["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%.f"]);
-    DateTime::parse_from_rfc3339(text).is_ok()
+    let zoned = ["%Y-%m-%dT%H:%M:%S%.f%#z", "%Y-%m-%dT%H:%M%#z"];
+    zoned.iter().any(|form| DateTime::parse_from_str(text, form).is_ok())
         || times.into_iter().any(|form| NaiveDateTime::parse_from_str(text, form).is_ok())
         || ["%d %b %Y", "%Y-%m-%d"].iter().any(|form| NaiveDate::parse_from_str(text, form).is_ok())
 }
@@ -115,7 +127,8 @@ mod tests {
             "unavailable_after: Friday, 25-Jun-10 15:00:00 PST, noindex",
             "unavailable_after: Fri, 25 Jun 2010 15:00:00 +0200, otherbot: none",
             "unavailable_after: 2027-01-01",
-            "unavailable_after: 2027-01-01T00:00:00Z",
+            "unavailable_after: 2027-01-01T00:00:00.5Z",
+            "unavailable_after: 2027-01-01T00:00+02:00",
         ] {
             assert_eq!(check(good), Ok(()), "{good}");
         }
@@ -124,6 +137,10 @@ mod tests {
             ("noindex,,none", "X-Robots-Tag header contains empty rule"),
             ("a:", "X-Robots-Tag user agent \"a\" has no rules specified"),
             ("max-snippet:", "X-Robots-Tag rule \"max-snippet\" requires a value"),
+            (
+                "max-snippet: +5",
+                "X-Robots-Tag \"max-snippet\" value must be an integer >= -1, got: \"+5\"",
+            ),
             (
                 "max-video-preview: -2",
                 "X-Robots-Tag \"max-video-preview\" value must be an integer >= -1, got: \"-2\"",
@@ -139,7 +156,16 @@ mod tests {
         ] {
             assert_eq!(check(bad), Err(problem.into()));
         }
-        assert_eq!(read(Some(" ")), Ok(None));
-        assert_eq!(read(Some("x")).unwrap_err().error, "invalid_x_robots_tag");
+        let of = |lines: &[&str]| {
+            let line = |line: &&str| {
+                (ROBOTS.parse().unwrap(), HeaderValue::from_bytes(line.as_bytes()).unwrap())
+            };
+            read(&lines.iter().map(line).collect()).map_err(|refused| refused.error)
+        };
+        assert_eq!(of(&[" "]), Ok(None));
+        assert_eq!(of(&["a: all", "b: none"]), Ok(Some("a: all, b: none".into())));
+        for bad in [&["none", "x"][..], &["é"], &[&"none,".repeat(MAX)]] {
+            assert_eq!(of(bad), Err("invalid_x_robots_tag"));
+        }
     }
 }

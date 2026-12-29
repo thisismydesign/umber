@@ -818,6 +818,12 @@ async fn tells_search_engines_what_they_may_show() {
     let set = r#"update storage.objects set metadata = metadata || '{"xRobotsTag": "noindx"}'"#;
     app.database.run(set).await;
     assert_eq!(said().await, "none");
+    let long = format!("max-age={}", "9".repeat(3500));
+    let long = app.call("POST", "/storage/v1/object/open/a").header("cache-control", &long);
+    let long =
+        long.header("x-robots-tag", &"all,".repeat(250)).header("x-upsert", "true").key(SECRET_KEY);
+    assert_eq!(long.body("x").send().await.status, StatusCode::OK);
+    assert_eq!(said().await, "none");
 }
 
 #[tokio::test]
@@ -842,8 +848,10 @@ async fn tells_whoever_keeps_copies() {
         Cdn::from_vars(|name| var(name).map(|(_, value)| (*value).to_owned()))
     };
     assert!(read("").unwrap().is_none());
-    let problem = read("cdn.test").err().unwrap().to_string();
-    assert_eq!(problem, "UMBER_CDN_PURGE_URL: want an http or https URL");
+    for wrong in ["cdn.test", "https://cdn.test/?a=b"] {
+        let problem = read(wrong).err().unwrap().to_string();
+        assert_eq!(problem, "UMBER_CDN_PURGE_URL: want an http or https URL without a query");
+    }
     let app = App::with(|config| config.cdn = read(&url).unwrap(), |app| app).await;
     let purge = async |app: &App, path: &str| {
         let call = app.call("DELETE", &format!("/storage/v1/cdn{path}"));

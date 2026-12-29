@@ -23,8 +23,7 @@ use super::buckets::Rules;
 use super::error::StorageError;
 use super::files::{check_bucket_name, check_name};
 use super::objects::{
-    Description, Grant, LinkQuery, MAX_HEADER, ROBOTS, Target, content_encoding, header, http_date,
-    shown,
+    Description, Grant, LinkQuery, MAX_HEADER, Target, content_encoding, header, http_date, shown,
 };
 use super::uploads::{Found, Info, Pool, Turn, Upload};
 use super::{Shared, Storage, robots};
@@ -272,7 +271,7 @@ async fn create(State(storage): Shared, request: Request) -> Result<Response, Re
     if headers.contains_key("upload-concat") {
         return Err(not_implemented("Putting an upload together from several"));
     }
-    let robots = robots::read(header(headers, ROBOTS))?;
+    let robots = robots::read(headers)?;
     if headers.contains_key("upload-defer-length") {
         return Err(not_implemented("An upload of unknown length"));
     }

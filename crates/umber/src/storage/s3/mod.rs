@@ -657,7 +657,10 @@ impl Storage {
         check_name(name)?;
         let (from, source) = self.s3_source(ask).await?;
         let description = match ask.header("x-amz-metadata-directive").unwrap_or("COPY") {
-            "REPLACE" => ask.description()?,
+            "REPLACE" => {
+                let robots = source.description().robots;
+                Description { robots, ..ask.description()? }
+            }
             "COPY" if (&*from, &*source.name) == (bucket, name) => {
                 let message = "This copy request is illegal because it is trying to copy an object to itself \
                                without changing the object's metadata";

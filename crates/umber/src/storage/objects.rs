@@ -91,6 +91,8 @@ impl Object {
             let value = HeaderValue::from_str(value).ok().filter(|value| !value.is_empty());
             value.map(|value| response.headers_mut().insert(name, value));
         };
+        // Whatever becomes of its own.
+        set(HeaderName::from_static(ROBOTS), "none");
         // A row may hold anything, and clients refuse an answer whose head is too long.
         let mut left = MAX_HEADER / 2;
         let mut fits = |value: &str| {
@@ -105,7 +107,7 @@ impl Object {
             (header::CONTENT_TYPE, mime),
             (header::CONTENT_ENCODING, self.encoding().unwrap_or_default()),
             (header::CACHE_CONTROL, cache_control),
-            (HeaderName::from_static(ROBOTS), self.robots().unwrap_or("none")),
+            (HeaderName::from_static(ROBOTS), self.robots().unwrap_or_default()),
         ] {
             set(name, if fits(value) { value } else { "" });
         }
@@ -798,7 +800,7 @@ impl Storage {
     /// Takes a request's body as the target's new contents.
     async fn receive(&self, target: &Target<'_>, request: Request) -> Result<Uuid, StorageError> {
         let headers = request.headers();
-        let robots = robots::read(header(headers, ROBOTS))?;
+        let robots = robots::read(headers)?;
         let encoding = headers.get(header::CONTENT_ENCODING).map(|it| it.to_str());
         let encoding = content_encoding(encoding.map_or("", |it| it.unwrap_or("?")))?;
         // Of a form it is a little more than the file's, as Supabase has it.

@@ -30,10 +30,13 @@ impl Cdn {
         const URL: &str = "UMBER_CDN_PURGE_URL";
         let var = |name: &str| lookup(name).filter(|value| !value.is_empty());
         let Some(url) = var(URL) else { return Ok(None) };
-        if !Url::parse(&url).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
-            return Err(ConfigError::Invalid(URL, "want an http or https URL".into()));
-        }
-        let url = format!("{}/purge", url.trim_end_matches('/'));
+        let url = Url::parse(&url).ok().filter(|url| {
+            matches!(url.scheme(), "http" | "https") && url.query().or(url.fragment()).is_none()
+        });
+        let url = url.ok_or_else(|| {
+            ConfigError::Invalid(URL, "want an http or https URL without a query".into())
+        })?;
+        let url = format!("{}/purge", url.as_str().trim_end_matches('/'));
         let web = Web::new().map_err(|e| ConfigError::Invalid(URL, e.to_string()))?;
         Ok(Some(Self { url, key: var("UMBER_CDN_PURGE_KEY"), web }))
     }

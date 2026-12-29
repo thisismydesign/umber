@@ -1337,3 +1337,53 @@ async fn shares_channels_with_other_servers() {
         stranger.hears_nothing().await;
     }
 }
+
+/// Runs in a process of its own, for [`says_who_leaves_when_it_stops`] to stop.
+#[tokio::test]
+#[ignore = "another test runs it"]
+async fn shares_until_told_to_stop() {
+    let mut config = config(&std::env::var("SHARED_DATABASE").unwrap());
+    config.realtime_shared = true;
+    println!("\nat {}", serve_with(config).await);
+    // Whoever was to stop it may have failed.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+}
+
+#[tokio::test]
+async fn says_who_leaves_when_it_stops() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let database = Database::ready().await;
+    let url = database.service_url.as_str();
+    let mut stays = config(url);
+    stays.realtime_shared = true;
+    let mut bob = Client::connect(&serve_with(stays).await).await;
+    let mut other = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "realtime::shares_until_told_to_stop", "--ignored", "--nocapture"])
+        .env("SHARED_DATABASE", url)
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(other.stdout.take().unwrap()).lines();
+    let address = loop {
+        let line = said.next_line().await.unwrap().expect("an address");
+        if let Some(address) = line.strip_prefix("at ") {
+            break address.to_owned();
+        }
+    };
+    let mut ada = Client::connect(&address).await;
+    let topic = "realtime:room";
+    for client in [&mut bob, &mut ada] {
+        client.join(topic, json!({ "presence": { "enabled": true } })).await;
+        assert_eq!(client.hear().await[3], "presence_state");
+    }
+    ada.say(json!(["1", "2", topic, "presence", track(json!({}))])).await;
+    assert_eq!(bob.hear().await[3], "presence_diff");
+    let since = std::time::Instant::now();
+    let stop = std::process::Command::new("kill").arg(other.id().unwrap().to_string()).status();
+    assert!(stop.unwrap().success());
+    let left = bob.hear().await;
+    assert_ne!(left[4]["leaves"], json!({}), "{left}");
+    // Long before it would be missed.
+    assert!(since.elapsed() < Duration::from_secs(4));
+}

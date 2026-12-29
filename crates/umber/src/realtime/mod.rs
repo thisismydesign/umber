@@ -77,15 +77,18 @@ pub struct Connections {
     max: u32,
     stopping: CancellationToken,
     share: Option<Arc<Share>>,
+    /// Tells the other servers, until they know that everybody is gone.
+    _peers: Option<Arc<AbortOnDropHandle<()>>>,
 }
 
 impl Connections {
-    pub fn new(max: u32, share: Option<Arc<Share>>) -> Self {
+    fn new(max: u32, share: Option<Arc<Share>>, peers: Option<Peers>) -> Self {
         Self {
             places: Arc::new(Semaphore::new(max as usize)),
             max,
             stopping: CancellationToken::new(),
             share,
+            _peers: peers.map(|all| Arc::new(AbortOnDropHandle::new(tokio::spawn(all.run())))),
         }
     }
 
@@ -152,15 +155,14 @@ impl Realtime {
         let changes = Changes::new(hub.clone(), pool.clone(), url, keys, max_size, max_wal);
         let changes = Arc::new(changes);
         let database = Database::new(pool, max_size);
-        let mut tasks = vec![
+        let tasks = vec![
             tokio::spawn(database.clone().tend()),
             tokio::spawn(feed.clone().run()),
             tokio::spawn(changes.clone().run()),
         ];
-        if let Some(share) = &share {
-            let peers = Peers::new(hub.clone(), share.clone(), url, &config.jwt_secret);
-            tasks.push(tokio::spawn(peers.run()));
-        }
+        let peers =
+            |share: &Arc<Share>| Peers::new(hub.clone(), share.clone(), url, &config.jwt_secret);
+        let peers = share.as_ref().map(peers);
         Self {
             hub,
             database,
@@ -168,7 +170,7 @@ impl Realtime {
             changes,
             _tasks: tasks.into_iter().map(AbortOnDropHandle::new).collect(),
             jwt,
-            connections: Connections::new(config.realtime_max_connections, share),
+            connections: Connections::new(config.realtime_max_connections, share, peers),
             allowances: Allowances::default(),
             max_events: config.realtime_max_events,
             max_message_size: max_size,

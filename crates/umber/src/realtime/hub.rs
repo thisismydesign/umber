@@ -153,7 +153,8 @@ impl Present {
         if payload.len() > "{}".len() {
             into.push(',');
         }
-        *into += &payload[1..];
+        // Another server's word is not looked into before.
+        *into += payload.strip_prefix('{').unwrap_or("}");
     }
 }
 

@@ -83,6 +83,8 @@ pub struct Share {
 struct Waiting {
     /// Lines of JSON.
     text: String,
+    /// Bytes of it that count: all but who is present, which is always told.
+    counted: usize,
     /// Something did not fit.
     is_partial: bool,
     /// What was here before is on its way.
@@ -102,9 +104,12 @@ impl Share {
         let line = serde_json::to_string(word).expect("plain fields");
         let mut waiting = self.waiting();
         let is_whole = matches!(word, Word::All { .. });
-        if !is_whole && waiting.text.len() + line.len() > self.max_bytes {
-            waiting.is_partial = true;
-            return;
+        if !is_whole {
+            if waiting.counted + line.len() > self.max_bytes {
+                waiting.is_partial = true;
+                return;
+            }
+            waiting.counted += line.len();
         }
         waiting.text += &line;
         waiting.text.push('\n');
@@ -115,6 +120,7 @@ impl Share {
     fn take(&self) -> (String, bool) {
         let mut waiting = self.waiting();
         waiting.leaves = !waiting.text.is_empty();
+        waiting.counted = 0;
         (std::mem::take(&mut waiting.text), std::mem::take(&mut waiting.is_partial))
     }
 
@@ -135,6 +141,8 @@ struct Peer {
     last: Instant,
     /// The beginning of a line.
     begun: String,
+    /// Who is present with it is still to be asked.
+    is_new: bool,
 }
 
 pub struct Peers {
@@ -146,6 +154,8 @@ pub struct Peers {
     channel: String,
     own: u64,
     known: HashMap<u64, Peer>,
+    /// The connection before, and since when it was there.
+    session: Option<(i32, String)>,
 }
 
 /// Cuts text into notifications: who says it, which piece it is, and the piece.
@@ -165,7 +175,8 @@ impl Peers {
         let name = Sha256::digest(format!("{secret} realtime"));
         let name: String = name[..16].iter().map(|byte| format!("{byte:02x}")).collect();
         let (url, own) = (url.into(), rand::random());
-        Self { hub, share, url, channel: format!("umber_{name}"), own, known: HashMap::new() }
+        let (channel, known) = (format!("umber_{name}"), HashMap::new());
+        Self { hub, share, url, channel, own, known, session: None }
     }
 
     pub async fn run(mut self) {
@@ -184,10 +195,18 @@ impl Peers {
             // It would not know what it has missed.
             listener.eager_reconnect(false);
             listener.listen(&self.channel).await?;
+            // What the last connection still had to say would come after what this one says.
+            let (process, since) = self.session.take().unzip();
+            let last = "select count(pg_terminate_backend(pid, 1000)) from pg_stat_activity
+                        where pid = $1 and backend_start::text = $2";
+            sqlx::query(last).bind(process).bind(since).execute(&mut listener).await?;
+            let this = "select pid, backend_start::text from pg_stat_activity
+                        where pid = pg_backend_pid()";
+            self.session = Some(sqlx::query_as(this).fetch_one(&mut listener).await?);
             Ok::<_, Error>(listener)
         };
         let mut listener = timeout(PATIENCE, listener).await.map_err(late)??;
-        self.hub.tell_all(true);
+        self.begin(Instant::now());
         let mut beat = interval(BEAT);
         loop {
             tokio::select! {
@@ -211,6 +230,13 @@ impl Peers {
                 }
             }
         }
+    }
+
+    /// On a new connection, what waited for one is too old to be told, and nobody could be heard.
+    fn begin(&mut self, now: Instant) {
+        *self.share.waiting() = Waiting::default();
+        self.known.values_mut().for_each(|peer| peer.last = now);
+        self.hub.tell_all(true);
     }
 
     /// What there is to tell.
@@ -240,8 +266,7 @@ impl Peers {
         if server == self.own {
             return;
         }
-        let is_new = !self.known.contains_key(&server);
-        let new = || Peer { last: now, begun: String::new() };
+        let new = || Peer { last: now, begun: String::new(), is_new: true };
         let peer = self.known.entry(server).or_insert_with(new);
         peer.last = now;
         if piece == "0" {
@@ -251,7 +276,7 @@ impl Peers {
         let Some(end) = text.rfind('\n') else { return };
         let rest = peer.begun.split_off(peer.begun.len() - text.len() + end + 1);
         let whole = std::mem::replace(&mut peer.begun, rest);
-        let mut asks = is_new;
+        let mut asks = std::mem::take(&mut peer.is_new);
         for line in whole.lines() {
             match serde_json::from_str(line) {
                 Ok(Word::All { present, ask }) => {
@@ -407,6 +432,18 @@ mod tests {
         }
         assert_eq!(bob.told(), "");
 
+        // One that was forgotten is asked who is there, also when what it says first is long.
+        ada.is_here("ada");
+        ada.says();
+        say(&ada, Content::Json(&long));
+        let pieces = ada.says();
+        bob.peers.leave_out(Instant::now() + SILENCE + BEAT);
+        bob.says();
+        bob.hears(&pieces[..1]);
+        assert_eq!(bob.peers.next(), "");
+        bob.hears(&pieces[1..]);
+        assert!(bob.peers.next().contains(r#""ask":true"#));
+
         // Past what may wait, all are told anew who is there.
         for _ in 0..3 {
             say(&ada, Content::Json(&long));
@@ -414,5 +451,40 @@ mod tests {
         assert_eq!(ada.peers.next().lines().count(), 1);
         let after = ada.peers.next();
         assert!(after.contains("present") && ada.peers.next().is_empty(), "{after}");
+    }
+
+    #[tokio::test]
+    async fn tells_what_is_said_beside_much_presence() {
+        let ada = Server::new(300);
+        let state = format!(r#"{{"about":"{}"}}"#, "x".repeat(500));
+        ada.peers.hub.track(&topic(), &"ada".into(), ada.member, state);
+        ada.peers.hub.tell_all(false);
+        ada.peers.hub.broadcast(&topic(), None, &Payload::Json(r#"{"hi":1}"#));
+        let text = ada.peers.next();
+        assert!(text.contains(r#"{\"hi\":1}"#), "{text}");
+    }
+
+    #[tokio::test]
+    async fn begins_anew_with_each_connection() {
+        let (mut ada, bob) = (Server::new(1 << 20), Server::new(1 << 20));
+        bob.is_here("bob");
+        ada.hears(&bob.says());
+        ada.says();
+        // Nobody could be heard meanwhile, and what was said is no news any more.
+        ada.peers.hub.broadcast(&topic(), None, &Payload::Json(r#"{"hi":1}"#));
+        let later = Instant::now() + SILENCE + BEAT;
+        ada.peers.begin(later);
+        ada.peers.leave_out(later);
+        assert_eq!(ada.sees(), 1);
+        let text = ada.peers.next();
+        assert!(text.contains("present") && !text.contains("hi"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn takes_a_state_that_is_none() {
+        let (ada, mut bob) = (Server::new(1 << 20), Server::new(1 << 20));
+        ada.peers.hub.track(&topic(), &"ada".into(), ada.member, "".into());
+        bob.hears(&ada.says());
+        assert!(bob.told().contains("phx_ref"));
     }
 }

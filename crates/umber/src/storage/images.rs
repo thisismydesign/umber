@@ -32,7 +32,7 @@ use uuid::Uuid;
 use super::attention;
 use super::error::StorageError;
 
-const MAX_FILE: u64 = 25_000_000;
+pub const MAX_FILE: u64 = 25_000_000;
 const MAX_PIXELS: u64 = 50_000_000;
 const MAX_FRAMES: usize = 60;
 /// What a caller may ask for.

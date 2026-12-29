@@ -2,13 +2,16 @@
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use percent_encoding::{
+    AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode, utf8_percent_encode,
+};
 use sha2::{Digest, Sha256};
 
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, header};
 
 use super::super::error::StorageError;
+use crate::config::S3Key;
 
 pub const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 pub const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
@@ -19,6 +22,7 @@ const LONGEST: i64 = 7 * 24 * 3600;
 const FOREIGN: &str = "x-amz-cf-id";
 
 const QUERY: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+const PATH: &AsciiSet = &QUERY.remove(b'/');
 
 /// What a request says of its signature; none of it is believed before [`Claim::check`].
 pub struct Claim {
@@ -75,6 +79,50 @@ fn mac(key: &[u8], text: &[u8]) -> Hmac<Sha256> {
 
 fn derived(key: &[u8], text: &str) -> Vec<u8> {
     mac(key, text.as_bytes()).finalize().into_bytes().to_vec()
+}
+
+/// The key for what is in this scope.
+fn key(secret: &str, scope: &str) -> Vec<u8> {
+    let key = format!("AWS4{secret}").into_bytes();
+    scope.split('/').fold(key, |key, part| derived(&key, part))
+}
+
+/// As a query has it.
+pub fn encoded(text: &str) -> String {
+    utf8_percent_encode(text, QUERY).to_string()
+}
+
+/// As a path has it, whose slashes stay.
+pub fn path(name: &[u8]) -> String {
+    percent_encode(name, PATH).to_string()
+}
+
+/// A request of this server's own to somebody who speaks S3, with a path and a query that are encoded and in order.
+pub struct Outgoing<'a> {
+    pub method: &'a str,
+    pub host: &'a str,
+    pub path: &'a str,
+    pub query: &'a str,
+}
+
+impl Outgoing<'_> {
+    /// `X-Amz-Date` and `Authorization`, of a request that has its contents and its range unsigned.
+    pub fn sign(&self, key: &S3Key, region: &str, now: DateTime<Utc>) -> (String, String) {
+        const SIGNED: &str = "host;x-amz-content-sha256;x-amz-date";
+        let at = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let scope = format!("{}/{region}/s3/aws4_request", &at[..8]);
+        let headers =
+            format!("host:{}\nx-amz-content-sha256:{UNSIGNED}\nx-amz-date:{at}\n", self.host);
+        let request = [self.method, self.path, self.query, &headers, SIGNED, UNSIGNED].join("\n");
+        let request = hex(&Sha256::digest(request));
+        let text = [ALGORITHM, &at, &scope, &request].join("\n");
+        let signature = hex(&derived(&self::key(&key.secret, &scope), &text));
+        let id = &key.id;
+        let authorization = format!(
+            "{ALGORITHM} Credential={id}/{scope}, SignedHeaders={SIGNED}, Signature={signature}"
+        );
+        (at, authorization)
+    }
 }
 
 /// The pairs of a query, decoded.
@@ -244,13 +292,11 @@ impl Claim {
         hosts: &[&str],
     ) -> Result<Option<Signer>, StorageError> {
         self.covers(&parts.headers)?;
-        let key = self.key(secret);
+        let key = key(secret, &self.scope);
         let mut asked: Vec<_> = query
             .iter()
             .filter(|(name, _)| name != "X-Amz-Signature")
-            .map(|(name, value)| {
-                [name, value].map(|text| utf8_percent_encode(text, QUERY).to_string())
-            })
+            .map(|(name, value)| [name, value].map(|text| encoded(text)))
             .collect();
         // By name first: `=` comes after what one name may go on with where another ends.
         asked.sort();
@@ -281,12 +327,7 @@ impl Claim {
 
     /// Whether whoever has `secret` signed this policy.
     pub fn check_policy(&self, policy: &str, secret: &str) -> Option<Signer> {
-        self.signer(&self.key(secret), policy)
-    }
-
-    fn key(&self, secret: &str) -> Vec<u8> {
-        let key = format!("AWS4{secret}").into_bytes();
-        self.scope.split('/').fold(key, |key, part| derived(&key, part))
+        self.signer(&key(secret, &self.scope), policy)
     }
 
     fn signer(&self, key: &[u8], text: &str) -> Option<Signer> {

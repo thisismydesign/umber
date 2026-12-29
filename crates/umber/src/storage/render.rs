@@ -1,12 +1,11 @@
 use std::collections::HashMap;
-use std::io::ErrorKind;
 
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 
 use super::error::StorageError;
-use super::images::Transform;
+use super::images::{MAX_FILE, Transform};
 use super::objects::{LinkQuery, Located, Object, ReadQuery};
 use super::{Shared, Storage};
 use crate::db::Caller;
@@ -78,15 +77,10 @@ impl Storage {
         if object.mime().starts_with("image/svg") && transform.keeps_format() {
             return self.serve(bucket, object, query, expires, request).await;
         }
-        let path = self.files.path(bucket, &object.name, object.version())?;
-        let file = tokio::fs::File::open(&path).await.map_err(|error| match error.kind() {
-            ErrorKind::NotFound => {
-                tracing::error!(path = %path.display(), "contents are missing");
-                StorageError::no_object()
-            }
-            _ => error.into(),
-        })?;
-        let file = file.into_std().await;
+        // One byte more than is allowed is enough to see that there are too many.
+        let most = MAX_FILE + 1;
+        let range = object.size().filter(|size| *size > most).map(|_| (0, most));
+        let file = self.files.file((bucket, &object.name, object.version()), range, most).await?;
         let accept = request.headers().get(header::ACCEPT).and_then(|value| value.to_str().ok());
         let takes_webp = accept.is_some_and(|accept| accept.contains("image/webp"));
         let (mime, contents) = self.images.render(file, *transform, takes_webp).await?;

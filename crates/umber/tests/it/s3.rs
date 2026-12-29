@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use crate::storage::StorageCalls;
 
-const ID: &str = "key/with/slashes";
-const SECRET: &str = "a secret for tests";
+pub const ID: &str = "key/with/slashes";
+pub const SECRET: &str = "a secret for tests";
 const S3: &str = "/storage/v1/s3";
 const ENCODED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
@@ -32,7 +32,7 @@ fn mac(key: &[u8], text: &str) -> Vec<u8> {
 
 /// A client of its own, so that the server is not held against itself.
 #[derive(Clone)]
-struct Client<'a> {
+pub struct Client<'a> {
     app: &'a App,
     id: String,
     secret: String,
@@ -54,7 +54,7 @@ struct Signed {
 }
 
 impl<'a> Client<'a> {
-    fn new(app: &'a App) -> Self {
+    pub fn new(app: &'a App) -> Self {
         let (id, secret) = (ID.into(), SECRET.into());
         Self {
             app,
@@ -151,7 +151,7 @@ impl<'a> Client<'a> {
         call.body(body).send().await
     }
 
-    async fn ask(
+    pub async fn ask(
         &self,
         method: &str,
         target: &str,
@@ -166,7 +166,7 @@ impl<'a> Client<'a> {
         self.send(signed.request.map(|_| body.into())).await
     }
 
-    async fn get(&self, target: &str) -> Answer {
+    pub async fn get(&self, target: &str) -> Answer {
         self.ask("GET", target, &[], "").await
     }
 
@@ -224,7 +224,7 @@ fn tags<'a>(answer: &'a Answer, name: &str) -> Vec<&'a str> {
     parts.map(|part| part.split(&format!("</{name}>")).next().unwrap()).collect()
 }
 
-fn tag<'a>(answer: &'a Answer, name: &str) -> &'a str {
+pub fn tag<'a>(answer: &'a Answer, name: &str) -> &'a str {
     tags(answer, name).first().copied().unwrap_or_default()
 }
 
@@ -967,7 +967,7 @@ async fn takes_forms() {
 }
 
 /// An upload in parts that has begun, and the address of its parts.
-async fn begin(client: &Client<'_>, target: &str) -> String {
+pub async fn begin(client: &Client<'_>, target: &str) -> String {
     let headers =
         [("content-type", "text/csv"), ("x-amz-meta-by", "ada"), ("content-encoding", "gzip")];
     let begun = client.ask("POST", &format!("{target}?uploads"), &headers, "").await;
@@ -975,13 +975,13 @@ async fn begin(client: &Client<'_>, target: &str) -> String {
     format!("{target}?uploadId={}", tag(&begun, "UploadId"))
 }
 
-async fn part(client: &Client<'_>, upload: &str, number: usize, body: &str) -> String {
+pub async fn part(client: &Client<'_>, upload: &str, number: usize, body: &str) -> String {
     let sent = client.put(&format!("{upload}&partNumber={number}"), body).await;
     fine(&sent);
     sent.header("etag").to_owned()
 }
 
-fn whole(parts: &[(usize, &str)]) -> String {
+pub fn whole(parts: &[(usize, &str)]) -> String {
     let part = |(number, etag): &(usize, &str)| {
         format!("<Part><ETag>{etag}</ETag><PartNumber>{number}</PartNumber></Part>")
     };

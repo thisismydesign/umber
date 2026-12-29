@@ -18,6 +18,7 @@ mod meta;
 mod oauth;
 mod passkeys;
 mod realtime;
+mod remote;
 mod rest;
 mod resumable;
 mod rules;

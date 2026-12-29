@@ -160,7 +160,8 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_MAX_CONNECTIONS` | `10` | Per database role |
 | `UMBER_SHUTDOWN_GRACE` | `30` | Seconds the requests under way, and functions' work in the background, have to finish once the server is asked to stop. It takes no new calls to functions then, and closes once they are done. What stops it SHOULD wait longer; `docker stop` waits 10. Clients that take less than 64 KiB of an answer in five seconds are not waited for |
 | `UMBER_NET_PRIVATE_ADDRESSES` | `true` | Whether `net.http_*`, webhooks and providers added while it runs may be on this machine and private networks; see [Requests and jobs of the database](#requests-and-jobs-of-the-database) |
-| `UMBER_STORAGE_DIR` | `storage` | Object contents |
+| `UMBER_STORAGE_DIR` | `storage` | Object contents, unless they are in a bucket; then what is on its way there |
+| `UMBER_STORAGE_S3_URL`, `UMBER_STORAGE_S3_REGION`, `UMBER_STORAGE_S3_ACCESS_KEY_ID`, `UMBER_STORAGE_S3_SECRET_ACCESS_KEY` | | Keeps object contents in a cloud's bucket; see [Files in a bucket](#files-in-a-bucket). The region is `us-east-1` unless set |
 | `UMBER_FILE_SIZE_LIMIT` | 50 MiB | Bytes |
 | `UMBER_RESUMABLE_EXPIRY` | `86400` | Seconds a resumable upload may take before what has arrived is removed |
 | `UMBER_RESUMABLE_LIMIT` | 10 GiB | Bytes that unfinished resumable uploads, and uploads in parts over S3, may take on disk; `0` turns them off. See [Resumable uploads](#resumable-uploads) |
@@ -304,6 +305,23 @@ aws --endpoint-url https://api.example/storage/v1/s3 s3 sync s3://photos backup/
 - Clocks may differ by 15 minutes.
 - Completing an upload in parts copies them before it answers, some 5 seconds per GiB on an ordinary disk. With an `UMBER_FILE_SIZE_LIMIT` of many GiB, clients and a proxy need a timeout to match; asked again, it answers with what became of it.
 
+## Files in a bucket
+
+With `UMBER_STORAGE_S3_URL` set, object contents are kept in a bucket of Amazon S3, or of anything else that speaks its protocol. The URL is that of the bucket, and may go on to a folder in it:
+
+```bash
+UMBER_STORAGE_S3_URL=https://photos.s3.eu-central-1.amazonaws.com        # Amazon
+UMBER_STORAGE_S3_URL=https://<account>.r2.cloudflarestorage.com/photos   # Cloudflare R2, with the region `auto`
+UMBER_STORAGE_S3_URL=http://minio.internal:9000/photos/stub              # one that Supabase's storage-api has filled
+```
+
+- Files are named `<bucket>/<name>/<version>` there, as storage-api names them below its tenant, `stub` where it serves one project. To take such a bucket over, name the tenant as the folder.
+- The key pair needs `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on the folder, and the bucket SHOULD be closed to everybody else: policies are asked here, not there.
+- Files come and go through this server, which clients see no more of the bucket than that. A file is in `UMBER_STORAGE_DIR` until it is whole, and answered for once it is in the bucket. That directory needs room for uploads under way, and unfinished resumable ones still belong to one server.
+- Files that are there already are not moved: copy the directory before setting the variable, all but its folders that begin with a dot, with `aws s3 sync "$UMBER_STORAGE_DIR" s3://photos --exclude ".*"`.
+- A server that stops at the wrong moment may leave a file in the bucket that no object has, or half of one. The bucket SHOULD have a rule that ends unfinished uploads after a day.
+- An address with `https` needs the system's CA certificates.
+
 ## Schema over HTTP
 
 `/pg` describes the database to whoever has a secret key, as postgres-meta does for Supabase: tables, functions with their source, policies, roles and settings. It runs no SQL and changes nothing. A secret has no place in a function's body: any role can read those in PostgreSQL.
@@ -419,7 +437,7 @@ A function in a migration that is `security definer` runs as whoever ran `migrat
 
 ## Backup, restart, rollback
 
-- State is the database and `UMBER_STORAGE_DIR`. A backup of one without the other loses files or leaves rows without them; copy the database first.
+- State is the database and `UMBER_STORAGE_DIR`, or the bucket in its place. A backup of one without the other loses files or leaves rows without them; copy the database first.
 - The process keeps nothing of its own but Realtime's channels. Stopping it finishes the requests under way and closes WebSockets, whose clients join again by themselves; sessions, links and files are there when it is back.
 - To roll back a release, run the older binary: `migrate` only ever adds.
 

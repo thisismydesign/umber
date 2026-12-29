@@ -64,7 +64,7 @@ pub use keys::{PUBLISHABLE_PREFIX, SECRET_PREFIX, generate as generate_key};
 pub use meta::{Language, types};
 pub use signing::{SigningKeys, generate as generate_signing_key};
 pub use sqlx;
-pub use storage::Cdn;
+pub use storage::{Cdn, Remote};
 
 use auth::Auth;
 use background::Background;

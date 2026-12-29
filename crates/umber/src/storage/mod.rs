@@ -1,4 +1,4 @@
-//! `/storage/v1`: buckets and objects, with rows in `storage.*` and contents on local disk.
+//! `/storage/v1`: buckets and objects, with rows in `storage.*` and contents on local disk or in a bucket elsewhere.
 //!
 //! Row security on those tables decides what a caller may do; nothing here second-guesses it.
 
@@ -11,6 +11,7 @@ mod images;
 mod lifecycle;
 mod listing;
 mod objects;
+mod remote;
 mod render;
 mod resumable;
 mod robots;
@@ -36,6 +37,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 pub use cdn::Cdn;
 pub use error::StorageError;
+pub use remote::Remote;
 pub use resumable::abilities;
 pub use s3::signature::is_signed;
 
@@ -76,7 +78,7 @@ impl Storage {
         Self {
             pool,
             jwt,
-            files: Files::new(config.storage_dir.clone()),
+            files: Files::new(config.storage_dir.clone(), config.storage_remote.clone()),
             images: Images::new(config.storage_dir.join(files::DRAFTS)),
             uploads: Uploads::new(&config.storage_dir, lasts, room),
             cdn: config.cdn.clone(),

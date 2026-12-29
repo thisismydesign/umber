@@ -14,7 +14,7 @@ use crate::auth::{
 };
 use crate::functions::{EdgeFunctions, read_secrets};
 use crate::signing::SigningKeys;
-use crate::storage::Cdn;
+use crate::storage::{Cdn, Remote};
 
 /// The pair S3 tools sign with, for a secret key's rights.
 #[derive(Clone)]
@@ -109,7 +109,10 @@ pub struct Config {
     pub auth_rules: AuthRules,
     /// Take the client's address from `X-Forwarded-For`; only behind a proxy that sets it.
     pub trust_forwarded_for: bool,
+    /// Where files are until they are whole, and kept unless there is a [`Config::storage_remote`].
     pub storage_dir: PathBuf,
+    /// A bucket elsewhere that files are kept in.
+    pub storage_remote: Option<Remote>,
     /// Bytes; a bucket's own limit applies when it is lower.
     pub file_size_limit: u64,
     /// Who keeps copies of files, to be told when one is out of date.
@@ -214,6 +217,7 @@ impl Config {
             auth_rules: AuthRules::default(),
             trust_forwarded_for: false,
             storage_dir: "storage".into(),
+            storage_remote: None,
             file_size_limit: 50 * 1024 * 1024,
             net_private_addresses: true,
             s3_key: None,
@@ -417,6 +421,7 @@ impl Config {
         config.auth_rules = AuthRules::from_vars(&lookup)?;
         config.captcha = Captcha::from_vars(&lookup)?;
         config.cdn = Cdn::from_vars(&lookup)?;
+        config.storage_remote = Remote::from_vars(&lookup)?;
         for chain in list(&var("UMBER_WALLETS").unwrap_or_default()) {
             config.wallets.push(parse("UMBER_WALLETS", &chain)?);
         }

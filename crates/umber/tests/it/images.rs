@@ -17,11 +17,11 @@ const GREEN: Rgb<u8> = Rgb([0, 255, 0]);
 const BLUE: Rgb<u8> = Rgb([0, 0, 255]);
 
 /// A flag of three upright bands.
-fn flag() -> RgbImage {
+pub fn flag() -> RgbImage {
     RgbImage::from_fn(90, 30, |x, _| [RED, GREEN, BLUE][x as usize / 30])
 }
 
-fn written(image: impl Into<DynamicImage>, format: ImageFormat) -> Vec<u8> {
+pub fn written(image: impl Into<DynamicImage>, format: ImageFormat) -> Vec<u8> {
     let mut bytes = Cursor::new(vec![]);
     image.into().write_to(&mut bytes, format).unwrap();
     bytes.into_inner()

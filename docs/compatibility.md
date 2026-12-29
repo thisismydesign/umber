@@ -18,7 +18,6 @@ The larger gaps; the tables below have the smaller ones.
 - **GraphQL subscriptions.**
 - **Realtime over several servers**: channels are shared within one process.
 - **A connection pooler**; [Deploy](deploy.md#connections) says what one in between must do.
-- **Files in a cloud's object storage**: they are on local disk, in `UMBER_STORAGE_DIR`.
 - **What Supabase's platform adds** and its self-hosted stack has not: the Management API, branches, read replicas, managed backups.
 
 ## Auth

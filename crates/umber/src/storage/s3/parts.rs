@@ -11,10 +11,9 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::StreamExt;
 use md5::{Digest, Md5};
 use tokio::fs;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
@@ -178,10 +177,9 @@ impl Storage {
             let (from, source) = self.s3_source(&ask).await?;
             let size = source.size().unwrap_or_default();
             let (start, length) = range(ask.header("x-amz-copy-source-range"), size)?;
-            let path = self.files.path(&from, &source.name, source.version())?;
-            let mut file = fs::File::open(path).await?;
-            file.seek(SeekFrom::Start(start)).await?;
-            (ReaderStream::new(file.take(length)).map_err(StorageError::from).boxed(), length)
+            // There is no range of what is empty.
+            let range = (length > 0).then_some((start, length));
+            (self.files.open((&from, &source.name, source.version()), range).await?, length)
         } else {
             let length = contents::length(&ask.parts.headers)?;
             (

@@ -7,7 +7,7 @@ pub mod contents;
 mod form;
 mod parts;
 pub(super) mod signature;
-mod xml;
+pub mod xml;
 
 use std::sync::Arc;
 
@@ -766,7 +766,7 @@ impl Storage {
                 ));
             }
         };
-        let contents = self.files.open(&from, &source.name, source.version()).await?;
+        let contents = self.files.open((&from, &source.name, source.version()), None).await?;
         let target = ask.target(bucket, name, "storage.s3.object.copy");
         let known = source.metadata.clone().unwrap_or_default();
         let written = self.write(&target, description, known, contents).await?;

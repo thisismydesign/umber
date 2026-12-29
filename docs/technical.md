@@ -11,7 +11,7 @@ client ── /auth/v1 ──────┐
        ── /pg ───────────┤
        ── /storage/v1 ───┤             └─ PostgreSQL (roles, policies, functions)
        ── /realtime/v1 ──┤
-       ── /functions/v1 ─┘             └─ local disk (object contents)
+       ── /functions/v1 ─┘             └─ local disk or a bucket (object contents)
 ```
 
 - One process, one port. `Umber` builds an axum router from a `Config`; the server binary only reads the environment and serves it.
@@ -31,7 +31,7 @@ client ── /auth/v1 ──────┐
 
 - The black-box suite in `compat/` runs against Supabase first. What it asserts is what Supabase does.
 - The `auth` schema is GoTrue's own, down to its migration ledger, so GoTrue can take over the database and hand it back.
-- Object contents are laid out as storage-api's file backend lays them out, so its directory can be used as it is.
+- Object contents are laid out as storage-api lays them out, so its directory or bucket can be used as it is.
 
 ### Unknown means refused
 

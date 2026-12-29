@@ -9,8 +9,6 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Acquire;
-use tower::ServiceExt;
-use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use super::buckets::Rules;
@@ -207,6 +205,7 @@ impl Grant {
 }
 
 const UPLOAD_LINK_SECONDS: i64 = 7200;
+const REMOVED_TOGETHER: usize = 16;
 
 #[derive(Deserialize)]
 pub struct LinkQuery {
@@ -325,7 +324,7 @@ pub async fn copy(
         over: None,
         operation: "storage.object.copy",
     };
-    let contents = storage.files.open(from.0, from.1, source.version()).await?;
+    let contents = storage.files.open((from.0, from.1, source.version()), None).await?;
     let mut known = source.metadata.clone().unwrap_or_else(|| json!({}));
     let mut description = source.description();
     if super::switch(&body, "copyMetadata")? == Some(false) {
@@ -379,24 +378,30 @@ pub async fn relocate(
     let rules = Rules::of(to.0, &mut *storage.begin(&Caller::service(), "").await?).await?;
     rules.check_mime(object.mime())?;
 
+    let moved = Ok(message("Successfully moved"));
+    // Where it is already.
+    if from == to && version.is_none() {
+        return moved;
+    }
     // Both places hold the contents until the row has moved, so a reader always finds them.
-    let contents = storage.files.open(from.0, from.1, object.version()).await?;
+    let contents = storage.files.open((from.0, from.1, object.version()), None).await?;
     let limit = rules.size_limit(storage.file_size_limit);
     let draft = storage.files.draft(contents, limit).await?;
+    let new = Uuid::new_v4().to_string();
+    let sent = storage.files.send(&draft, to.0, to.1, &new).await?;
     let mut tx = storage.begin(&Caller::service(), "storage.object.move").await?;
     versions::lock(&mut tx, &[from, to]).await?;
     let kept = versions::versioning(&mut tx, from.0).await?;
     let standing = Standing::of(&mut tx, to).await?;
     let plain = kept == Versioning::Disabled && standing.versioning == Versioning::Disabled;
-    let moved = Ok(message("Successfully moved"));
-    // Where it is already. Of a bucket that keeps versions, an old one comes to be the current one again.
-    if from == to && (version.is_none() || plain) {
+    // Of a bucket that keeps versions, an old one comes to be the current one again.
+    if from == to && plain {
         return moved;
     }
     if plain {
         become_caller(&mut tx, &caller).await?;
         let there = sqlx::query(
-            "update storage.objects set bucket_id = $1, name = $2, updated_at = now()
+            "update storage.objects set bucket_id = $1, name = $2, version = $6, updated_at = now()
              where bucket_id = $3 and name collate \"C\" = $4 and version is not distinct from $5",
         )
         .bind(to.0)
@@ -404,17 +409,17 @@ pub async fn relocate(
         .bind(from.0)
         .bind(from.1)
         .bind(&object.version)
+        .bind(&new)
         .execute(&mut *tx)
         .await?;
         if there.rows_affected() == 0 {
             return Err(StorageError::no_object());
         }
-        storage.files.keep(&draft, to.0, to.1, object.version()).await?;
+        storage.files.keep(sent).await?;
         tx.commit().await?;
         storage.files.remove(from.0, from.1, object.version()).await;
         return moved;
     }
-    let new = Uuid::new_v4().to_string();
     let metadata = object.metadata.clone().unwrap_or_default();
     let user_metadata = object.user_metadata.as_ref();
     let contents = Contents { version: &new, metadata: &metadata, user_metadata };
@@ -445,7 +450,7 @@ pub async fn relocate(
     let one = [(from.1, object.version())];
     let doomed: (&[&str], &[_]) = if version.is_some() { (&[], &one) } else { (&[from.1], &[]) };
     let gone = versions::take(&mut tx, kept, from.0, target.owner, doomed).await?;
-    storage.files.keep(&draft, to.0, to.1, &new).await?;
+    storage.files.keep(sent).await?;
     tx.commit().await?;
     storage.discard(to, replaced).await;
     storage.clear(from.0, gone).await;
@@ -865,7 +870,6 @@ impl Storage {
         request: Request,
     ) -> Result<Response, StorageError> {
         super::s3::check_conditions(request.headers(), "", object)?;
-        let path = self.files.path(bucket, &object.name, object.version())?;
         let etag = object.etag();
         let unchanged = header(request.headers(), "if-none-match")
             .is_some_and(|seen| seen.split(',').any(|seen| seen.trim() == etag));
@@ -882,13 +886,8 @@ impl Storage {
             if let Some(range) = range {
                 bare.headers_mut().insert(header::RANGE, range.clone());
             }
-            let served = ServeFile::new(&path).oneshot(bare).await;
-            let response = served.unwrap_or_else(|never| match never {});
-            if response.status() == StatusCode::NOT_FOUND {
-                tracing::error!(path = %path.display(), "contents are missing");
-                return Err(StorageError::no_object());
-            }
-            response.map(HttpBody::new)
+            let place = (bucket, &*object.name, object.version());
+            self.files.serve(place, object.size().unwrap_or_default(), bare).await?
         };
 
         object.describe(&mut response, object.mime(), query, expires);
@@ -1024,12 +1023,13 @@ impl Storage {
     ) -> Result<Uuid, StorageError> {
         let (bucket, name) = (target.bucket, target.name);
 
+        let sent = self.files.send(draft, bucket, name, version).await?;
         let mut tx = self.begin(&Caller::service(), target.operation).await?;
         versions::lock(&mut tx, &[(bucket, name)]).await?;
         let standing = Standing::of(&mut tx, (bucket, name)).await?;
         let contents = Contents { version, metadata, user_metadata };
         let (id, replaced) = standing.write(&mut tx, target, contents).await?;
-        self.files.keep(draft, bucket, name, version).await?;
+        self.files.keep(sent).await?;
         if let Err(error) = tx.commit().await {
             // The answer may be what is missing, and not the commit. Without knowing, a file too many does no harm.
             match self.object_of(bucket, name, version).await {
@@ -1088,9 +1088,10 @@ impl Storage {
 
     /// Once the rows are gone.
     pub async fn clear(&self, bucket: &str, gone: Gone) {
-        for (name, version) in gone.files {
+        let remove = async |(name, version): (String, String)| {
             self.files.remove(bucket, &name, &version).await;
-        }
+        };
+        futures_util::stream::iter(gone.files).for_each_concurrent(REMOVED_TOGETHER, remove).await;
     }
 }
 

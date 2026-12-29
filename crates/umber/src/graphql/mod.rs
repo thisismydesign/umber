@@ -461,10 +461,6 @@ async fn answer(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let refuse = |status, code, message| {
-        let body = json!({ "code": code, "details": null, "hint": null, "message": message });
-        (status, axum::Json(body)).into_response()
-    };
     let token = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
     let token = token.and_then(|value| value.strip_prefix("Bearer ")).unwrap_or_default();
     let caller = match graphql.jwt.verify(token) {
@@ -485,18 +481,28 @@ async fn answer(
     }
 }
 
+fn refuse(status: StatusCode, code: &str, message: &str) -> Response {
+    let body = json!({ "code": code, "details": null, "hint": null, "message": message });
+    (status, axum::Json(body)).into_response()
+}
+
 /// `supabase.schema("graphql_public").rpc("graphql", …)` is another way to ask.
 pub async fn over_rpc(State(graphql): Shared, mut request: Request, next: Next) -> Response {
-    let is_reading = request.method() == Method::GET;
+    let is_reading = [Method::GET, Method::HEAD].contains(request.method());
     let profile = if is_reading { "accept-profile" } else { "content-profile" };
     let profile = request.headers().get(profile).map(HeaderValue::as_bytes);
     let mut here = request.uri().path() == "/rpc/graphql"
         && (is_reading || request.method() == Method::POST)
         && profile == Some(b"graphql_public");
     if here && is_reading {
-        let asked = asked_in(request.uri().query().unwrap_or_default());
-        here = asked.is_some();
-        *request.body_mut() = asked.unwrap_or_default().into();
+        match asked_in(request.uri().query().unwrap_or_default()) {
+            Some(Ok(asked)) => *request.body_mut() = asked.to_string().into(),
+            Some(Err(_)) => {
+                let message = "invalid input syntax for type json";
+                return refuse(StatusCode::BAD_REQUEST, "22P02", message);
+            }
+            None => here = false,
+        }
     }
     if !here {
         return next.run(request).await;
@@ -509,19 +515,20 @@ pub async fn over_rpc(State(graphql): Shared, mut request: Request, next: Next) 
 }
 
 /// The body that an address stands for, unless it has what the function does not take.
-fn asked_in(query: &str) -> Option<String> {
+fn asked_in(query: &str) -> Option<serde_json::Result<Value>> {
     let mut asked = Map::new();
     for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
         let value = match &*name {
             "query" | "operationName" => value.into(),
-            "variables" | "extensions" => {
-                serde_json::from_str(&value).unwrap_or_else(|_| value.into())
-            }
+            "variables" | "extensions" => match serde_json::from_str(&value) {
+                Ok(value) => value,
+                Err(error) => return Some(Err(error)),
+            },
             _ => return None,
         };
         asked.insert(name.into(), value);
     }
-    Some(Value::Object(asked).to_string())
+    Some(Ok(asked.into()))
 }
 
 /// As much as axum takes elsewhere.

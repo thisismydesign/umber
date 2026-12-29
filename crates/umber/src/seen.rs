@@ -64,7 +64,7 @@ impl Seen {
 
     /// Whether it was asked in a way that changes nothing.
     pub fn is_reading(&self) -> bool {
-        self.method == "GET"
+        ["GET", "HEAD"].contains(&&*self.method)
     }
 
     /// Makes the transaction the caller's, with names settled on the exposed schemas, and says what time it has. One

@@ -92,6 +92,12 @@ test("is a function of the database too", async () => {
   const change = `mutation { insertIntolistsCollection(objects: [{ title: "x" }]) { affectedCount } }`;
   assert.match((await read(change)).data.errors[0].message, /in a read-only transaction$/);
   assert.ok((await read(reads, { more: 1 })).error);
+  const broken = await read(reads, { variables: { a: 1 } });
+  assert.deepEqual([broken.status, broken.error.code], [400, "22P02"]);
+  const at = (db as any).schema("graphql_public");
+  const head = await at.rpc("graphql", { query: change }, { head: true });
+  assert.deepEqual([head.status, head.error], [200, null]);
+  assert.deepEqual((await db.from("lists").select()).data, []);
 });
 
 test("refuses what it cannot read", async () => {

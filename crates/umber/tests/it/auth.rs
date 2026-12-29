@@ -762,6 +762,12 @@ async fn asks_for_the_password_before() {
     let token = forgot["access_token"].as_str().unwrap();
     let body = json!({ "password": "the third password" });
     assert_eq!(app.me("PUT", token, body).await.status, StatusCode::OK);
+
+    // Who has none yet cannot know it.
+    app.new_user("bob@x.test").await;
+    let session = app.sign_in("bob@x.test").await;
+    app.database.run("update auth.users set encrypted_password = null").await;
+    assert_eq!(change(session["access_token"].as_str().unwrap(), None).await, refused(200, ""));
 }
 
 #[tokio::test]

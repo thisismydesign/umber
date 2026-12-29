@@ -44,10 +44,11 @@ pnpm run compat:huddle                         # two people use examples/huddle 
 pnpm run compat:studio                         # somebody uses the dashboard in a browser; screenshots in .bin/studio
 pnpm run compat:import                         # moving an application over from Supabase
 scripts/clean-machine.sh                       # the suite on a machine with PostgreSQL and the binary alone
-scripts/signoff.sh                             # what CI checks, here; signed off, so that CI skips it. Then push
+scripts/signoff.sh                             # what CI checks, here, and `scripts/ci.sh full`; signed off, so that CI skips it. Then push
 gh workflow run ci.yml                         # all of CI, whatever was signed off; now and then
 cargo publish --dry-run -p umber-backend       # what goes to crates.io
-gh workflow run full.yml                       # what no push runs: Supabase itself, the import, the release
+scripts/ci.sh full                             # Supabase itself, the import, a clean machine: what CI runs for a release only (needs Docker)
+gh workflow run full.yml                       # the same in CI, with the binaries of a release
 scripts/bench.sh                               # measures this next to Supabase, all or a part, and writes the results into the documents; see docs/benchmarks.md
 pnpm run compat supabase                       # the reference, through the Supabase CLI (needs Docker)
 COMPAT_LOGS=1 pnpm run compat <backend> compat/tests/rest.test.ts   # one file, with the servers' logs

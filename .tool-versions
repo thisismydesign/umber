@@ -2,3 +2,4 @@ nodejs   24.13.1
 npm:pnpm 11.8.0
 supabase 2.122.0
 deno     2.9.8
+postgres 18.6

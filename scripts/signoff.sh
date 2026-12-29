@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Runs what CI checks on this machine, and tells GitHub with https://github.com/basecamp/gh-signoff, so that CI skips
-# it: `scripts/signoff.sh [job…]`, then push. GitHub has to know a commit to take a word about it, hence the ref
-# `refs/signoff/head`, which is no branch and starts no CI.
+# Runs what CI checks on this machine, with what it leaves to a release, and tells GitHub with
+# https://github.com/basecamp/gh-signoff, so that CI skips it: `scripts/signoff.sh [job…]`, then push. GitHub has to
+# know a commit to take a word about it, hence the ref `refs/signoff/head`, which is no branch and starts no CI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-[ $# -gt 0 ] || set -- lint test app
+[ $# -gt 0 ] || set -- lint test app full
 clean() { [ -z "$(git status --porcelain)" ] || { echo "commit first: what is signed off is a commit" >&2; exit 1; }; }
 clean
 commit=$(git rev-parse HEAD)

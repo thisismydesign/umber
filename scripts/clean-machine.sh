@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the black-box suite against a machine that has PostgreSQL and the release binary, and nothing else:
-# the official postgres image with one file added. `scripts/clean-machine.sh [binary]`
+# the official postgres image with pgvector and one file added. `scripts/clean-machine.sh [binary]`
 set -euo pipefail
 binary=$(realpath "${1:-$(dirname "$0")/../target/release/umber}")
 cd "$(dirname "$0")/.."
@@ -22,7 +22,7 @@ docker run -d --name "$name" -p "127.0.0.1:$port:8000" -e POSTGRES_PASSWORD=post
   -e UMBER_S3_ACCESS_KEY_ID=625729a08b95bf1b7ff351a663f3a23c \
   -e UMBER_S3_SECRET_ACCESS_KEY=850181e4652dd023b7a98c58ae0d2d34bd487ee0cc3254aed6eda37307425907 \
   -e UMBER_SCHEMAS=public,pgmq_public -e UMBER_STORAGE_DIR=/var/lib/umber -e UMBER_REFRESH_REUSE_INTERVAL=1 \
-  -e UMBER_AUTH_RATE_LIMIT=0 postgres:17 -c wal_level=logical >/dev/null
+  -e UMBER_AUTH_RATE_LIMIT=0 -e UMBER_REALTIME_PERSIST=true pgvector/pgvector:pg17 -c wal_level=logical >/dev/null
 # The image's first server listens on its socket only, so an answer over TCP is the lasting one's.
 until docker exec "$name" pg_isready -q -h 127.0.0.1; do sleep 0.2; done
 docker exec "$name" umber migrate /migrations

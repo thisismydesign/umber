@@ -93,9 +93,8 @@ pub async fn one(
         return Err(invalid(json!({ "persist": ["can only be used on private channels"] })));
     }
     let kind = headers.get(header::CONTENT_TYPE).map_or(&b""[..], |kind| kind.as_bytes());
-    let json;
-    let content = if kind.starts_with(b"application/octet-stream") {
-        Content::Bytes(&body)
+    let json = if kind.starts_with(b"application/octet-stream") {
+        None
     } else if kind.starts_with(b"application/json") {
         let body = if body.is_empty() { b"{}" } else { &body[..] };
         let value: Value = serde_json::from_slice(body)
@@ -104,8 +103,7 @@ pub async fn one(
             let message = "Payload must be a JSON object";
             return Err(refuse(StatusCode::UNPROCESSABLE_ENTITY, message));
         }
-        json = value.to_string();
-        Content::Json(&json)
+        Some(value.to_string())
     } else {
         let message = "Unsupported Media Type. Use application/json or application/octet-stream";
         let body = Json(json!({ "error": message }));
@@ -115,14 +113,23 @@ pub async fn one(
     if topic.private && !realtime.lets(&caller, &topic.name, BROADCAST).await? {
         return Err(refuse(StatusCode::FORBIDDEN, "Unauthorized"));
     }
-    // It goes out either way, as with the reference. Kept first, whoever joins meanwhile does not miss it.
-    if persist && realtime.lets(&caller, &topic.name, PERSISTENCE).await? {
-        let kept = realtime.database.keep(&topic.name, &event, &content).await;
-        if let Err(error) = kept {
-            tracing::warn!(%error, topic = topic.name, "a broadcast could not be kept");
+    let keep = persist && realtime.lets(&caller, &topic.name, PERSISTENCE).await?;
+    let say = async move {
+        let content = json.as_deref().map_or(Content::Bytes(&body), Content::Json);
+        let mut transaction = None;
+        // It goes out either way, as with the reference. Kept first, whoever joins meanwhile does not miss it.
+        if keep {
+            let kept = realtime.database.keep(&topic.name, &event, &content).await;
+            transaction = kept.unwrap_or_else(|error| {
+                tracing::warn!(%error, topic = topic.name, "a broadcast could not be kept");
+                None
+            });
         }
-    }
-    realtime.hub.broadcast(&topic, None, &Payload::Broadcast(&event, content));
+        let message = Payload::Broadcast(&event, content);
+        realtime.hub.broadcast_kept(&topic, transaction, &message);
+    };
+    // Whoever asked may leave meanwhile, and what is kept is to be heard too.
+    tokio::spawn(say).await.expect("saying it does not panic");
     Ok(StatusCode::ACCEPTED)
 }
 

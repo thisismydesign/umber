@@ -243,30 +243,32 @@ impl Database {
         Ok((probes.iter().map(|probe| seen.contains(probe)).collect(), may_speak))
     }
 
-    /// Adds a broadcast to a private topic to those that can be replayed.
+    /// Adds a broadcast to a private topic to those that can be replayed, and says in which transaction.
     pub async fn keep(
         &self,
         topic: &str,
         event: &str,
         content: &Content<'_>,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<Option<u64>, sqlx::Error> {
         let (json, bytes) = match content {
             Content::Json(json) => (Some(*json), None),
             Content::Bytes(bytes) => (None, Some(*bytes)),
         };
         let mut tx = db::begin_as(&self.pool, &Caller::service()).await?;
-        sqlx::query(
+        let transaction: Option<String> = sqlx::query_scalar(
             "insert into realtime.messages
                (topic, extension, event, payload, binary_payload, private, skip_broadcast, inserted_at)
-             values ($1, 'broadcast', $2, $3::jsonb, $4, true, true, now() at time zone 'utc')",
+             values ($1, 'broadcast', $2, $3::jsonb, $4, true, true, now() at time zone 'utc')
+             returning umber_xact::text",
         )
         .bind(topic)
         .bind(event)
         .bind(json)
         .bind(bytes)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
-        tx.commit().await
+        tx.commit().await?;
+        Ok(transaction.and_then(|number| number.parse().ok()))
     }
 
     /// The last broadcasts to a private topic since a moment, in milliseconds, oldest first, and what had been committed

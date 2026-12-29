@@ -242,6 +242,11 @@ impl Hub {
         self.deliver(topic, None, "", broadcast, except);
     }
 
+    /// A broadcast that `transaction` kept, if any did. Whoever is replayed that one is not told again.
+    pub fn broadcast_kept(&self, topic: &Topic, transaction: Option<u64>, broadcast: &Payload) {
+        self.deliver(topic, transaction, "", broadcast, None);
+    }
+
     /// A broadcast that has an id because the database made it.
     pub fn announce(&self, topic: &Topic, id: Uuid, transaction: u64, broadcast: &Payload) {
         let meta = format!(r#"{{"id":"{id}"}}"#);
@@ -373,6 +378,8 @@ mod tests {
         let heard = inbox.take_waiting(&outbox);
         assert_eq!(heard[0].source, Some((member, 7)));
         assert!(heard[0].message.to_string().contains(&id.to_string()));
+        hub.broadcast_kept(&topic(), Some(8), &Payload::Json("{}"));
+        assert_eq!(inbox.take_waiting(&outbox)[0].source, Some((member, 8)));
         hub.track(&topic(), &"k".into(), member, "{}".into());
         assert_eq!(inbox.take_waiting(&outbox).len(), 1);
         hub.allow(&topic(), member, false, false);

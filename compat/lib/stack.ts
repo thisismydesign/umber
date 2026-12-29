@@ -112,7 +112,7 @@ async function healthy(name: string) {
 async function withKeptBroadcasts() {
   const enable = `insert into _realtime.feature_flags (id, name, enabled, inserted_at, updated_at)
     values (gen_random_uuid(), 'broadcast_persistence', true, now(), now())
-    on conflict (name) do nothing`;
+    on conflict (name) do update set enabled = true`;
   const psql = ["psql", "-U", "supabase_admin", "postgres", "-c", enable];
   await run("docker", ["exec", "supabase_db_umber-reference", ...psql]);
   await healthy("supabase_realtime_umber-reference");

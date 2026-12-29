@@ -59,6 +59,8 @@ const WAITING: usize = 1024;
 const QUALITY: u8 = 80;
 /// Comes to about as many bytes as imgproxy's own usual one.
 const AVIF_QUALITY: u8 = 63;
+/// Of what goes out: larger, it would keep all others waiting for seconds.
+const AVIF_PIXELS: u64 = 5_000_000;
 /// The fastest there is: somebody waits for it.
 const AVIF_SPEED: u8 = 10;
 
@@ -490,12 +492,13 @@ fn needed(file: &File, transform: &Transform, to: Format) -> Result<u32, Storage
     }
     let reader = reader(file)?;
     let format = reader.format();
-    let mut tables = 0;
+    let (mut tables, mut exif) = (0, None);
     // Bytes to a pixel: decoded, in whatever form the decoder needs beside that, and as it is worked on.
     let ((width, height), opening, clear) = match format {
         Some(ImageFormat::Gif) => (gif(file)?.dimensions(), 16, true),
         Some(ImageFormat::WebP) => {
-            let decoder = webp(file)?;
+            let mut decoder = webp(file)?;
+            exif = decoder.exif_metadata().ok().flatten();
             let (width, height) = decoder.dimensions();
             let mut contents = vec![];
             from_the_start(file)?.read_to_end(&mut contents)?;
@@ -511,7 +514,8 @@ fn needed(file: &File, transform: &Transform, to: Format) -> Result<u32, Storage
             ((width, height), each, decoder.has_alpha())
         }
         _ => {
-            let decoder = reader.into_decoder().map_err(unreadable)?;
+            let mut decoder = reader.into_decoder().map_err(unreadable)?;
+            exif = decoder.exif_metadata().ok().flatten();
             let beside = if format == Some(ImageFormat::Jpeg) { 6 } else { 4 };
             let colours = decoder.color_type();
             let each = u64::from(colours.bytes_per_pixel()) + beside;
@@ -521,21 +525,22 @@ fn needed(file: &File, transform: &Transform, to: Format) -> Result<u32, Storage
     let pixels = u64::from(width) * u64::from(height);
     let mib = |bytes: u64| ((size + BESIDE + bytes) >> 20) as u32 + 1;
     let opened = mib(opening * pixels);
+    let (width, height) = if lies(turn(exif)) { (height, width) } else { (width, height) };
     let out = transform.plan(width.max(1), height.max(1)).size;
+    let out = u64::from(out.0) * u64::from(out.1);
     let each = match (to, clear) {
         (Format::Avif, _) => TO_AVIF,
         (Format::Webp, true) => TO_CLEAR_WEBP,
         (Format::Webp, false) => TO_WEBP,
         _ => TO_OTHERS,
     };
-    let written = mib(each * u64::from(out.0) * u64::from(out.1));
+    let written = mib(each * out);
     match pixels {
         // JPEG may leave its height for later.
         0 => Err(unreadable(())),
         pixels if pixels > MAX_PIXELS || opened > MEMORY => Err(too_large("resolution")),
         pixels if mib(opening * pixels + tables) > MEMORY => Err(too_large("file")),
-        // As AVIF it would keep all others waiting for seconds.
-        _ if to == Format::Avif && written > MEMORY / 2 => {
+        _ if to == Format::Avif && out > AVIF_PIXELS => {
             Err(StorageError::image("The image is too large to be written as AVIF"))
         }
         // To write a large one as WebP may take more than there is. It is let through on its own.
@@ -581,6 +586,20 @@ fn packed(webp: &[u8], clear: bool) -> u64 {
         u64::from(said).min((webp.len() - at - 8) as u64)
     });
     long.max().unwrap_or(0)
+}
+
+/// What makes an image upright.
+fn turn(exif: Option<Vec<u8>>) -> Orientation {
+    let exif = exif.unwrap_or_default();
+    // Some writers keep the name JPEG gives the block in formats that have no use for it.
+    let exif = exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif);
+    Orientation::from_exif_chunk(exif).unwrap_or(Orientation::NoTransforms)
+}
+
+/// Whether turning it makes its sides change places.
+fn lies(turn: Orientation) -> bool {
+    use Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    matches!(turn, Rotate90 | Rotate90FlipH | Rotate270 | Rotate270FlipH)
 }
 
 fn render(file: &File, transform: &Transform, to: Format) -> Result<Rendered, StorageError> {
@@ -638,20 +657,14 @@ impl Source {
     /// At its new size, upright and in sRGB.
     fn picture(self, transform: &Transform) -> Result<Picture, StorageError> {
         let Self { image, exif, profile } = self;
-        let exif = exif.unwrap_or_default();
-        // Some writers keep the name JPEG gives the block in formats that have no use for it.
-        let exif = exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif);
-        let upright = Orientation::from_exif_chunk(exif).unwrap_or(Orientation::NoTransforms);
-        // What turning it will do: its sides change places, and what was at one end comes to be at the other.
-        let (on_its_side, mirrored) = match upright {
-            Orientation::NoTransforms => (false, (false, false)),
-            Orientation::FlipHorizontal => (false, (true, false)),
-            Orientation::FlipVertical => (false, (false, true)),
-            Orientation::Rotate180 => (false, (true, true)),
-            Orientation::Rotate90FlipH => (true, (false, false)),
-            Orientation::Rotate90 => (true, (true, false)),
-            Orientation::Rotate270 => (true, (false, true)),
-            Orientation::Rotate270FlipH => (true, (true, true)),
+        let upright = turn(exif);
+        let on_its_side = lies(upright);
+        // What was at one end comes to be at the other.
+        let mirrored = match upright {
+            Orientation::NoTransforms | Orientation::Rotate90FlipH => (false, false),
+            Orientation::FlipHorizontal | Orientation::Rotate90 => (true, false),
+            Orientation::FlipVertical | Orientation::Rotate270 => (false, true),
+            Orientation::Rotate180 | Orientation::Rotate270FlipH => (true, true),
         };
         let turned = |(a, b)| if on_its_side { (b, a) } else { (a, b) };
         let (width, height) = turned((image.width(), image.height()));
@@ -947,6 +960,16 @@ mod tests {
         let needed = |to| super::needed(&file(bytes.get_ref()), &Transform::default(), to);
         assert_eq!(needed(Format::Webp), Ok(MEMORY));
         assert!(needed(Format::Avif).is_err());
+
+        // On its side: 3000 by 1125 as it lies, and 3000 by 8000 upright.
+        let tag = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let (whole, mut bytes) = (Transform::default(), vec![]);
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        encoder.set_exif_metadata(tag.to_vec()).unwrap();
+        let grey = vec![0; 8000 * 3000];
+        encoder.write_image(&grey, 8000, 3000, image::ExtendedColorType::L8).unwrap();
+        assert!(super::needed(&file(&bytes), &whole, Format::Avif).is_err());
+        assert_eq!(super::needed(&file(&bytes), &whole, Format::Webp), Ok(MEMORY));
     }
 
     #[test]

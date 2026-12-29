@@ -198,7 +198,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - On a database that storage-api made, `storage.search`, `search_v2`, `get_size_by_bucket` and whether rows may be deleted in SQL stay as its version left them.
 - `storage.search` and `search_v2` take `%` and `_` in a prefix for what they are; there are no versions to include.
 - The roles `supabase_read_only_user`, `supabase_etl_admin`, `supabase_privileged_role` and `pgbouncer` are there to be named in migrations. They cannot log in and have no rights of their own.
-- AVIF, TIFF and HEIC images cannot be transformed. `format=avif` makes AVIF of others up to 5 megapixels, and of a moving GIF its first frame. SVG goes out as it is; Supabase draws it when asked for WebP.
+- AVIF, TIFF and HEIC images cannot be transformed. `format=avif` makes AVIF of others, up to 5 megapixels as they go out, and of a moving GIF its first frame. SVG goes out as it is; Supabase draws it when asked for WebP.
 - A transformed GIF that moves stays a GIF for callers that take WebP, up to its 60th frame. Of a moving WebP or PNG the first frame is left.
 - `resize=fill` with one side keeps the other as it is. The local stack makes it a sliver, `1x99` for `width=60` of 301 by 99.
 - Transformed images are answered with `Vary: Accept`.

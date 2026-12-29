@@ -268,6 +268,7 @@ async function startUmber(backend: Backend, options: Options): Promise<Stack> {
         UMBER_S3_SECRET_ACCESS_KEY: S3_KEY.secretAccessKey,
         UMBER_REFRESH_REUSE_INTERVAL: "1",
         UMBER_AUTH_RATE_LIMIT: "0",
+        UMBER_REALTIME_PERSIST: "true",
         ...(options.functions && {
           UMBER_FUNCTIONS_DIR: options.functions,
           UMBER_DENO: deno(),

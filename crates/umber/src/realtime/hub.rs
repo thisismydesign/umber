@@ -296,10 +296,16 @@ impl Hub {
     }
 
     /// A broadcast that `transaction` kept, if any did. Whoever is replayed that one is not told again.
-    pub fn broadcast_kept(&self, topic: &Topic, transaction: Option<u64>, broadcast: &Payload) {
+    pub fn broadcast_kept(
+        &self,
+        topic: &Topic,
+        transaction: Option<u64>,
+        except: Option<Member>,
+        broadcast: &Payload,
+    ) {
         let rooms = self.rooms();
         self.share(|| Word::broadcast(topic, transaction, broadcast));
-        deliver(&rooms, topic, transaction, "", broadcast, None);
+        deliver(&rooms, topic, transaction, "", broadcast, except);
     }
 
     /// A broadcast that has an id because the database made it, which tells each server itself.
@@ -506,7 +512,7 @@ mod tests {
         let heard = inbox.take_waiting(&outbox);
         assert_eq!(heard[0].source, Some((member, 7)));
         assert!(heard[0].message.to_string().contains(&id.to_string()));
-        hub.broadcast_kept(&topic(), Some(8), &Payload::Json("{}"));
+        hub.broadcast_kept(&topic(), Some(8), None, &Payload::Json("{}"));
         assert_eq!(inbox.take_waiting(&outbox)[0].source, Some((member, 8)));
         hub.track(&topic(), &"k".into(), member, "{}".into());
         assert_eq!(inbox.take_waiting(&outbox).len(), 1);

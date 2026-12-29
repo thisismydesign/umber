@@ -698,6 +698,43 @@ async fn keeps_what_it_is_asked_to() {
 }
 
 #[tokio::test]
+async fn keeps_what_is_said_over_a_socket_where_that_is_on() {
+    let kept = "select jsonb_agg(jsonb_build_array(topic, event, payload) order by inserted_at)
+        from realtime.messages";
+    let said = |n: &str| json!({ "event": "e", "payload": { "n": n } });
+    let join = json!({ "broadcast": { "ack": true, "self": true } });
+    let (persists, does_not) = ("realtime:may:bBK:1", "realtime:may:bB:1");
+    for is_on in [true, false] {
+        let (database, url, ada) = private(|config| config.realtime_persist = is_on).await;
+        let mut client = Client::connect(&url).await;
+        for topic in [persists, does_not, "realtime:open to all"] {
+            let mut config = join.clone();
+            config["private"] = json!(topic != "realtime:open to all");
+            let join = json!({ "config": config, "access_token": sign(ada.clone()) });
+            assert_eq!(client.ask(topic, "phx_join", join).await["status"], "ok");
+            // PostgreSQL has no such character. It still goes out, as does what has no event.
+            for message in [said("1"), said("\0"), json!({ "n": 1 })] {
+                client.say(json!(["1", "9", topic, "broadcast", message])).await;
+                let answer = client.hear().await[4]["response"].clone();
+                assert_eq!(client.hear().await[4], message);
+                let is_kept = is_on && topic == persists && message == said("1");
+                assert_eq!(answer["id"].is_string(), is_kept, "{topic} {message}");
+            }
+        }
+        let expected = is_on.then(|| json!([["may:bBK:1", "e", { "n": "1" }]]));
+        assert_eq!(database.scalar(kept).await, json!(expected));
+        let length = u8::try_from(persists.len()).unwrap();
+        let push = [&[3, 1, 1, length, 1, 0, 0][..], b"19", persists.as_bytes(), b"babc"].concat();
+        client.0.send(Message::Binary(push.into())).await.unwrap();
+        client.next().await;
+        client.next().await;
+        let bytes =
+            "select encode(binary_payload, 'escape') from realtime.messages where event = 'b'";
+        assert_eq!(database.scalar(bytes).await, json!(is_on.then_some("abc")));
+    }
+}
+
+#[tokio::test]
 async fn says_when_the_database_does_not_answer() {
     let (database, url, ada) = private(|_| {}).await;
     let topic = "realtime:may:bBpP:1";

@@ -18,9 +18,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::changes::{self, Asker, Changes, Problem, Watch, Watcher, Watching};
-use super::database::{BROADCAST, Database, PRESENCE, Snapshot, Stored, Unavailable};
+use super::database::{BROADCAST, Database, PERSISTENCE, PRESENCE, Snapshot, Stored, Unavailable};
 use super::feed::Feed;
-use super::frames::{Frame, Payload, pieces};
+use super::frames::{Content, Frame, Payload, pieces};
 use super::hub::{Hub, Inbox, Listener, Member, Outbox, Queued, Topic};
 use super::rate::Allowance;
 use super::{Refusal, verify};
@@ -67,6 +67,8 @@ pub struct Connection {
     pub outbox: Arc<Outbox>,
     /// Messages a second; 0 is no limit.
     pub max_events: u32,
+    /// Broadcasts are kept where a policy allows it.
+    pub persists: bool,
 }
 
 /// Whose token a channel uses; channels that joined with the same share it.
@@ -84,6 +86,8 @@ struct Rights {
     presence: Option<bool>,
     broadcast: Option<bool>,
     be_present: Option<bool>,
+    /// Its broadcasts are kept.
+    persist: Option<bool>,
 }
 
 impl Rights {
@@ -92,6 +96,7 @@ impl Rights {
         presence: Some(true),
         broadcast: Some(true),
         be_present: Some(true),
+        persist: Some(false),
     };
 
     fn sees_presence(&self) -> bool {
@@ -317,6 +322,7 @@ impl Connection {
             presence: hears.get(1).copied(),
             broadcast: None,
             be_present: None,
+            persist: (!self.persists).then_some(false),
         })
     }
 
@@ -741,6 +747,33 @@ impl Session {
         Ok(channel.rights.broadcast == Some(true))
     }
 
+    /// Keeps a broadcast where that is to be, before it goes out: then whoever joins meanwhile does not miss it.
+    async fn keep(&mut self, topic: &str, broadcast: &Payload<'_>) -> Option<(Uuid, Option<u64>)> {
+        #[derive(Deserialize)]
+        struct Whole<'a> {
+            event: String,
+            #[serde(borrow)]
+            payload: &'a RawValue,
+        }
+        let channel = self.channels.get_mut(topic)?;
+        let (database, name) = (&self.connection.database, &channel.topic.name);
+        if channel.rights.persist.is_none() {
+            let caller = &channel.identity.caller;
+            let asked = database.allows(caller, name, &[], Some(PERSISTENCE)).await;
+            channel.rights.persist = asked.ok().map(|(_, may)| may);
+        }
+        channel.rights.persist.filter(|may| *may)?;
+        match broadcast {
+            Payload::Broadcast(event, content) => {
+                database.keep_if_it_can(name, event, content).await
+            }
+            Payload::Json(whole) => {
+                let Whole { event, payload } = serde_json::from_str(whole).ok()?;
+                database.keep_if_it_can(name, &event, &Content::Json(payload.get())).await
+            }
+        }
+    }
+
     /// Whether the client may be present. Then it also begins to see who is, if it may.
     async fn may_be_present(&mut self, topic: &str) -> Result<bool, Unavailable> {
         let Some(channel) = self.channels.get_mut(topic) else { return Ok(false) };
@@ -781,14 +814,18 @@ impl Session {
                 let (ack, room) = (channel.ack, channel.topic.clone());
                 let (status, response) = match self.may_broadcast(topic).await {
                     Ok(true) => {
-                        self.connection.hub.broadcast(&room, except, broadcast);
-                        ("ok", "{}")
+                        let (id, transaction) = self.keep(topic, broadcast).await.unzip();
+                        let hub = &self.connection.hub;
+                        hub.broadcast_kept(&room, transaction.flatten(), except, broadcast);
+                        ("ok", id.map_or("{}".into(), |id| json!({ "id": id }).to_string()))
                     }
-                    Ok(false) => ("error", r#"{"error":"unauthorized"}"#),
-                    Err(Unavailable) => ("error", r#"{"error":"unable_to_connect_to_project"}"#),
+                    Ok(false) => ("error", r#"{"error":"unauthorized"}"#.into()),
+                    Err(Unavailable) => {
+                        ("error", r#"{"error":"unable_to_connect_to_project"}"#.into())
+                    }
                 };
                 if ack {
-                    self.reply(frame, status, response);
+                    self.reply(frame, status, &response);
                 }
             }
             ("presence", Payload::Json(payload)) => self.be_present(frame, payload, now).await,
@@ -898,6 +935,7 @@ mod tests {
             jwt,
             outbox,
             max_events: 100,
+            persists: false,
         }
     }
 

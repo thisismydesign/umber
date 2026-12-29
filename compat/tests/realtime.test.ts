@@ -408,6 +408,37 @@ describe("private channels", () => {
     await Promise.all([again.channel.unsubscribe(), nothing.channel.unsubscribe()]);
   });
 
+  test("keep what is said in them, where a policy lets them", async () => {
+    const token = (await db.auth.getSession()).data.session!.access_token;
+    const { say, next, socket } = await raw();
+    let asked = 0;
+    const tell = async (at: string, event: string, payload: object) => {
+      const reference = String(++asked);
+      say("1", reference, `realtime:${at}`, event, payload);
+      const [, answered, , , { status, response }] = await next();
+      assert.deepEqual([answered, status], [reference, "ok"]);
+      return response;
+    };
+    const [name, other] = [topic("bBK"), topic("bB")];
+    const config = { private: true, broadcast: { ack: true } };
+    const said = (n: number) => ({ type: "broadcast", event: "e", payload: { n } });
+    for (const at of [name, other]) await tell(at, "phx_join", { config, access_token: token });
+    const { id } = await tell(name, "broadcast", said(1));
+    assert.match(id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(await tell(name, "broadcast", { type: "broadcast", event: "e" }), {});
+    assert.deepEqual(await tell(other, "broadcast", said(2)), {});
+    socket.close();
+
+    const replay = { broadcast: { replay: { since: Date.now() - 60_000 } } };
+    const again = await ready(db, name, replay);
+    const first = await again.next();
+    assert.deepEqual(
+      [first.event, first.payload, first.meta],
+      ["e", { n: 1 }, { id, replayed: true }],
+    );
+    await again.channel.unsubscribe();
+  });
+
   test("shut out whom a new token no longer lets in", async () => {
     const other = await newUser();
     const token = (await db.auth.getSession()).data.session!.access_token;

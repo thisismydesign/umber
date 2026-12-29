@@ -119,14 +119,11 @@ pub async fn one(
         let mut transaction = None;
         // It goes out either way, as with the reference. Kept first, whoever joins meanwhile does not miss it.
         if keep {
-            let kept = realtime.database.keep(&topic.name, &event, &content).await;
-            transaction = kept.unwrap_or_else(|error| {
-                tracing::warn!(%error, topic = topic.name, "a broadcast could not be kept");
-                None
-            });
+            let kept = realtime.database.keep_if_it_can(&topic.name, &event, &content).await;
+            transaction = kept.and_then(|(_, transaction)| transaction);
         }
         let message = Payload::Broadcast(&event, content);
-        realtime.hub.broadcast_kept(&topic, transaction, &message);
+        realtime.hub.broadcast_kept(&topic, transaction, None, &message);
     };
     // Whoever asked may leave meanwhile, and what is kept is to be heard too.
     tokio::spawn(say).await.expect("saying it does not panic");

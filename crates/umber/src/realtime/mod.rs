@@ -66,6 +66,7 @@ pub struct Realtime {
     allowances: Allowances,
     max_events: u32,
     max_message_size: usize,
+    persists: bool,
 }
 
 type Shared = State<Arc<Realtime>>;
@@ -174,6 +175,7 @@ impl Realtime {
             allowances: Allowances::default(),
             max_events: config.realtime_max_events,
             max_message_size: max_size,
+            persists: config.realtime_persist,
         }
     }
 
@@ -237,6 +239,7 @@ async fn connect(
         token: bearer(request.headers()).to_owned(),
         outbox: Arc::new(outbox),
         max_events: realtime.max_events,
+        persists: realtime.persists,
     };
     let config = WebSocketConfig::default()
         .read_buffer_size(BUFFER)

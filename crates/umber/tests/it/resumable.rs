@@ -514,6 +514,48 @@ async fn hears_at_the_end_how_long_a_file_is() {
     assert_eq!((done.header("upload-offset"), done.header("tus-complete")), ("7", "1"));
     let read = app.call("GET", "/storage/v1/object/open/a").key(SECRET_KEY).send().await;
     assert_eq!(read.bytes, b"one two");
+
+    let place = begin("b").await;
+    let server = Server::on(&app, limited);
+    app.database
+        .run(
+            "create function public.fail() returns trigger language plpgsql as $$ begin raise 'late'; end $$;
+             create constraint trigger late after insert on storage.objects deferrable initially deferred
+               for each row execute function public.fail();",
+        )
+        .await;
+    assert_eq!(piece(&server, &place, "0", "", "gone").await.header("upload-offset"), "4");
+    assert_eq!(piece(&server, &place, "4", "4", "").await.status.as_u16(), 500);
+    app.database.run("drop trigger late on storage.objects").await;
+    // It has nothing left to send but the length, after a restart too.
+    let again = Server::on(&app, limited);
+    for server in [&server, &again] {
+        let head = server.ask("HEAD", &place, &[key], "").await;
+        let said = ["upload-offset", "upload-defer-length", "upload-length"];
+        assert_eq!(said.map(|name| head.header(name)), ["4", "1", ""]);
+    }
+    assert_eq!(piece(&again, &place, "4", "4", "").await.header("tus-complete"), "1");
+}
+
+#[tokio::test]
+async fn gives_back_the_room_of_what_it_refuses() {
+    let app = App::start().await;
+    let limit = "update storage.buckets set file_size_limit = 786432 where id = 'open'";
+    app.database.run(limit).await;
+    // A quarter is for the secret key.
+    let server = Server::on(&app, |config| config.resumable_limit = 4 * MIB);
+    let send = async |name, size: u64| {
+        let about = said(&[("bucketName", "open"), ("objectName", name)]);
+        let key = ("apikey", SECRET_KEY);
+        let headers = [key, ("upload-metadata", &*about), ("upload-defer-length", "1")];
+        let made = server.ask("POST", RESUMABLE, &headers, "").await;
+        let contents = ("content-type", "application/offset+octet-stream");
+        let chunks = (0..size / 65536).map(|_| Ok::<_, String>(Bytes::from(vec![7; 65536])));
+        let body = Body::from_stream(stream::iter(chunks.collect::<Vec<_>>()));
+        let headers = [key, contents, ("upload-offset", "0")];
+        server.ask("PATCH", made.header("location"), &headers, body).await.status.as_u16()
+    };
+    assert_eq!((send("a", MIB).await, send("b", MIB / 2).await), (413, 204));
 }
 
 #[tokio::test]

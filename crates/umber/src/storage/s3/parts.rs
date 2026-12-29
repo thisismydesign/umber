@@ -119,6 +119,7 @@ impl Storage {
             name: name.into(),
             // Nobody knows yet; where there is no room at all, that is too much.
             length: Some(1),
+            late_length: None,
             pool,
             who,
             since: Utc::now().timestamp(),

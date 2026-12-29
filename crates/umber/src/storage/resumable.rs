@@ -301,7 +301,18 @@ async fn create(State(storage): Shared, request: Request) -> Result<Response, Re
 
     let writer = Writer::of(&storage, &mut parts, &bucket, &name).await?;
     let (pool, who, since) = (writer.pool, writer.who.clone(), Utc::now().timestamp());
-    let info = Info { bucket, name, length, pool, who, since, object: None, parts: false, robots };
+    let info = Info {
+        bucket,
+        name,
+        length,
+        late_length: None,
+        pool,
+        who,
+        since,
+        object: None,
+        parts: false,
+        robots,
+    };
     let rules = storage.may_write(&writer, &info, &metadata, CREATE).await?;
     if length > Some(rules.size_limit(storage.file_size_limit)) {
         return Err(Refusal::too_large());
@@ -366,10 +377,10 @@ async fn status(
         Found::UnderWay(upload) => {
             let metadata = storage.uploads.metadata(upload.id).await?;
             let metadata = HeaderValue::from_str(&metadata).expect("it was a header");
-            let offset = storage.uploads.received(&upload).await.into();
-            let mut answer = [(OFFSET, offset), (METADATA, metadata)].into_response();
+            let (offset, length) = storage.uploads.received(&upload).await;
+            let mut answer = [(OFFSET, offset.into()), (METADATA, metadata)].into_response();
             storage.tell_expiry(&upload, &mut answer);
-            (answer, upload.length())
+            (answer, length)
         }
     };
     *answer.status_mut() = StatusCode::OK;
@@ -405,7 +416,7 @@ async fn append(
         // Somebody else sent the last piece meanwhile, or gave it up.
         return Ok(done(upload.id, &*storage.uploads.finished(upload.id)?));
     };
-    if storage.uploads.received(&upload).await != offset {
+    if storage.uploads.received(&upload).await.0 != offset {
         return Err(Refusal::new(StatusCode::CONFLICT, "Upload-Offset conflict\n"));
     }
     // Whoever did not hear that it was noted says it again.

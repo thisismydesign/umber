@@ -77,6 +77,9 @@ pub struct Info {
     pub name: String,
     /// Unless it is said later.
     pub length: Option<u64>,
+    /// Said later.
+    #[serde(default)]
+    pub late_length: Option<u64>,
     pub pool: Pool,
     pub who: String,
     /// Unix seconds: when it started, or became an object.
@@ -161,8 +164,8 @@ impl Upload {
     fn new(id: Uuid, info: Info, arrived: u64, moved: i64, numbers: HashSet<u16>) -> Arc<Self> {
         Arc::new(Self {
             id,
+            late_length: info.late_length.map(OnceLock::from).unwrap_or_default(),
             info,
-            late_length: OnceLock::new(),
             turn: Arc::default(),
             numbers: tokio::sync::Mutex::new(numbers),
             asked: watch::Sender::new(0),
@@ -385,20 +388,24 @@ impl Uploads {
             && upload.length() == Some(self.size(upload).await)
     }
 
-    /// How much there is. Whole but not yet an object, it lacks its last byte: sending that again is what makes a
-    /// client ask again for what went wrong at the end.
-    pub async fn received(&self, upload: &Upload) -> u64 {
-        let size = self.size(upload).await;
-        upload.length().map_or(size, |length| size.min(length.saturating_sub(1)))
+    /// How much there is, and of how much. Whole but not yet an object, it lacks something, for the client to ask again
+    /// for what went wrong at the end: its last byte, or if the length came late, that. By then a client that sends as it
+    /// reads has no byte left to send.
+    pub async fn received(&self, upload: &Upload) -> (u64, Option<u64>) {
+        let (size, length) = (self.size(upload).await, upload.length());
+        match upload.info.length {
+            Some(length) => (size.min(length.saturating_sub(1)), Some(length)),
+            None => (size, length.filter(|length| *length != size)),
+        }
     }
 
     /// Notes how long an upload is that did not say so when it began.
     pub async fn declare(&self, upload: &Upload, length: u64) -> Result<(), Refusal> {
         let metadata = self.metadata(upload.id).await?;
-        let info = Info { length: Some(length), ..upload.info.clone() };
-        self.write(upload.id, info, metadata).await?;
+        // First, as whoever asks may be gone before it is written, and what is written holds after a restart.
         upload.late_length.get_or_init(|| length);
-        Ok(())
+        let info = Info { late_length: Some(length), ..upload.info.clone() };
+        Ok(self.write(upload.id, info, metadata).await?)
     }
 
     /// The most an upload may take, if nothing else limits it.
@@ -443,6 +450,7 @@ impl Uploads {
             if reaches > most {
                 file.flush().await?;
                 file.set_len(offset).await?;
+                reached = offset;
                 break Err(Refusal::past(upload));
             }
             // Somebody who sends a byte now and then would hold it past its time.
@@ -664,6 +672,7 @@ mod tests {
     fn info(who: &str, length: u64) -> Info {
         Info {
             robots: None,
+            late_length: None,
             bucket: "bucket".into(),
             name: "name".into(),
             length: Some(length),
@@ -695,7 +704,7 @@ mod tests {
         let said = stream::iter([Ok::<_, String>("abc")]).chain(stream::pending());
         let silent = uploads.append(&upload, &mut turn, (0, LARGE), Body::from_stream(said)).await;
         assert_eq!(silent.unwrap_err(), Refusal::silent());
-        assert_eq!(uploads.received(&upload).await, 3);
+        assert_eq!(uploads.received(&upload).await.0, 3);
     }
 
     #[tokio::test]
@@ -812,7 +821,7 @@ mod tests {
         file.set_modified(then).unwrap();
         let again = Uploads::new(root.path(), 86400, LARGE);
         let upload = again.known().under_way[&upload.id].clone();
-        assert_eq!((upload.taken.load(Relaxed), again.received(&upload).await), (5, 5));
+        assert_eq!((upload.taken.load(Relaxed), again.received(&upload).await.0), (5, 5));
         assert!(upload.idle_for(FORSAKEN) && !upload.idle_for(FORSAKEN + 60));
     }
 

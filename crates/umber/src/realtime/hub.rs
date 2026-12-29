@@ -9,13 +9,17 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::frames::{Payload, Protocol};
+use super::frames::{Content, Payload, Protocol};
+use super::peers::{Share, Word};
 
 /// What a message costs beside its contents, so that many small ones count too.
 const OVERHEAD: usize = 64;
@@ -78,7 +82,7 @@ fn size(queued: &Queued) -> usize {
 }
 
 /// A name means two topics: only policies let anyone into the private one.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Topic {
     pub private: bool,
     pub name: String,
@@ -99,6 +103,8 @@ pub struct Hub {
     members: AtomicU64,
     /// Bytes of presence in a topic: everyone who joins is told all of it.
     max_presence: usize,
+    /// On the way to other servers on the database, if there may be any.
+    share: Option<Arc<Share>>,
 }
 
 #[derive(Default)]
@@ -115,7 +121,11 @@ pub struct Listener {
     pub presence: bool,
 }
 
-struct Present {
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Present {
+    /// None for this server's own.
+    #[serde(skip)]
+    server: Option<u64>,
     member: Member,
     /// Names this state of theirs, so that clients can tell it from the one before.
     reference: String,
@@ -125,6 +135,10 @@ struct Present {
 }
 
 impl Present {
+    fn is_of(&self, server: Option<u64>, member: Member) -> bool {
+        (self.server, self.member) == (server, member)
+    }
+
     /// About as long as it is when written.
     fn size(&self, key: &str) -> usize {
         OVERHEAD + key.len() + self.payload.len()
@@ -192,20 +206,50 @@ impl Room {
         );
     }
 
-    fn untrack(&mut self, topic: &Topic, key: &String, member: Member) {
-        let Some(metas) = self.present.get_mut(key) else { return };
-        let Some(at) = metas.iter().position(|one| one.member == member) else { return };
+    /// Puts a state in the place of the one its member had.
+    fn track(&mut self, topic: &Topic, key: &String, now: Present) {
+        let metas = self.present.entry(key.clone()).or_default();
+        let before = metas.iter().position(|one| one.is_of(now.server, now.member));
+        let left = before.map(|at| metas.remove(at));
+        metas.push(now);
+        let joined = &self.present[key];
+        self.deliver_change(topic, key, left.as_slice(), &joined[joined.len() - 1..]);
+    }
+
+    /// Whether there was a state.
+    fn untrack(
+        &mut self,
+        topic: &Topic,
+        key: &String,
+        server: Option<u64>,
+        member: Member,
+    ) -> bool {
+        let Some(metas) = self.present.get_mut(key) else { return false };
+        let at = metas.iter().position(|one| one.is_of(server, member));
+        let Some(at) = at else { return false };
         let left = metas.swap_remove(at);
         if metas.is_empty() {
             self.present.remove(key);
         }
         self.deliver_change(topic, key, &[left], &[]);
+        true
+    }
+
+    fn is_empty(&self) -> bool {
+        self.members.is_empty() && self.present.is_empty()
     }
 }
 
 impl Hub {
-    pub fn new(max_presence: usize) -> Self {
-        Self { rooms: Mutex::default(), members: AtomicU64::new(0), max_presence }
+    pub fn new(max_presence: usize, share: Option<Arc<Share>>) -> Self {
+        Self { rooms: Mutex::default(), members: AtomicU64::new(0), max_presence, share }
+    }
+
+    /// Tells the other servers. Only while the rooms are held, so that they hear of each in its order.
+    fn share(&self, word: impl FnOnce() -> Word) {
+        if let Some(share) = &self.share {
+            share.put(&word());
+        }
     }
 
     fn rooms(&self) -> MutexGuard<'_, HashMap<Topic, Room>> {
@@ -232,42 +276,95 @@ impl Hub {
         let mut rooms = self.rooms();
         let Some(room) = rooms.get_mut(topic) else { return };
         room.members.remove(&member);
-        room.untrack(topic, key, member);
-        if room.members.is_empty() {
+        self.untrack_in(room, topic, key, member);
+        if room.is_empty() {
             rooms.remove(topic);
         }
     }
 
+    fn untrack_in(&self, room: &mut Room, topic: &Topic, key: &String, member: Member) {
+        if room.untrack(topic, key, None, member) {
+            self.share(|| Word::Untrack { topic: topic.clone(), key: key.clone(), member });
+        }
+    }
+
     pub fn broadcast(&self, topic: &Topic, except: Option<Member>, broadcast: &Payload) {
-        self.deliver(topic, None, "", broadcast, except);
+        let rooms = self.rooms();
+        self.share(|| Word::broadcast(topic, None, broadcast));
+        deliver(&rooms, topic, None, "", broadcast, except);
     }
 
     /// A broadcast that `transaction` kept, if any did. Whoever is replayed that one is not told again.
     pub fn broadcast_kept(&self, topic: &Topic, transaction: Option<u64>, broadcast: &Payload) {
-        self.deliver(topic, transaction, "", broadcast, None);
+        let rooms = self.rooms();
+        self.share(|| Word::broadcast(topic, transaction, broadcast));
+        deliver(&rooms, topic, transaction, "", broadcast, None);
     }
 
-    /// A broadcast that has an id because the database made it.
+    /// A broadcast that has an id because the database made it, which tells each server itself.
     pub fn announce(&self, topic: &Topic, id: Uuid, transaction: u64, broadcast: &Payload) {
         let meta = format!(r#"{{"id":"{id}"}}"#);
-        self.deliver(topic, Some(transaction), &meta, broadcast, None);
+        deliver(&self.rooms(), topic, Some(transaction), &meta, broadcast, None);
     }
 
-    fn deliver(
-        &self,
-        topic: &Topic,
-        transaction: Option<u64>,
-        meta: &str,
-        broadcast: &Payload,
-        except: Option<Member>,
-    ) {
-        if let Some(room) = self.rooms().get(topic) {
-            let name = topic.on_the_wire();
-            room.deliver(
-                transaction,
-                |member, listener| listener.broadcasts && Some(member) != except,
-                |protocol| protocol.delivery(&name, broadcast, meta),
-            );
+    /// Tells the other servers who is present with this one.
+    pub fn tell_all(&self, ask: bool) {
+        let rooms = self.rooms();
+        let present = |(topic, room): (&Topic, &Room)| {
+            let metas =
+                room.present.iter().flat_map(|(key, all)| all.iter().map(move |m| (key, m)));
+            let own = metas.filter(|(_, one)| one.server.is_none());
+            own.map(|(key, one)| (topic.clone(), key.clone(), one.clone())).collect::<Vec<_>>()
+        };
+        self.share(|| Word::All { present: rooms.iter().flat_map(present).collect(), ask });
+    }
+
+    /// Makes `present` all who are present with another server.
+    pub fn replace(&self, server: u64, present: Vec<(Topic, String, Present)>) {
+        let mut rooms = self.rooms();
+        let mut gone = HashMap::new();
+        for (topic, room) in rooms.iter() {
+            for (key, metas) in &room.present {
+                for one in metas.iter().filter(|one| one.server == Some(server)) {
+                    let place = (topic.clone(), key.clone(), one.member);
+                    gone.insert(place, one.reference.clone());
+                }
+            }
+        }
+        for (topic, key, one) in present {
+            let place = (topic, key, one.member);
+            if gone.remove(&place).as_ref() != Some(&one.reference) {
+                let (topic, key, _) = place;
+                let now = Present { server: Some(server), ..one };
+                rooms.entry(topic.clone()).or_default().track(&topic, &key, now);
+            }
+        }
+        for (topic, key, member) in gone.into_keys() {
+            leave_elsewhere(&mut rooms, server, &topic, &key, member);
+        }
+    }
+
+    /// What another server says one thing at a time.
+    pub fn hear(&self, server: u64, word: Word) {
+        let mut rooms = self.rooms();
+        match word {
+            Word::Track { topic, key, now } => {
+                let now = Present { server: Some(server), ..now };
+                rooms.entry(topic.clone()).or_default().track(&topic, &key, now);
+            }
+            Word::Untrack { topic, key, member } => {
+                leave_elsewhere(&mut rooms, server, &topic, &key, member);
+            }
+            Word::Broadcast { topic, transaction, event, json, bytes } => {
+                let bytes = bytes.and_then(|text| STANDARD.decode(text).ok()).unwrap_or_default();
+                let content = json.as_deref().map_or(Content::Bytes(&bytes), Content::Json);
+                let payload = match (&event, &json) {
+                    (None, Some(whole)) => Payload::Json(whole),
+                    _ => Payload::Broadcast(event.as_deref().unwrap_or_default(), content),
+                };
+                deliver(&rooms, &topic, transaction, "", &payload, None);
+            }
+            Word::Here | Word::All { .. } => {}
         }
     }
 
@@ -300,40 +397,70 @@ impl Hub {
         let mut rooms = self.rooms();
         let Some(room) = rooms.get_mut(topic) else { return true };
         let mut now = Present {
+            server: None,
             member,
             reference: format!("{:016x}", rand::random::<u64>()),
             previous: None,
             payload: payload.into(),
         };
         let all = room.present.iter().flat_map(|(key, metas)| metas.iter().map(move |m| (key, m)));
-        let others = all.filter(|(_, one)| one.member != member);
+        let others = all.filter(|(_, one)| !one.is_of(None, member));
         let held: usize = others.map(|(key, one)| one.size(key)).sum();
         if held + now.size(key) > self.max_presence {
             return false;
         }
-        let metas = room.present.entry(key.clone()).or_default();
-        let before = metas.iter().position(|one| one.member == member);
-        if before.is_some_and(|at| metas[at].payload == now.payload) {
+        let mut metas = room.present.get(key).into_iter().flatten();
+        let before = metas.find(|one| one.is_of(None, member));
+        if before.is_some_and(|before| before.payload == now.payload) {
             return true;
         }
-        let left = before.map(|at| metas.remove(at));
-        now.previous = left.as_ref().map(|one| one.reference.clone());
-        metas.push(now);
-        let joined = &room.present[key];
-        let joined = &joined[joined.len() - 1..];
-        room.deliver_change(topic, key, left.as_slice(), joined);
+        now.previous = before.map(|one| one.reference.clone());
+        self.share(|| Word::Track { topic: topic.clone(), key: key.clone(), now: now.clone() });
+        room.track(topic, key, now);
         true
     }
 
     pub fn untrack(&self, topic: &Topic, key: &String, member: Member) {
         if let Some(room) = self.rooms().get_mut(topic) {
-            room.untrack(topic, key, member);
+            self.untrack_in(room, topic, key, member);
         }
     }
 
-    /// Whether nobody is in any topic.
+    /// Whether nobody is in any topic here.
     pub fn is_empty(&self) -> bool {
-        self.rooms().is_empty()
+        self.rooms().values().all(|room| room.members.is_empty())
+    }
+}
+
+fn deliver(
+    rooms: &HashMap<Topic, Room>,
+    topic: &Topic,
+    transaction: Option<u64>,
+    meta: &str,
+    broadcast: &Payload,
+    except: Option<Member>,
+) {
+    if let Some(room) = rooms.get(topic) {
+        let name = topic.on_the_wire();
+        room.deliver(
+            transaction,
+            |member, listener| listener.broadcasts && Some(member) != except,
+            |protocol| protocol.delivery(&name, broadcast, meta),
+        );
+    }
+}
+
+fn leave_elsewhere(
+    rooms: &mut HashMap<Topic, Room>,
+    server: u64,
+    topic: &Topic,
+    key: &String,
+    member: Member,
+) {
+    let Some(room) = rooms.get_mut(topic) else { return };
+    room.untrack(topic, key, Some(server), member);
+    if room.is_empty() {
+        rooms.remove(topic);
     }
 }
 
@@ -352,7 +479,7 @@ mod tests {
 
     #[tokio::test]
     async fn leaves_out_who_cannot_be_told() {
-        let hub = Hub::new(1000);
+        let hub = Hub::new(1000, None);
         let member = |protocol| {
             let (outbox, inbox) = Outbox::new(protocol, 1000, CancellationToken::new());
             let outbox = Arc::new(outbox);
@@ -368,7 +495,7 @@ mod tests {
 
     #[tokio::test]
     async fn tells_each_what_it_may_hear() {
-        let hub = Hub::new(1000);
+        let hub = Hub::new(1000, None);
         let (outbox, mut inbox) = Outbox::new(Protocol::V2, 1000, CancellationToken::new());
         let outbox = Arc::new(outbox);
         let id = Uuid::new_v4();
@@ -393,7 +520,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn waits_for_those_with_much_to_read_but_not_for_ever() {
-        let hub = Arc::new(Hub::new(1000));
+        let hub = Arc::new(Hub::new(1000, None));
         let (outbox, mut inbox) = Outbox::new(Protocol::V2, 1000, CancellationToken::new());
         let outbox = Arc::new(outbox);
         hub.join(&topic(), listener(&outbox));
@@ -412,7 +539,7 @@ mod tests {
 
     #[test]
     fn holds_no_more_presence_than_it_may() {
-        let hub = Hub::new(100_000);
+        let hub = Hub::new(100_000, None);
         let state = format!(r#"{{"x":"{}"}}"#, "x".repeat(6000));
         for n in 0..20 {
             let over = CancellationToken::new();
@@ -428,7 +555,7 @@ mod tests {
 
     #[test]
     fn knows_nothing_of_a_topic_nobody_is_in() {
-        let (hub, key) = (Hub::new(1000), "k".to_owned());
+        let (hub, key) = (Hub::new(1000, None), "k".to_owned());
         hub.broadcast(&topic(), None, &Payload::Json("{}"));
         hub.track(&topic(), &key, 0, "{}".into());
         hub.untrack(&topic(), &key, 0);

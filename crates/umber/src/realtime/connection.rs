@@ -886,7 +886,7 @@ mod tests {
     /// Without a database.
     fn connection(outbox: Arc<Outbox>) -> Connection {
         let jwt = Jwt::new(SECRET, &[], &Default::default());
-        let hub = Arc::new(Hub::new(1000));
+        let hub = Arc::new(Hub::new(1000, None));
         let nowhere = "postgres://nobody@127.0.0.1:1/none";
         let pool = sqlx::PgPool::connect_lazy(nowhere).unwrap();
         Connection {

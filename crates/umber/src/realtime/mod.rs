@@ -1,6 +1,7 @@
 //! `/realtime/v1`: channels over WebSocket, where clients broadcast to each other and see who is present.
 //!
-//! It speaks Phoenix's protocol, as supabase-js does. Channels live in this process's memory and nowhere else.
+//! It speaks Phoenix's protocol, as supabase-js does. Channels live in this process's memory, and in that of others that
+//! share them.
 
 mod broadcast;
 mod changes;
@@ -9,6 +10,7 @@ mod database;
 mod feed;
 mod frames;
 mod hub;
+mod peers;
 mod rate;
 
 use std::sync::Arc;
@@ -41,6 +43,7 @@ use database::Database;
 use feed::Feed;
 use frames::Protocol;
 use hub::{Hub, Outbox};
+use peers::{Peers, Share};
 use rate::Allowances;
 
 /// Messages a client may lag behind by, when each is as long as it may be.
@@ -56,7 +59,7 @@ pub struct Realtime {
     feed: Arc<Feed>,
     changes: Arc<Changes>,
     /// What goes on beside the requests, for as long as there may be any.
-    _tasks: [AbortOnDropHandle<()>; 3],
+    _tasks: Vec<AbortOnDropHandle<()>>,
     jwt: Jwt,
     connections: Connections,
     /// For broadcasts over HTTP; a connection has its own.
@@ -73,14 +76,16 @@ pub struct Connections {
     places: Arc<Semaphore>,
     max: u32,
     stopping: CancellationToken,
+    share: Option<Arc<Share>>,
 }
 
 impl Connections {
-    pub fn new(max: u32) -> Self {
+    pub fn new(max: u32, share: Option<Arc<Share>>) -> Self {
         Self {
             places: Arc::new(Semaphore::new(max as usize)),
             max,
             stopping: CancellationToken::new(),
+            share,
         }
     }
 
@@ -94,10 +99,16 @@ impl Connections {
         self.stopping.cancel();
     }
 
-    /// Waits for them to have been told.
+    /// Waits for them to have been told, and the other servers that they are gone.
     pub async fn stopped(&self) {
         const PATIENCE: Duration = Duration::from_secs(5);
-        let _ = tokio::time::timeout(PATIENCE, self.places.acquire_many(self.max)).await;
+        let told = async {
+            let _ = self.places.acquire_many(self.max).await;
+            if let Some(share) = &self.share {
+                share.told().await;
+            }
+        };
+        let _ = tokio::time::timeout(PATIENCE, told).await;
     }
 }
 
@@ -131,7 +142,9 @@ impl Realtime {
     /// Follows the database in the background. Must run inside a Tokio runtime.
     pub fn new(config: &Config, pool: PgPool, jwt: Jwt) -> Self {
         let max_size = config.realtime_max_message_size;
-        let hub = Arc::new(Hub::new(max_size));
+        let is_shared = config.realtime_shared && config.realtime_max_connections > 0;
+        let share = is_shared.then(|| Arc::new(Share::new(max_size.saturating_mul(BACKLOG))));
+        let hub = Arc::new(Hub::new(max_size, share.clone()));
         let feed = Arc::new(Feed::new(hub.clone(), config.database_url.as_str(), max_size));
         let url = config.database_url.as_str();
         let max_wal = config.realtime_max_wal;
@@ -139,19 +152,23 @@ impl Realtime {
         let changes = Changes::new(hub.clone(), pool.clone(), url, keys, max_size, max_wal);
         let changes = Arc::new(changes);
         let database = Database::new(pool, max_size);
-        let tasks = [
+        let mut tasks = vec![
             tokio::spawn(database.clone().tend()),
             tokio::spawn(feed.clone().run()),
             tokio::spawn(changes.clone().run()),
         ];
+        if let Some(share) = &share {
+            let peers = Peers::new(hub.clone(), share.clone(), url, &config.jwt_secret);
+            tasks.push(tokio::spawn(peers.run()));
+        }
         Self {
             hub,
             database,
             feed,
             changes,
-            _tasks: tasks.map(AbortOnDropHandle::new),
+            _tasks: tasks.into_iter().map(AbortOnDropHandle::new).collect(),
             jwt,
-            connections: Connections::new(config.realtime_max_connections),
+            connections: Connections::new(config.realtime_max_connections, share),
             allowances: Allowances::default(),
             max_events: config.realtime_max_events,
             max_message_size: max_size,

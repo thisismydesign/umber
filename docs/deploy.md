@@ -169,6 +169,7 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_S3_ACCESS_KEY_ID`, `UMBER_S3_SECRET_ACCESS_KEY` | | One pair for S3 tools, with a secret key's rights; without it S3 is off. See [S3](#s3) |
 | `UMBER_S3_REGION` | `local` | What a bucket's location says. Clients may name any |
 | `UMBER_REALTIME_MAX_CONNECTIONS` | `1000` | Open WebSockets; `0` turns Realtime off. Each takes a file descriptor, so the limit on those (`ulimit -n`, `LimitNOFILE`) MUST leave some hundreds beyond this |
+| `UMBER_REALTIME_SHARED` | `false` | Share channels with the [other servers](#several-servers) on the database that have this set |
 | `UMBER_REALTIME_MAX_EVENTS` | `100` | Messages a second, over ten seconds, from one WebSocket, or from one address over HTTP without a secret key; `0` is no limit |
 | `UMBER_REALTIME_MAX_MESSAGE_SIZE` | 256 KiB | Bytes; also of all presence in one channel. A client may lag behind by sixteen such messages before it is cut off |
 | `UMBER_REALTIME_MAX_WAL` | 1 GiB | Bytes PostgreSQL may have to keep of what it wrote for clients that watch tables. Past that it is let go, and they are told that they may have missed changes |
@@ -420,6 +421,21 @@ The server logs in as `authenticator`, `supabase_auth_admin` and, for jobs, `umb
 A connection pooler in between MUST keep a connection with its client for the whole session: PgBouncer's `session` mode, or Supavisor on port 5432. In `transaction` mode notices do not arrive, so neither schema changes, requests nor jobs are noticed. PgBouncer also has to know all three logins.
 
 A function in a migration that is `security definer` runs as whoever ran `migrate`, a superuser. It SHOULD say `set search_path = pg_catalog, pg_temp`: with an empty path a caller's own temporary types come first, and may do as they like with its rights.
+
+## Several servers
+
+Any number of servers may use one database, behind whatever spreads requests over them. All MUST have the same variables, but for their addresses, and:
+
+- Object contents in a place that all reach: [a bucket](#files-in-a-bucket). Two processes MUST NOT use one `UMBER_STORAGE_DIR`.
+- `UMBER_REALTIME_SHARED=true`, or a client's broadcasts and presence reach only those on its own server. What the database broadcasts and changes to tables reach all without it.
+- A request about an unfinished resumable or multipart upload MUST go to the server where that began, so whatever is in front SHOULD keep a client with one server, by its address for example.
+- Limits count for each server: requests from an address, connections, messages, unfinished uploads. So do `UMBER_MAX_CONNECTIONS` and what else [Connections](#connections) says.
+
+Channels are shared by notifications of the database, over one more connection for each server:
+
+- Every server hears of everything, so more servers hold more clients, but do not carry more messages. It adds a trip to the database and back before a message reaches the clients of another server.
+- Who loses the database is told of no broadcasts from other servers meanwhile; who is present is told anew. A server that crashed is noticed after 20 seconds, and until then its clients count as present.
+- The channel's name comes from the project's secret. Anybody who may log in to the database can listen to a channel they know the name of, and a superuser can find it out.
 
 ## Keys
 

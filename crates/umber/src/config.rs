@@ -129,6 +129,8 @@ pub struct Config {
     pub resumable_limit: u64,
     /// Open sockets; 0 turns Realtime off.
     pub realtime_max_connections: u32,
+    /// Whether servers on the same database, with the same secret, share their channels.
+    pub realtime_shared: bool,
     /// Messages a second from one of them, over ten seconds; 0 is no limit.
     pub realtime_max_events: u32,
     /// Bytes.
@@ -225,6 +227,7 @@ impl Config {
             resumable_expiry: 24 * 3600,
             resumable_limit: 10 * 1024 * 1024 * 1024,
             realtime_max_connections: 1000,
+            realtime_shared: false,
             realtime_max_events: 100,
             realtime_max_message_size: 256 * 1024,
             realtime_max_wal: 1024 * 1024 * 1024,
@@ -405,6 +408,7 @@ impl Config {
             "UMBER_RESUMABLE_EXPIRY" => resumable_expiry,
             "UMBER_RESUMABLE_LIMIT" => resumable_limit,
             "UMBER_REALTIME_MAX_CONNECTIONS" => realtime_max_connections,
+            "UMBER_REALTIME_SHARED" => realtime_shared,
             "UMBER_REALTIME_MAX_EVENTS" => realtime_max_events,
             "UMBER_REALTIME_MAX_MESSAGE_SIZE" => realtime_max_message_size,
             "UMBER_REALTIME_MAX_WAL" => realtime_max_wal,

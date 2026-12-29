@@ -347,7 +347,8 @@ async fn streams(context: Context, late: bool) -> Body {
 #[tokio::test]
 #[ignore = "another test runs it"]
 async fn serves_until_told_to_stop() {
-    let nowhere = umber_testing::config("postgres://nobody@127.0.0.1:1/none");
+    let mut nowhere = umber_testing::config("postgres://nobody@127.0.0.1:1/none");
+    nowhere.realtime_shared = true;
     let app = Umber::new(nowhere).unwrap();
     let context = app.context().clone();
     let page = Router::new().route("/page", get(async move || ends_late(context).await));

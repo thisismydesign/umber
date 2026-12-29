@@ -13,7 +13,9 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use umber::sqlx::postgres::PgListener;
 use umber::sqlx::{Connection, PgConnection, query_scalar};
 use umber::{Caller, Config, Umber};
-use umber_testing::{Database, PUBLISHABLE_KEY, SECRET_KEY, answer, config, fixture, sign};
+use umber_testing::{
+    Database, JWT_SECRET, PUBLISHABLE_KEY, SECRET_KEY, answer, config, fixture, sign,
+};
 
 mod changes;
 
@@ -1258,4 +1260,80 @@ async fn asks_policies_where_the_caller_looks() {
     run(&mut caller, send).await;
     let stored = "select count(*) from realtime.messages where topic = 'friends'";
     assert_eq!(database.scalar(stored).await, json!(3));
+}
+
+#[tokio::test]
+async fn shares_channels_with_other_servers() {
+    let database = Database::ready().await;
+    let start = async |secret: &str, public: bool| {
+        let mut config = config(database.service_url.as_str());
+        config.jwt_secret = secret.into();
+        config.realtime_shared = public;
+        serve_with(config).await
+    };
+    let urls = [start(JWT_SECRET, true).await, start(JWT_SECRET, true).await];
+    let mut ada = Client::connect(&urls[0]).await;
+    let mut bob = Client::connect(&urls[1]).await;
+    let others = ["another secret, which is long enough", JWT_SECRET];
+    let topic = "realtime:room";
+    for client in [&mut ada, &mut bob] {
+        client.join(topic, json!({ "presence": { "enabled": true } })).await;
+        assert_eq!(client.hear().await[3], "presence_state");
+    }
+    assert_eq!(ada.ask(topic, "presence", track(json!({ "name": "ada" }))).await["status"], "ok");
+    for client in [&mut ada, &mut bob] {
+        let change = client.hear().await;
+        assert_eq!(change[3], "presence_diff");
+        assert!(change[4]["joins"].to_string().contains(r#""name":"ada""#), "{change}");
+    }
+    let whole = json!({ "type": "broadcast", "event": "hi", "payload": { "a": 1 } });
+    ada.say(json!(["1", "2", topic, "broadcast", whole])).await;
+    assert_eq!(bob.hear().await[4], whole);
+
+    // Nobody hears of it by another secret, or without being asked to share.
+    let mut strangers = vec![];
+    for (secret, shared) in others.into_iter().zip([true, false]) {
+        let mut stranger = Client::connect(&start(secret, shared).await).await;
+        stranger.join(topic, json!({ "presence": { "enabled": true } })).await;
+        assert_eq!(stranger.hear().await, json!(["1", null, topic, "presence_state", {}]));
+        strangers.push(stranger);
+    }
+    let send = async |url: &str, body: Value| {
+        let url = url.replace("ws://", "").replace("/realtime/v1/websocket", "");
+        let (address, _) = url.split_once('?').unwrap();
+        let body = json!({ "messages": [{ "topic": "room", "event": "e", "payload": body }] });
+        let body = body.to_string();
+        let mut plain = TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "POST /realtime/v1/api/broadcast HTTP/1.1\r\nHost: x\r\napikey: {SECRET_KEY}\r\n\
+             content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        plain.write_all((head + &body).as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        plain.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 202"), "{answer}");
+    };
+    let long = json!({ "long": "é".repeat(50_000) });
+    send(&urls[1], long.clone()).await;
+    for client in [&mut ada, &mut bob] {
+        assert_eq!(client.hear().await[4]["payload"], long);
+    }
+
+    // After a lost connection they find each other again, and know who left meanwhile.
+    let on_all = async |what: &str| {
+        let from = "from pg_stat_activity where datname = current_database()
+                    and query like '%pg_notify%' and pid <> pg_backend_pid()";
+        database.scalar(&format!("select count({what}) {from}")).await
+    };
+    until(async || on_all("pid").await == 3).await;
+    on_all("pg_terminate_backend(pid)").await;
+    ada.0.close(None).await.unwrap();
+    let left = bob.hear().await;
+    assert!(left[4]["leaves"].to_string().contains(r#""name":"ada""#), "{left}");
+    send(&urls[0], json!({ "after": 1 })).await;
+    assert_eq!(bob.hear().await[4]["payload"], json!({ "after": 1 }));
+    for mut stranger in strangers {
+        stranger.hears_nothing().await;
+    }
 }

@@ -16,7 +16,6 @@ The larger gaps; the tables below have the smaller ones.
 - **Extensions PostgreSQL does not bring**, such as `vector` and `postgis`, until you [install them](deploy.md#extensions).
 - **AI models** in Edge Functions (`Supabase.ai`).
 - **GraphQL subscriptions.**
-- **Realtime over several servers**: channels are shared within one process.
 - **A connection pooler**; [Deploy](deploy.md#connections) says what one in between must do.
 - **What Supabase's platform adds** and its self-hosted stack has not: the Management API, branches, read replicas, managed backups.
 
@@ -328,7 +327,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - An application whose address is not HTTPS, such as one on a phone, asks each time: anything there may listen in its place. GoTrue lets it through once somebody has agreed.
 - `openid` needs a key in `UMBER_JWT_KEYS`. An application's address holds no bare comma, and `client_uri` and `logo_uri` are web addresses.
 - Deleting an application ends its sessions, and a new password ends the codes it has not traded yet. With `UMBER_SESSION_SINGLE_PER_USER` an application and its user do not end each other's sessions.
-- Realtime runs in one process: two servers on a database do not share channels.
+- Servers on a database share channels only if [told to](deploy.md#several-servers), and by its notifications. The reference's nodes find each other over Erlang's distribution.
 - Its limits are per connection, not per project, and it closes a connection that oversteps them outside a channel, or falls behind. One request over HTTP brings at most 1000 broadcasts.
 - A message longer than `UMBER_REALTIME_MAX_MESSAGE_SIZE`, 256 KiB unless set, closes the connection. The reference takes 3 MB, and refuses the message alone. A broadcast from the database with a longer payload is not delivered, live or replayed; the log names it. `broadcast_changes` sends a changed row twice, as it was and as it is.
 - A presence state holds at most 16 KiB, all of a channel's together as much as a message; a `track` past that is refused. One client with enough sockets can fill a channel, and keep newcomers from being seen in it. A topic and a presence key hold 255 bytes. A state's own `phx_ref` is dropped.

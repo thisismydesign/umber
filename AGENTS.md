@@ -43,7 +43,7 @@ pnpm run compat:restart                        # what survives a restart, and a 
 pnpm run compat:huddle                         # two people use examples/huddle in a browser; screenshots in .bin/huddle
 pnpm run compat:studio                         # somebody uses the dashboard in a browser; screenshots in .bin/studio
 pnpm run compat:import                         # moving an application over from Supabase
-scripts/clean-machine.sh                       # the suite on a machine with PostgreSQL and the binary alone
+scripts/clean-machine.sh                       # the suite on a machine with PostgreSQL, pgvector and the binary alone
 scripts/signoff.sh                             # what CI checks, here, and `scripts/ci.sh full`; signed off, so that CI skips it. Then push
 gh workflow run ci.yml                         # all of CI, whatever was signed off; now and then
 cargo publish --dry-run -p umber-backend       # what goes to crates.io

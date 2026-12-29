@@ -12,8 +12,8 @@ env:
   SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
 
 jobs:
-  # The binaries to publish, tried in PostgreSQL's own image with nothing else in it. Built on the oldest runners, since
-  # they run on any glibc at least as new as the one they were built with.
+  # The binaries to publish, tried in PostgreSQL's own image with pgvector and nothing else in it. Built on the oldest
+  # runners, since they run on any glibc at least as new as the one they were built with.
   release:
     strategy:
       matrix:

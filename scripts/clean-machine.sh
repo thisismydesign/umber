@@ -24,10 +24,11 @@ docker run -d --name "$name" -p "127.0.0.1:$port:8000" -e POSTGRES_PASSWORD=post
   -e UMBER_SCHEMAS=public,pgmq_public -e UMBER_STORAGE_DIR=/var/lib/umber -e UMBER_REFRESH_REUSE_INTERVAL=1 \
   -e UMBER_AUTH_RATE_LIMIT=0 -e UMBER_REALTIME_PERSIST=true pgvector/pgvector:pg17 -c wal_level=logical >/dev/null
 # The image's first server listens on its socket only, so an answer over TCP is the lasting one's.
-until docker exec "$name" pg_isready -q -h 127.0.0.1; do sleep 0.2; done
+answers() { timeout 60 bash -c 'until "$@" > /dev/null 2>&1; do sleep 0.2; done' - "$@"; }
+answers docker exec "$name" pg_isready -q -h 127.0.0.1 || { docker logs "$name" >&2; exit 1; }
 docker exec "$name" umber migrate /migrations
-docker exec -d "$name" umber serve
-until curl -fs "$COMPAT_URL/healthz" >/dev/null; do sleep 0.1; done
+docker exec -d "$name" sh -c 'exec umber serve > /tmp/umber.log 2>&1'
+answers curl -fs "$COMPAT_URL/healthz" || { docker exec "$name" cat /tmp/umber.log >&2; exit 1; }
 
 docker top "$name" -eo pid,comm | awk 'NR > 1 { print $2 }' | sort | uniq -c
 node compat/run.ts external

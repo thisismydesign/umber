@@ -26,15 +26,16 @@ app) # Supabase's own client asks the server, then people use the example applic
   ;;
 full) # The same tests on Supabase itself and on a machine with nothing else, and a move from there to here.
   # Its containers have one name on a machine, so whoever comes second waits.
-  exec 9> "${TMPDIR:-/tmp}/umber-reference.lock"
-  flock 9
+  exec 9> /tmp/umber-reference.lock
+  flock -n 9 || { echo "waiting for another run to end" >&2; flock 9; }
   export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
   cargo build --release -p umber-server
   scripts/fetch-services.sh
   pnpm install --frozen-lockfile
-  supabase stop --workdir compat --no-backup
   beside=$(mktemp)
-  trap 'kill $(jobs -p) 2>/dev/null || true; rm -f "$beside"' EXIT
+  ended() { rm -f "$beside"; supabase stop --workdir compat --no-backup || true; }
+  trap ended EXIT
+  supabase stop --workdir compat --no-backup
   (scripts/clean-machine.sh && pnpm run compat:graphql && pnpm run compat:meta) > "$beside" 2>&1 &
   pnpm run compat supabase
   pnpm run compat:import

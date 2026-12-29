@@ -347,7 +347,8 @@ declare
   helper regprocedure;
 begin
   for helper in select oid from pg_catalog.pg_proc where pronamespace = 'storage'::regnamespace
-    and proname in ('foldername', 'filename', 'extension', 'operation', 'allow_any_operation', 'allow_only_operation')
+    and proname in ('foldername', 'filename', 'extension', 'operation', 'allow_any_operation', 'allow_only_operation',
+      'enforce_versioning_status_transition')
     and proowner <> 'supabase_storage_admin'::regrole
   loop
     execute format('alter function %s owner to supabase_storage_admin', helper);

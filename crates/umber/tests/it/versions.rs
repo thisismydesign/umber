@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use umber::Umber;
+use umber::sqlx::{AssertSqlSafe, Connection, Executor, PgConnection};
 use umber_testing::{Answer, App, config, sign, until};
 
 use crate::storage::{StorageCalls, refusal, refused};
@@ -202,6 +203,22 @@ async fn asks_policies_about_each_version() {
     let elsewhere = moving(&name, "elsewhere", json!({}));
     let refusal_ = refusal(&ask("POST", "/object/move", &token, elsewhere).await);
     assert_eq!(refusal_, refused("403", "AccessDenied"));
+    // Nor do they hear of what is there.
+    kept.write("kept/hidden", "x").await;
+    let hidden = moving(&name, "hidden", json!({}));
+    let refusal_ = refusal(&ask("POST", "/object/move", &token, hidden).await);
+    assert_eq!(refusal_, refused("403", "AccessDenied"));
+    said(
+        &kept
+            .ask(
+                "DELETE",
+                "/object/kept",
+                json!({ "prefixes": [{
+        "path": "hidden", "versionId": kept.versions("hidden").await[0].0,
+    }] }),
+            )
+            .await,
+    );
     assert_eq!((kept.are(&name).await, kept.app.files()), (vec!["current", "old"], 2));
 
     // To see it is not to remove it.
@@ -238,8 +255,9 @@ async fn removes_versions_whose_time_is_over() {
     };
     let rules = json!({ "rules": [
         days("Enabled", 2, json!(1)), days("Enabled", 5, json!(null)), days("Disabled", 1, json!(null)),
-        // Before there was time.
+        // Before there was time, here and in the database.
         days("Enabled", 2147483647, json!(null)),
+        days("Enabled", 10_000_000, json!(null)),
     ] });
     said(&kept.ask("PUT", "/bucket/kept/lifecycle", rules).await);
     // The latest of the old ones is from three days ago, one before it from four, and so on.
@@ -260,6 +278,95 @@ async fn removes_versions_whose_time_is_over() {
     assert_eq!(kept.are("a").await, ["current", "old"]);
     assert_eq!(kept.are("b").await, ["removed", "old"]);
     assert_eq!(kept.read("kept/a").await, "five");
+}
+
+#[tokio::test]
+async fn removes_nothing_once_the_rules_are_withdrawn() {
+    let kept = kept().await;
+    for text in ["one", "two"] {
+        kept.write("kept/a", text).await;
+    }
+    kept.app
+        .database
+        .run("update storage.objects set archived_at = now() - interval '9 days' where archived_at is not null")
+        .await;
+    let path = "/bucket/kept/lifecycle";
+    let rule = json!({
+        "status": "Enabled", "filter": {}, "noncurrentVersionExpiration": { "noncurrentDays": 1 },
+    });
+    said(&kept.ask("PUT", path, json!({ "rules": [rule] })).await);
+    let lock = |call| format!("select pg_catalog.{call}(pg_catalog.hashtextextended('kept/a', 0))");
+    let mut writer = PgConnection::connect(kept.app.database.admin_url.as_str()).await.unwrap();
+    writer.execute(AssertSqlSafe(lock("pg_advisory_lock"))).await.unwrap();
+    let mut config = config(kept.app.database.service_url.as_str());
+    config.storage_dir = kept.app.storage.path().into();
+    let _other = Umber::new(config).unwrap().router();
+    let waiting = "(select count(*) from pg_locks where locktype = 'advisory' and not granted
+        and database = (select oid from pg_database where datname = current_database()))";
+    until(async || kept.app.database.scalar(waiting).await == 1).await;
+    said(&kept.ask("DELETE", path, json!({})).await);
+    writer.execute(AssertSqlSafe(lock("pg_advisory_unlock"))).await.unwrap();
+    until(async || kept.app.database.scalar(waiting).await == 0).await;
+    assert_eq!((kept.are("a").await, kept.app.files()), (vec!["current", "old"], 2));
+}
+
+#[tokio::test]
+async fn sets_lifecycles_beside_storage_api() {
+    let kept = kept().await;
+    let (_, token) = kept.app.user().await;
+    // As its triggers have it.
+    kept.app
+        .database
+        .run(
+            "create function renewed() returns trigger language plpgsql as $$ begin
+               if (new.lifecycle_configuration is not distinct from old.lifecycle_configuration)
+                 <> (new.lifecycle_configuration_generation is not distinct from old.lifecycle_configuration_generation)
+               then raise 'a changed lifecycle policy requires a new non-null generation'; end if;
+               return new;
+             end $$;
+             create trigger renewed before update on storage.buckets for each row execute function renewed();
+             create function service_only() returns trigger language plpgsql as $$ begin
+               if current_user <> 'service_role' then raise 'service only' using errcode = 'PST01'; end if;
+               return null;
+             end $$;
+             create trigger service_only after update on storage.buckets
+               for each row execute function service_only();
+             create policy keepers on storage.buckets for all to authenticated using (id = 'kept')",
+        )
+        .await;
+    let rule = json!({
+        "status": "Enabled", "filter": {}, "noncurrentVersionExpiration": { "noncurrentDays": 1 },
+    });
+    let rules = json!({ "rules": [rule] });
+    let ask = async |method, bucket, body| {
+        kept.app.storage(method, &format!("/bucket/{bucket}/lifecycle"), &token, body).await
+    };
+    for _ in 0..2 {
+        said(&ask("PUT", "kept", rules.clone()).await);
+    }
+    said(&ask("GET", "kept", json!({})).await);
+    assert_eq!(refusal(&ask("PUT", "open", rules).await), refused("404", "NoSuchBucket"));
+    said(&ask("DELETE", "kept", json!({})).await);
+}
+
+#[tokio::test]
+async fn takes_no_name_that_is_free() {
+    let kept = kept().await;
+    kept.app
+        .database
+        .run(
+            "create policy theirs on storage.objects for delete to authenticated
+               using (owner_id = (select auth.uid()::text))",
+        )
+        .await;
+    let (_, stranger) = kept.app.user().await;
+    let names = json!({ "prefixes": ["ada/a"] });
+    let gone = kept.app.storage("DELETE", "/object/kept", &stranger, names).await;
+    assert_eq!((said(&gone), kept.are("ada/a").await), (json!([]), vec![]));
+
+    let many = json!({ "prefixes": vec!["a"; 1001] });
+    let many = kept.ask("DELETE", "/object/kept", many).await;
+    assert_eq!(refusal(&many), refused("400", "InvalidRequest"));
 }
 
 #[tokio::test]

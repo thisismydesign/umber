@@ -410,9 +410,6 @@ pub async fn relocate(
         storage.files.remove(from.0, from.1, object.version()).await;
         return moved;
     }
-    if standing.present && from != to {
-        return Err(StorageError::duplicate("KeyAlreadyExists"));
-    }
     let new = Uuid::new_v4().to_string();
     let metadata = object.metadata.clone().unwrap_or_default();
     let user_metadata = object.user_metadata.as_ref();
@@ -422,7 +419,7 @@ pub async fn relocate(
         owner: caller.user_id(),
         bucket: to.0,
         name: to.1,
-        upsert: true,
+        upsert: from == to,
         operation: "storage.object.move",
     };
     let mut attempt = tx.begin().await?;
@@ -497,6 +494,12 @@ fn doomed(body: &Value) -> Result<Doomed<'_>, StorageError> {
     let mut doomed = Doomed::default();
     let all = body["prefixes"].as_array();
     let all = all.ok_or_else(|| StorageError::invalid("body/prefixes must be array"))?;
+    // Each of them takes a lock, of which the database has a few thousand for everybody.
+    if all.len() > super::versions::AT_ONCE {
+        let most = super::versions::AT_ONCE;
+        let message = format!("Bulk object requests are limited to {most} objects per request.");
+        return Err(StorageError::invalid(message));
+    }
     for (index, one) in all.iter().enumerate() {
         match (one, &one["path"], &one["versionId"]) {
             (Value::String(name), ..) => doomed.names.push(name),

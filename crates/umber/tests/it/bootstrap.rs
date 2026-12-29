@@ -500,7 +500,7 @@ async fn leaves_to_storage_api_what_it_made() {
         ("(select to_regclass('storage.bucketid_objname') is null)", json!(true)),
         (
             "(select count(*) from pg_proc where pronamespace = 'storage'::regnamespace
-               and proname in ('operation', 'filename', 'allow_any_operation')
+               and proname in ('operation', 'filename', 'allow_any_operation', 'enforce_versioning_status_transition')
                and proowner <> 'supabase_storage_admin'::regrole)",
             json!(0),
         ),

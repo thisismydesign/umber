@@ -28,7 +28,7 @@ use super::objects::{
     shown,
 };
 use super::resumable::{Refusal, apart};
-use super::versions::{Doomed, Versioning};
+use super::versions::{AT_ONCE, Doomed, Versioning};
 use super::{Shared, Storage, buckets, lifecycle};
 use crate::db::Caller;
 use signature::{Claim, Signer};
@@ -40,8 +40,6 @@ const MAX_REQUEST: usize = 2 * 1024 * 1024;
 const META: &str = "x-amz-meta-";
 /// How many of them one answer has. Python's client, and so the aws CLI, gives up at a hundred headers in all.
 const MAX_LINES: usize = 64;
-/// What one request may delete.
-const MAX_KEYS: usize = 1000;
 
 /// A request, once it is known whose it is.
 struct Ask {
@@ -556,8 +554,8 @@ impl Storage {
                 }
             }
         }
-        if names.is_empty() || names.len() > MAX_KEYS {
-            let message = format!("The request must name 1 to {MAX_KEYS} objects");
+        if names.is_empty() || names.len() > AT_ONCE {
+            let message = format!("The request must name 1 to {AT_ONCE} objects");
             return Err(StorageError::s3(400, "MalformedXML", message));
         }
         self.rules(bucket).await?;

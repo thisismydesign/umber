@@ -10,11 +10,12 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Days, Utc};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use sqlx::Acquire;
 
 use super::error::StorageError;
 use super::versions::{self, Gone};
 use super::{Body, Shared, Storage, json_body, message};
-use crate::db::Caller;
+use crate::db::{Caller, become_caller};
 
 const RULES: usize = 1000;
 /// UTF-16 units, as S3 counts.
@@ -244,6 +245,8 @@ fn limits(configuration: &Value, now: DateTime<Utc>) -> Vec<Limit> {
         // Whole days, from midnight on.
         let today = now.date_naive().and_time(chrono::NaiveTime::MIN).and_utc();
         let before = today.checked_sub_days(Days::new(whole(&expiration["noncurrentDays"])?))?;
+        // PostgreSQL's time begins later than this one's, and versions' later than either.
+        let before = before.max(DateTime::UNIX_EPOCH);
         Some((before, expiration["newerNoncurrentVersions"].as_i64().unwrap_or(0)))
     });
     limits.collect()
@@ -275,20 +278,28 @@ impl Storage {
         bucket: &str,
         rules: Option<&Value>,
     ) -> Result<(), StorageError> {
-        let mut tx = self.begin(caller, operation).await?;
         // storage-api tells by the second that what it began to carry out is no longer asked for.
-        let updated = sqlx::query(
-            "update storage.buckets set lifecycle_configuration = $2,
-               lifecycle_configuration_generation = case when $2 is not null then gen_random_uuid() end
-             where id = $1",
-        )
-        .bind(bucket)
-        .bind(rules)
-        .execute(&mut *tx)
-        .await?;
-        if updated.rows_affected() == 0 {
-            return Err(StorageError::no_bucket());
+        let update = || {
+            let update = sqlx::query(
+                "update storage.buckets set lifecycle_configuration = $2,
+                   lifecycle_configuration_generation = case
+                     when lifecycle_configuration = $2 then lifecycle_configuration_generation
+                     when $2 is not null then gen_random_uuid() end
+                 where id = $1",
+            );
+            update.bind(bucket).bind(rules)
+        };
+        let mut tx = self.begin(&Caller::service(), operation).await?;
+        let mut attempt = tx.begin().await?;
+        become_caller(&mut attempt, caller).await?;
+        match update().execute(&mut *attempt).await {
+            Ok(updated) if updated.rows_affected() == 0 => return Err(StorageError::no_bucket()),
+            // Where storage-api has been, a trigger says so once policies have let the caller through.
+            Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("PST01") => {}
+            tried => _ = tried?,
         }
+        attempt.rollback().await?;
+        update().execute(&mut *tx).await?;
         Ok(tx.commit().await?)
     }
 
@@ -301,37 +312,55 @@ impl Storage {
         .fetch_all(&mut *self.begin(&service, EXPIRE).await?)
         .await?;
         for (bucket, configuration) in buckets {
-            let (before, but): (Vec<_>, Vec<_>) = limits(&configuration, now).into_iter().unzip();
-            let names: Vec<String> = sqlx::query_scalar(
-                "select distinct name from storage.objects
-                 where bucket_id = $1 and archived_at < (select max(before) from unnest($2) before)",
-            )
-            .bind(&bucket)
-            .bind(&before)
-            .fetch_all(&mut *self.begin(&service, EXPIRE).await?)
-            .await?;
-            for names in names.chunks(AT_ONCE) {
-                let mut tx = self.begin(&service, EXPIRE).await?;
-                let places: Vec<_> = names.iter().map(|name| (&*bucket, &**name)).collect();
-                versions::lock(&mut tx, &places).await?;
-                let rows = sqlx::query_scalar(
-                    "delete from storage.objects it using (
-                       select id, archived_at, row_number() over (partition by name order by archived_at desc) - 1 as newer
-                       from storage.objects
-                       where bucket_id = $1 and name collate \"C\" = any($2) and archived_at is not null
-                     ) old, unnest($3::timestamptz[], $4::bigint[]) rule (before, but)
-                     where it.id = old.id and old.archived_at < rule.before and old.newer >= rule.but
-                     returning to_jsonb(it) - 'path_tokens'",
-                )
-                .bind(&bucket)
-                .bind(names)
-                .bind(&before)
-                .bind(&but)
-                .fetch_all(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                self.clear(&bucket, Gone::of(rows)).await;
+            // What is wrong with one is in the log, and keeps nothing from the others.
+            let _ = self.expire_in(&bucket, &configuration, now).await;
+        }
+        Ok(())
+    }
+
+    async fn expire_in(
+        &self,
+        bucket: &str,
+        configuration: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        let service = Caller::service();
+        let (before, but): (Vec<_>, Vec<_>) = limits(configuration, now).into_iter().unzip();
+        let names: Vec<String> = sqlx::query_scalar(
+            "select distinct name from storage.objects
+             where bucket_id = $1 and archived_at < (select max(before) from unnest($2) before)",
+        )
+        .bind(bucket)
+        .bind(&before)
+        .fetch_all(&mut *self.begin(&service, EXPIRE).await?)
+        .await?;
+        for names in names.chunks(AT_ONCE) {
+            let mut tx = self.begin(&service, EXPIRE).await?;
+            let places: Vec<_> = names.iter().map(|name| (bucket, &**name)).collect();
+            versions::lock(&mut tx, &places).await?;
+            // The rules may have been withdrawn since they were read. From here on that waits.
+            let still = "select from storage.buckets where id = $1 and lifecycle_configuration = $2 for share";
+            let still = sqlx::query(still).bind(bucket).bind(configuration);
+            if still.fetch_optional(&mut *tx).await?.is_none() {
+                return Ok(());
             }
+            let rows = sqlx::query_scalar(
+                "delete from storage.objects it using (
+                   select id, archived_at, row_number() over (partition by name order by archived_at desc) - 1 as newer
+                   from storage.objects
+                   where bucket_id = $1 and name collate \"C\" = any($2) and archived_at is not null
+                 ) old, unnest($3::timestamptz[], $4::bigint[]) rule (before, but)
+                 where it.id = old.id and old.archived_at < rule.before and old.newer >= rule.but
+                 returning to_jsonb(it) - 'path_tokens'",
+            )
+            .bind(bucket)
+            .bind(names)
+            .bind(&before)
+            .bind(&but)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            self.clear(bucket, Gone::of(rows)).await;
         }
         Ok(())
     }

@@ -15,6 +15,9 @@ use super::files::check_name;
 use super::objects::Target;
 use crate::db::{Caller, become_caller};
 
+/// How many names one request may remove.
+pub const AT_ONCE: usize = 1000;
+
 type Tx = Transaction<'static, Postgres>;
 /// A bucket, and a name in it.
 pub type Place<'a> = (&'a str, &'a str);
@@ -45,7 +48,6 @@ pub struct Standing {
     version: Option<String>,
     /// Whether the current row says that it was removed.
     removed: bool,
-    pub present: bool,
 }
 
 /// What is to go: whatever `names` are now, and versions of names.
@@ -95,7 +97,7 @@ impl Standing {
         let standing = sqlx::query_as(
             "select versioning_status as versioning, own.id,
                case when not own.is_delete_marker then own.version end as version,
-               coalesce(it.is_delete_marker, false) as removed, coalesce(not it.is_delete_marker, false) as present
+               coalesce(it.is_delete_marker, false) as removed
              from storage.buckets bucket
              left join storage.objects own
                on own.bucket_id = bucket.id and own.name collate \"C\" = $2 and not own.is_versioned
@@ -215,16 +217,15 @@ pub async fn remove(
     }
     let mut attempt = tx.begin().await?;
     if versioning != Versioning::Disabled {
-        // Policies are asked about a row. Of what is not there that is the marker it would have.
+        // Policies are asked about a row. Of what is not there that is the marker it would have, but nobody's: whoever
+        // may remove what is theirs could otherwise take any name that is free.
         sqlx::query(
-            "insert into storage.objects (bucket_id, name, owner, owner_id, version, is_delete_marker, is_versioned)
-             select $1, name, $3, $4, gen_random_uuid()::text, true, true from unnest($2::text[]) name
+            "insert into storage.objects (bucket_id, name, version, is_delete_marker, is_versioned)
+             select $1, name, gen_random_uuid()::text, true, true from unnest($2::text[]) name
              on conflict (bucket_id, name collate \"C\") where archived_at is null do nothing",
         )
         .bind(bucket)
         .bind(doomed.names.iter().filter(|name| check_name(name).is_ok()).collect::<Vec<_>>())
-        .bind(uuid(caller.user_id()))
-        .bind(caller.user_id())
         .execute(&mut *attempt)
         .await?;
     }

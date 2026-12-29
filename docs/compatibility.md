@@ -197,6 +197,8 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - Emptying a bucket finishes before it answers.
 - A copy has to be of a type and size its bucket allows. Supabase looks at neither.
 - `createSignedUrls` with a `transform` is `501`. Supabase passes over it and signs the originals.
+- One request may delete 1,000 objects, as storage-api has it where its limits are on; on a local stack they are off.
+- In a bucket that keeps versions, whoever deletes a name that is not there leaves a marker only if policies would let them remove one that belongs to nobody. On Supabase it is the caller's own, so a policy for owners gives them any free name, and others can no longer write to it.
 - What a lifecycle says is carried out here too, an hour after a version's time is over at the latest. storage-api keeps the rules, and Supabase's platform carries them out.
 - Versions are off in Supabase's local stack unless its storage-api has `STORAGE_VERSIONING_ENABLED` and `STORAGE_LIFECYCLE_ENABLED`. Here a bucket has them when it asks.
 - An object may have several rows in `storage.objects`: those with `archived_at` are no longer current, and one with `is_delete_marker` says that it was removed. An older storage-api that has no versions finds its unique index on the name gone.

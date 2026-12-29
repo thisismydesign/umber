@@ -11,7 +11,7 @@ The larger gaps; the tables below have the smaller ones.
 - **SAML** single sign-on; [Decisions](technical.md#decisions) says why, and what to do instead.
 - **Supabase's Studio**; the [dashboard](#dashboard) here is a smaller one of its own.
 - **Logs and analytics** (Logflare): the server writes its log to the console.
-- **Analytics and vector buckets.**
+- **Analytics buckets.**
 - **Default grants on tables:** API roles, `service_role` too, reach only the tables a migration grants them.
 - **Extensions PostgreSQL does not bring**, such as `vector` and `postgis`, until you [install them](deploy.md#extensions).
 - **AI models** in Edge Functions (`Supabase.ai`).
@@ -127,7 +127,8 @@ A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead o
 | `purgeCache`, `purgeBucketCache` | with `UMBER_CDN_PURGE_URL` |
 | S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts; uploads by a signed form | yes |
 | S3's versions, tags, ACLs, encryption, `If-Match` for deleting, checksums other than MD5 in `Content-MD5`, CRC32, CRC32C, CRC64NVME, SHA1 and SHA256 | `501` |
-| Resumable uploads put together from several, analytics and vector buckets | `501`; the first on Supabase too |
+| Vector buckets: making, listing and deleting them and their indexes; vectors by key, in pages and segments, and the nearest, narrowed by metadata; also for Amazon's client, with the S3 key pair | with [pgvector](deploy.md#extensions) |
+| Resumable uploads put together from several, and analytics buckets | `501`; the first on Supabase too |
 
 ## Realtime
 
@@ -203,6 +204,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - One request may delete 1,000 objects, as storage-api has it where its limits are on; on a local stack they are off.
 - In a bucket that keeps versions, whoever deletes a name that is not there leaves a marker only if policies would let them remove one that belongs to nobody. On Supabase it is the caller's own, so a policy for owners gives them any free name, and others can no longer write to it.
 - What a lifecycle says is carried out here too, an hour after a version's time is over at the latest. storage-api keeps the rules, and Supabase's platform carries them out.
+- Vectors are in the project's database, in `storage_vectors`, where Supabase has them elsewhere. There may be any number of buckets and indexes. Vectors of another size than the index's, or with numbers that are too large, are `400`, not `500`; a filter goes on until it has found `topK`; and of several things that are wrong with a request the first is told.
 - Versions are off in Supabase's local stack unless its storage-api has `STORAGE_VERSIONING_ENABLED` and `STORAGE_LIFECYCLE_ENABLED`. Here a bucket has them when it asks.
 - An object may have several rows in `storage.objects`: those with `archived_at` are no longer current, and one with `is_delete_marker` says that it was removed. An older storage-api that has no versions finds its unique index on the name gone.
 - On a database that storage-api made, `storage.search`, `search_v2`, `get_size_by_bucket` and whether rows may be deleted in SQL stay as its version left them.

@@ -27,7 +27,7 @@ scripts/               coverage gate, reference service binaries, generators
 Rust comes from `rust-toolchain.toml` through rustup; `mise install` brings the rest, but for `cargo install cargo-llvm-cov` for the coverage gate and `pnpm exec playwright-core install chromium` for the tests in a browser. Tests need Deno and a PostgreSQL superuser:
 
 ```bash
-docker run -d --name umber-pg --shm-size 256m -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5433:5432 postgres:17 -c wal_level=logical -c fsync=off -c max_connections=400 -c max_replication_slots=50
+docker run -d --name umber-pg --shm-size 256m -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5433:5432 pgvector/pgvector:pg17 -c wal_level=logical -c fsync=off -c max_connections=400 -c max_replication_slots=50
 export TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/postgres
 cargo test --workspace                         # unit and integration
 scripts/coverage.sh                            # the same, and fails on a line that never ran; --html to look

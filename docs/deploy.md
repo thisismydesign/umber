@@ -382,7 +382,7 @@ It reads the database `ADMIN_DATABASE_URL` names, and the schemas in `UMBER_SCHE
 
 What `pg_net`, `pg_cron`, `pgmq`, `supabase_vault`, `pg_graphql` and `pgjwt` do is here without them. PostgreSQL brings `pgcrypto`, `uuid-ossp`, `pg_trgm`, `citext`, `hstore`, `unaccent` and some more, in `postgresql-contrib` where that is a package of its own. For any other, `migrate` stops at `create extension` and says that it is not available: PostgreSQL has to have it first.
 
-- `vector`: the image `pgvector/pgvector:pg17` in place of `postgres:17`, with nothing else to change.
+- `vector`: the image `pgvector/pgvector:pg17` in place of `postgres:17`, with nothing else to change. Vector buckets need it, in 0.7 or later, and add it to the database with the first index.
 - `postgis`: `postgis/postgis:17-3.5`.
 - Several of them, on `postgres:17` or on Debian and Ubuntu with [PostgreSQL's packages](https://wiki.postgresql.org/wiki/Apt):
 

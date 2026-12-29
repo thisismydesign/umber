@@ -160,6 +160,50 @@ create or replace function storage.extension(name text) returns text language sq
   select pg_catalog.reverse(pg_catalog.split_part(pg_catalog.reverse(storage.filename(name)), '.', 1))
 $$;
 
+-- Buckets of vectors. Each index has a table of its own among `storage_vectors`, called by its id.
+create table if not exists storage.buckets_vectors (
+  id text primary key,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create table if not exists storage.vector_indexes (
+  id text primary key default gen_random_uuid(),
+  name text collate "C" not null,
+  bucket_id text not null references storage.buckets_vectors (id),
+  data_type text not null,
+  dimension integer not null,
+  distance_metric text not null,
+  metadata_configuration jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create unique index if not exists vector_indexes_name_bucket_id_idx on storage.vector_indexes (name, bucket_id);
+alter table storage.buckets_vectors enable row level security;
+alter table storage.vector_indexes enable row level security;
+grant select on storage.buckets_vectors, storage.vector_indexes to anon, authenticated;
+grant all on storage.buckets_vectors, storage.vector_indexes to service_role, postgres;
+
+create schema if not exists storage_vectors;
+grant usage, create on schema storage_vectors to service_role;
+-- Whether pgvector is there with what an index is made of. Nobody has to have it who has no such buckets, so it comes
+-- with the first index.
+create or replace function storage_vectors.prepare() returns boolean
+language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended('storage_vectors.prepare', 0));
+  if not exists (select from pg_extension where extname = 'vector')
+    and exists (select from pg_available_extensions where name = 'vector') then
+    create extension vector with schema extensions;
+  end if;
+  return exists (
+    select from pg_extension join pg_type on typnamespace = extnamespace and typname = 'halfvec'
+    where extname = 'vector'
+  );
+end;
+$$;
+revoke execute on function storage_vectors.prepare() from public;
+grant execute on function storage_vectors.prepare() to service_role;
+
 -- What the current request does, such as `storage.object.upload`, for policies that tell requests apart.
 create or replace function storage.operation() returns text language sql stable as $$
   select pg_catalog.current_setting('storage.operation', true)

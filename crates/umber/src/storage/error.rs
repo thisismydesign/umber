@@ -1,7 +1,7 @@
 //! Storage's own error shape: the real status is in the body, and HTTP says 400.
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
@@ -22,6 +22,14 @@ impl StorageError {
         message: impl Into<String>,
     ) -> Self {
         Self { http: StatusCode::BAD_REQUEST, status, error, code, message: message.into() }
+    }
+
+    pub fn no_route(method: &Method, path: &str) -> Self {
+        let message = format!("Route {method}:{path} not found");
+        Self {
+            http: StatusCode::NOT_FOUND,
+            ..Self::new(404, "Not Found", "InvalidRequest", message)
+        }
     }
 
     /// One of the S3 protocol's own, which says `error` with its code.

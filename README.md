@@ -10,7 +10,7 @@ A Supabase-compatible backend written in Rust.
 | REST | `postgrest-js` | Filters, embedding, database functions, OpenAPI |
 | GraphQL | `pg_graphql` | Collections, relationships, mutations |
 | Realtime | `realtime-js` | Broadcast, presence, private channels, table changes |
-| Storage | `storage-js` | Public and private buckets, signed links, resumable uploads, image transformation, S3 |
+| Storage | `storage-js` | Public and private buckets, signed links, resumable uploads, image transformation, vector buckets, S3 |
 | Edge Functions | `functions-js` | TypeScript on Deno, or [Rust](docs/functions-in-rust.md) |
 | Cron | `pg_cron` | Scheduled SQL jobs |
 | Webhooks | `pg_net` | Database webhooks, HTTP requests from SQL |

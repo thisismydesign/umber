@@ -6,7 +6,7 @@
 mod contents;
 mod form;
 mod parts;
-mod signature;
+pub(super) mod signature;
 mod xml;
 
 use std::sync::Arc;
@@ -278,19 +278,30 @@ impl Storage {
         caller.zip(signer).ok_or_else(signature::mismatch)
     }
 
-    /// Whose a request is, if it is signed.
-    fn signed(&self, request: Request) -> Result<(Ask, Body), StorageError> {
+    /// Whose a request to `service` is, if it is signed. `hash` is that of its contents, if they are here.
+    pub fn signer(
+        &self,
+        parts: &Parts,
+        query: &[(String, String)],
+        service: &str,
+        hash: Option<&str>,
+    ) -> Result<(Caller, Claim, Signer), StorageError> {
         let key = self.s3_key()?;
-        let (mut parts, body) = request.into_parts();
         let path = parts.extensions.get::<OriginalUri>().map_or(&parts.uri, |uri| &uri.0);
         // A proxy may have taken the first part of the address away.
         let path = format!("{}{}", self.path.trim_end_matches("/storage/v1"), path.path());
-        let query = signature::pairs(parts.uri.query().unwrap_or_default());
-        let claim = Claim::read(&parts, &query)?;
+        let claim = Claim::read(parts, query, service, hash)?;
         let host = header(&parts.headers, "host").unwrap_or_default();
         let hosts = [host, self.host.as_str()];
-        let check = |secret: &str| claim.check(&parts, &path, &query, secret, &hosts);
+        let check = |secret: &str| claim.check(parts, &path, query, secret, &hosts);
         let (caller, signer) = self.whose(&claim, key, check)?;
+        Ok((caller, claim, signer))
+    }
+
+    fn signed(&self, request: Request) -> Result<(Ask, Body), StorageError> {
+        let (mut parts, body) = request.into_parts();
+        let query = signature::pairs(parts.uri.query().unwrap_or_default());
+        let (caller, claim, signer) = self.signer(&parts, &query, "s3", None)?;
         // A signed address says in its query what a request says in its headers. Not so of the checksum of an empty body,
         // which clients put there while there is no other.
         let (heads, query): (Vec<_>, _) =

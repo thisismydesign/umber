@@ -24,7 +24,7 @@ const QUERY: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_'
 pub struct Claim {
     pub access_key: String,
     pub session: Option<String>,
-    /// `<day>/<region>/s3/aws4_request`
+    /// `<day>/<region>/<service>/aws4_request`
     scope: String,
     /// As it was sent: `20260101T000000Z`.
     at: String,
@@ -87,8 +87,20 @@ pub fn pairs(query: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Whether a request says in its head who signed it.
+pub fn is_signed(headers: &HeaderMap) -> bool {
+    let sent = headers.get(header::AUTHORIZATION);
+    sent.is_some_and(|value| value.as_bytes().starts_with(ALGORITHM.as_bytes()))
+}
+
 impl Claim {
-    pub fn read(parts: &Parts, query: &[(String, String)]) -> Result<Self, StorageError> {
+    /// `hash` is that of the contents, where a client of `service` does not have to say it.
+    pub fn read(
+        parts: &Parts,
+        query: &[(String, String)],
+        service: &str,
+        hash: Option<&str>,
+    ) -> Result<Self, StorageError> {
         let head = |name: &str| parts.headers.get(name)?.to_str().ok().map(str::to_owned);
         let asked =
             |name: &str| query.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
@@ -103,7 +115,8 @@ impl Claim {
             let field = |name| fields.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
             let (credential, signed, signature) =
                 (field("Credential"), field("SignedHeaders"), field("Signature"));
-            let payload = head("x-amz-content-sha256").ok_or_else(|| {
+            let payload = head("x-amz-content-sha256").or(hash.map(str::to_owned));
+            let payload = payload.ok_or_else(|| {
                 StorageError::s3(
                     400,
                     "InvalidRequest",
@@ -118,6 +131,7 @@ impl Claim {
                 signature,
                 head("x-amz-security-token"),
                 payload,
+                service,
             )?;
             if (now - claim.time()?).num_seconds() > SKEW {
                 return Err(skewed());
@@ -140,6 +154,7 @@ impl Claim {
             signature.as_deref(),
             asked("X-Amz-Security-Token"),
             payload.unwrap_or_else(|| UNSIGNED.into()),
+            service,
         )?;
         let lasts = asked("X-Amz-Expires").and_then(|text| text.parse::<i64>().ok());
         let lasts = lasts.filter(|seconds| (1..=LONGEST).contains(seconds)).ok_or_else(|| {
@@ -163,6 +178,7 @@ impl Claim {
             field("x-amz-signature"),
             field("x-amz-security-token").map(str::to_owned),
             UNSIGNED.into(),
+            "s3",
         )
     }
 
@@ -173,6 +189,7 @@ impl Claim {
         signature: Option<&str>,
         session: Option<String>,
         payload: String,
+        service: &str,
     ) -> Result<Self, StorageError> {
         let incomplete = || malformed("The signature is incomplete");
         let (credential, at) = (credential.ok_or_else(incomplete)?, at.ok_or_else(incomplete)?);
@@ -181,9 +198,11 @@ impl Claim {
         let end = [credential.next(), credential.next()];
         let (region, day) = (credential.next(), credential.next());
         let (Some(region), Some(day), Some(access_key), true) =
-            (region, day, credential.next(), end == [Some("aws4_request"), Some("s3")])
+            (region, day, credential.next(), end == [Some("aws4_request"), Some(service)])
         else {
-            return Err(malformed("The credential must be <key>/<day>/<region>/s3/aws4_request"));
+            let must =
+                format!("The credential must be <key>/<day>/<region>/{service}/aws4_request");
+            return Err(malformed(&must));
         };
         if !at.starts_with(day) || day.len() != 8 {
             return Err(malformed("The credential's day is not that of the request"));
@@ -197,7 +216,7 @@ impl Claim {
         let claim = Self {
             access_key: access_key.into(),
             session: session.filter(|token| !token.is_empty()),
-            scope: format!("{day}/{region}/s3/aws4_request"),
+            scope: format!("{day}/{region}/{service}/aws4_request"),
             at,
             signed,
             signature,

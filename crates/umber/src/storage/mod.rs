@@ -16,6 +16,7 @@ mod resumable;
 mod robots;
 mod s3;
 mod uploads;
+mod vectors;
 mod versions;
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -25,7 +26,7 @@ use axum::Router;
 use axum::body::Body as HttpBody;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Request, State};
 use axum::http::request::Parts;
-use axum::http::{Method, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post, put};
@@ -36,6 +37,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 pub use cdn::Cdn;
 pub use error::StorageError;
 pub use resumable::abilities;
+pub use s3::signature::is_signed;
 
 use crate::config::{Config, S3Key};
 use crate::db::{self, Caller};
@@ -141,6 +143,10 @@ impl Storage {
             .route("/s3/{bucket}", any(s3::bucket).layer(DefaultBodyLimit::disable()))
             .route("/s3/{bucket}/", any(s3::bucket).layer(DefaultBodyLimit::disable()))
             .route("/s3/{bucket}/{*name}", any(s3::object))
+            .route(
+                "/vector/{action}",
+                post(vectors::act).layer(DefaultBodyLimit::max(vectors::MAX_REQUEST)),
+            )
             .merge(resumable::router())
             .fallback(fallback)
             .layer(from_fn_with_state(storage.file_size_limit, read_out))
@@ -302,16 +308,8 @@ const READ_OUT: Duration = Duration::from_secs(30);
 /// Names what is left out on purpose, so a client's developer does not go looking for a typo.
 async fn fallback(request: Request) -> Response {
     let path = request.uri().path();
-    let unsupported = [("/iceberg", "Analytics buckets"), ("/vector", "Vector buckets")];
-    for (prefix, what) in unsupported {
-        if path.starts_with(prefix) {
-            return StorageError::unsupported(what).into_response();
-        }
+    if path.starts_with("/iceberg") {
+        return StorageError::unsupported("Analytics buckets").into_response();
     }
-    let method: &Method = request.method();
-    let body = json!({
-        "statusCode": "404", "error": "Not Found", "code": "InvalidRequest",
-        "message": format!("Route {method}:{path} not found"),
-    });
-    (StatusCode::NOT_FOUND, axum::Json(body)).into_response()
+    StorageError::no_route(request.method(), path).into_response()
 }

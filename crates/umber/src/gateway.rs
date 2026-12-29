@@ -136,7 +136,7 @@ pub async fn authorize(
         return refuse("Invalid JWT", "An ID token says who somebody is; send the access token.");
     }
     let public = is_public(request.method(), request.uri().path());
-    if !public && !uploads_with_a_token(&request) {
+    if !public && !uploads_with_a_token(&request) && !is_signed(&request) {
         // A browser cannot add a header to a WebSocket's request.
         let asked = request.uri().path() == "/realtime/v1/websocket";
         let in_query = request.uri().query().filter(|_| asked).and_then(|query| {
@@ -197,6 +197,11 @@ const RESUMABLE: &str = "/storage/v1/upload/resumable";
 /// Supabase's own instructions for resumable uploads leave the key out; the token or signature is enough.
 fn uploads_with_a_token(request: &Request) -> bool {
     request.uri().path().starts_with(RESUMABLE) && !request.headers().contains_key(API_KEY)
+}
+
+/// Amazon's client for vectors signs instead.
+fn is_signed(request: &Request) -> bool {
+    request.uri().path().starts_with("/storage/v1/vector/") && storage::is_signed(request.headers())
 }
 
 /// Every `OPTIONS` is answered as a browser's preflight, before any service sees it, so what this one asks is added.

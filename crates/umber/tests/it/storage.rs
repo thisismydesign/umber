@@ -725,9 +725,7 @@ async fn names_what_it_does_not_support() {
         let call = app.call("GET", &format!("/storage/v1{path}"));
         call.key(SECRET_KEY).send().await
     };
-    for path in ["/iceberg/v1", "/vector/a"] {
-        assert_eq!(ask(path).await.status, StatusCode::NOT_IMPLEMENTED);
-    }
+    assert_eq!(ask("/iceberg/v1").await.status, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(ask("/none").await.status, StatusCode::NOT_FOUND);
     let body = app.call("POST", "/storage/v1/bucket").key(SECRET_KEY);
     let body = body.header("content-type", "application/json").body("{");

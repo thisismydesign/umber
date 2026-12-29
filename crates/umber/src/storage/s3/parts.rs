@@ -2,6 +2,7 @@
 //! each part named after its number and digest, so that nothing else has to be remembered.
 
 use std::path::PathBuf;
+use std::slice;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -24,7 +25,7 @@ use super::super::objects::{Description, shown};
 use super::super::resumable::{Refusal, standing};
 use super::super::uploads::{Found, Info, Pool, Room, Upload, on_disk};
 use super::xml::{self, Xml};
-use super::{Ask, contents, document, moment, signature};
+use super::{Ask, IF_MATCH, contents, document, moment, signature};
 
 const MAX_PARTS: usize = 10_000;
 const COMPLETE: &str = "storage.s3.upload.complete_multipart";
@@ -336,16 +337,19 @@ impl Storage {
 
     pub(super) async fn s3_complete(
         &self,
-        ask: &Ask,
+        mut ask: Ask,
         bucket: &str,
         name: &str,
         body: Body,
     ) -> Result<Response, StorageError> {
-        ask.only(&["uploadId"])?;
-        if ask.parts.headers.keys().any(|name| name.as_str().starts_with("x-amz-checksum-")) {
-            let message = "Checksums of an object put together from parts are not implemented";
-            return Err(StorageError::s3(501, "NotImplemented", message));
+        ask.only(&["uploadId", IF_MATCH])?;
+        // These are of the object, and not of the request that says them.
+        let mut sums = vec![];
+        for name in contents::CHECKSUMS {
+            let sum = ask.parts.headers.remove(name);
+            sums.extend(sum.map(|sum| (name, String::from_utf8_lossy(sum.as_bytes()).into())));
         }
+        let ask = &ask;
         let asked = ask.body(body).await?;
         let (id, found) = self.s3_upload(ask, bucket, name)?;
         let etag = match found {
@@ -357,7 +361,7 @@ impl Storage {
                 match self.outcome(id).await? {
                     Found::Finished(..) => self.s3_completed(ask, bucket, name, id).await?,
                     Found::UnderWay(_) => {
-                        self.s3_put_together(ask, &upload, about, &asked, limit).await?
+                        self.s3_put_together(ask, &upload, about, (&asked, &sums), limit).await?
                     }
                 }
             }
@@ -393,18 +397,31 @@ impl Storage {
         ask: &Ask,
         upload: &Upload,
         about: Description,
-        asked: &[u8],
+        (asked, whole): (&[u8], &[(&str, String)]),
         limit: u64,
     ) -> Result<String, StorageError> {
         let (parts, sums) = chosen(self.parts(upload.id).await?, asked)?;
-        for (place, mut kind, expected) in sums {
+        for (place, kind, expected) in sums {
             let part = &parts[place];
-            let mut contents = ReaderStream::new(fs::File::open(&part.path).await?);
-            while let Some(chunk) = contents.next().await {
-                kind.update(&chunk?);
-            }
-            if STANDARD.encode(kind.finish()) != expected {
+            if STANDARD.encode(sum(kind, slice::from_ref(part)).await?) != expected {
                 return Err(invalid_part(part.number));
+            }
+        }
+        for (name, expected) in whole {
+            let kind = || contents::Kind::of(name).ok_or_else(|| super::not_implemented(name));
+            // Either of all the bytes, or of the parts' checksums, and then it says how many these are.
+            let found = if expected.contains('-') {
+                let mut all = kind()?;
+                for part in &parts {
+                    all.update(&sum(kind()?, slice::from_ref(part)).await?);
+                }
+                format!("{}-{}", STANDARD.encode(all.finish()), parts.len())
+            } else {
+                STANDARD.encode(sum(kind()?, &parts).await?)
+            };
+            if found != *expected {
+                let message = "The parts do not come to the checksum the request says.";
+                return Err(StorageError::s3(400, "BadDigest", message));
             }
         }
         let size = parts.iter().map(|part| part.size).fold(0, u64::saturating_add);
@@ -426,6 +443,16 @@ impl Storage {
         self.uploads.finish(upload, object).await;
         Ok(etag)
     }
+}
+
+async fn sum(mut kind: contents::Kind, parts: &[Part]) -> Result<Vec<u8>, StorageError> {
+    for part in parts {
+        let mut contents = ReaderStream::new(fs::File::open(&part.path).await?);
+        while let Some(chunk) = contents.next().await {
+            kind.update(&chunk?);
+        }
+    }
+    Ok(kind.finish())
 }
 
 fn invalid_part(number: usize) -> StorageError {

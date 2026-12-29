@@ -179,6 +179,8 @@ pub struct Target<'a> {
     pub bucket: &'a str,
     pub name: &'a str,
     pub upsert: bool,
+    /// The entity tag of what alone it may replace.
+    pub over: Option<&'a str>,
     /// For policies that tell requests apart.
     pub operation: &'static str,
 }
@@ -250,7 +252,7 @@ async fn put(
 ) -> Result<Response, StorageError> {
     let (bucket, name) = located(path)?;
     let (bucket, name, owner) = (&*bucket, &*name, caller.user_id());
-    let target = Target { caller, owner, bucket, name, upsert, operation: UPLOAD };
+    let target = Target { caller, owner, bucket, name, upsert, over: None, operation: UPLOAD };
     let id = storage.receive(&target, request).await?;
     let body = json!({ "Key": format!("{bucket}/{name}"), "Id": id });
     Ok(Json(body).into_response())
@@ -267,7 +269,7 @@ pub async fn sign_upload(
     let upsert = header(&headers, "x-upsert") == Some("true");
     let (caller, owner) = (&caller, caller.user_id());
     let (operation, bucket, name) = (UPLOAD, &*bucket, &*name);
-    let target = Target { caller, owner, bucket, name, upsert, operation };
+    let target = Target { caller, owner, bucket, name, upsert, over: None, operation };
     // Nothing is known of the file yet.
     storage.rehearse(&target, &json!({}), None).await?;
     let now = Utc::now().timestamp();
@@ -293,6 +295,7 @@ pub async fn upload_signed(
         bucket: &bucket,
         name: &name,
         upsert: grant.upsert,
+        over: None,
         operation: UPLOAD,
     };
     storage.receive(&target, request).await?;
@@ -319,6 +322,7 @@ pub async fn copy(
         bucket: to.0,
         name: to.1,
         upsert,
+        over: None,
         operation: "storage.object.copy",
     };
     let contents = storage.files.open(from.0, from.1, source.version()).await?;
@@ -420,6 +424,7 @@ pub async fn relocate(
         bucket: to.0,
         name: to.1,
         upsert: from == to,
+        over: None,
         operation: "storage.object.move",
     };
     let mut attempt = tx.begin().await?;
@@ -1119,7 +1124,7 @@ pub fn content_encoding(said: &str) -> Result<Option<String>, StorageError> {
 }
 
 /// A form's field that describes the file; the file alone may be long.
-async fn short_text(
+pub async fn short_text(
     mut field: axum::extract::multipart::Field<'_>,
 ) -> Result<String, StorageError> {
     const MAX: usize = 1024 * 1024;
@@ -1131,6 +1136,11 @@ async fn short_text(
         }
     }
     Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// Whether an entity tag is among those a client names, any of which will do.
+pub fn is_among(etag: &str, seen: &str) -> bool {
+    seen.split(',').any(|seen| ["*", etag].contains(&seen.trim()))
 }
 
 pub fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

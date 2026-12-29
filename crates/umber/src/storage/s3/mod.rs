@@ -4,6 +4,7 @@
 //! a publishable key as the secret, and the access token as the session token.
 
 mod contents;
+mod form;
 mod parts;
 mod signature;
 mod xml;
@@ -24,12 +25,13 @@ use super::files::{check_bucket_name, check_name};
 use super::lifecycle::Problem;
 use super::listing::{Cursor, PAGE};
 use super::objects::{
-    Description, MAX_HEADER, Object, ReadQuery, Target, content_encoding, header, runs_scripts,
-    shown,
+    Description, MAX_HEADER, Object, ReadQuery, Target, content_encoding, header, is_among,
+    runs_scripts, shown,
 };
 use super::resumable::{Refusal, apart};
 use super::versions::{AT_ONCE, Doomed, Versioning};
 use super::{Shared, Storage, buckets, lifecycle};
+use crate::config::S3Key;
 use crate::db::Caller;
 use signature::{Claim, Signer};
 use xml::{Node, Xml};
@@ -38,6 +40,8 @@ use xml::{Node, Xml};
 const MAX_REQUEST: usize = 2 * 1024 * 1024;
 /// What headers of the client's own begin with.
 const META: &str = "x-amz-meta-";
+/// To replace only what is there still.
+const IF_MATCH: &str = "if-match";
 /// How many of them one answer has. Python's client, and so the aws CLI, gives up at a hundred headers in all.
 const MAX_LINES: usize = 64;
 
@@ -66,8 +70,8 @@ impl Ask {
         })
     }
 
-    /// Everything a request may ask for beside its own is something this server does not do, and must not pass over.
-    fn only(&self, queries: &[&str]) -> Result<(), StorageError> {
+    /// Everything a request may ask for beside `its` own is something this server does not do, and must not pass over.
+    fn only(&self, its: &[&str]) -> Result<(), StorageError> {
         const HEADERS: [&str; 16] = [
             "x-amz-content-sha256",
             "x-amz-date",
@@ -92,8 +96,7 @@ impl Ask {
         // Harmless in the only form tools send of themselves.
         const USUAL: [(&str, &str); 2] =
             [("x-amz-acl", "private"), ("x-amz-storage-class", "STANDARD")];
-        let ours =
-            |name: &str| name.starts_with("X-Amz-") || name == "x-id" || queries.contains(&name);
+        let ours = |name: &str| name.starts_with("X-Amz-") || name == "x-id" || its.contains(&name);
         let query = self.query.iter().map(|(name, _)| name.as_str()).find(|name| !ours(name));
         let method = &self.parts.method;
         let writes = !matches!(*method, Method::GET | Method::HEAD);
@@ -101,6 +104,10 @@ impl Ask {
         let checked = |name: &str| match name {
             "x-amz-checksum-mode" => *method == Method::GET,
             "x-amz-checksum-algorithm" => *method == Method::POST,
+            "x-amz-checksum-type" => {
+                *method == Method::POST
+                    && ["COMPOSITE", "FULL_OBJECT"].map(Some).contains(&self.header(name))
+            }
             "x-amz-sdk-checksum-algorithm" => {
                 self.header(name).is_some_and(|kind| contents::Kind::named(kind).is_some())
             }
@@ -108,12 +115,13 @@ impl Ask {
         };
         // To replace only what is there still, or something else than what was seen.
         let conditional = |name: &str| {
-            name == "if-match" || name == "if-none-match" && self.header(name) != Some("*")
+            name == IF_MATCH || name == "if-none-match" && self.header(name) != Some("*")
         };
         let known = |name: &str| {
             !name.starts_with("x-amz-")
                 && !(writes && (conditional(name) || UNKEPT.contains(&name)))
                 || HEADERS.contains(&name)
+                || its.contains(&name)
                 || name.starts_with(META)
                 || checked(name)
                 || USUAL
@@ -139,7 +147,8 @@ impl Ask {
         // Until it is asked otherwise a write replaces, as in S3.
         let upsert = self.header("if-none-match") != Some("*");
         let owner = self.caller.user_id();
-        Target { caller: &self.caller, owner, bucket, name, upsert, operation }
+        let over = self.header(IF_MATCH);
+        Target { caller: &self.caller, owner, bucket, name, upsert, over, operation }
     }
 
     /// What the headers say of the contents.
@@ -192,7 +201,7 @@ async fn answer(storage: &Arc<Storage>, bucket: &str, name: &str, request: Reque
         let error = match error.code {
             "ResourceNotEmpty" => StorageError { code: "BucketNotEmpty", ..error },
             // Only a caller who asked not to replace hears of it.
-            "KeyAlreadyExists" => precondition(),
+            "KeyAlreadyExists" => StorageError::precondition(),
             _ => error,
         };
         let mut xml = Xml::new("Error");
@@ -225,22 +234,21 @@ impl From<Refusal> for StorageError {
 }
 
 impl Storage {
-    /// Whose a request is, if it is signed.
-    fn signed(&self, request: Request) -> Result<(Ask, Body), StorageError> {
-        let Some(key) = &self.s3 else {
+    fn s3_key(&self) -> Result<&S3Key, StorageError> {
+        self.s3.as_ref().ok_or_else(|| {
             let message = "S3 is off: it needs UMBER_S3_ACCESS_KEY_ID and \
                            UMBER_S3_SECRET_ACCESS_KEY to be set";
-            return Err(StorageError::s3(501, "NotImplemented", message));
-        };
-        let (mut parts, body) = request.into_parts();
-        let path = parts.extensions.get::<OriginalUri>().map_or(&parts.uri, |uri| &uri.0);
-        // A proxy may have taken the first part of the address away.
-        let path = format!("{}{}", self.path.trim_end_matches("/storage/v1"), path.path());
-        let query = signature::pairs(parts.uri.query().unwrap_or_default());
-        let claim = Claim::read(&parts, &query)?;
-        let host = header(&parts.headers, "host").unwrap_or_default();
-        let hosts = [host, self.host.as_str()];
-        let check = |secret: &str| claim.check(&parts, &path, &query, secret, &hosts);
+            StorageError::s3(501, "NotImplemented", message)
+        })
+    }
+
+    /// Who signed, given what says whether whoever has a secret did.
+    fn whose(
+        &self,
+        claim: &Claim,
+        key: &S3Key,
+        check: impl Fn(&str) -> Result<Option<Signer>, StorageError>,
+    ) -> Result<(Caller, Signer), StorageError> {
         let (caller, signer) = match &claim.session {
             Some(token) => {
                 let mut signer = None;
@@ -259,9 +267,22 @@ impl Storage {
                 return Err(StorageError::s3(403, "InvalidAccessKeyId", message));
             }
         };
-        let (Some(caller), Some(signer)) = (caller, signer) else {
-            return Err(signature::mismatch());
-        };
+        caller.zip(signer).ok_or_else(signature::mismatch)
+    }
+
+    /// Whose a request is, if it is signed.
+    fn signed(&self, request: Request) -> Result<(Ask, Body), StorageError> {
+        let key = self.s3_key()?;
+        let (mut parts, body) = request.into_parts();
+        let path = parts.extensions.get::<OriginalUri>().map_or(&parts.uri, |uri| &uri.0);
+        // A proxy may have taken the first part of the address away.
+        let path = format!("{}{}", self.path.trim_end_matches("/storage/v1"), path.path());
+        let query = signature::pairs(parts.uri.query().unwrap_or_default());
+        let claim = Claim::read(&parts, &query)?;
+        let host = header(&parts.headers, "host").unwrap_or_default();
+        let hosts = [host, self.host.as_str()];
+        let check = |secret: &str| claim.check(&parts, &path, &query, secret, &hosts);
+        let (caller, signer) = self.whose(&claim, key, check)?;
         // A signed address says in its query what a request says in its headers. Not so of the checksum of an empty body,
         // which clients put there while there is no other.
         let (heads, query): (Vec<_>, _) =
@@ -283,6 +304,10 @@ impl Storage {
         name: &str,
         request: Request,
     ) -> Result<Response, StorageError> {
+        if request.method() == Method::POST && name.is_empty() && form::is_one(&request) {
+            check_bucket_name(bucket)?;
+            return self.s3_form(bucket, request).await;
+        }
         let (ask, body) = self.signed(request)?;
         let has = |query: &str| ask.query(query).is_some();
         let state = || State(self.clone());
@@ -394,7 +419,7 @@ impl Storage {
             Method::POST if has("uploads") => self.s3_begin(&ask, bucket, name).await,
             Method::POST if has("uploadId") => {
                 let (storage, bucket, name) = own();
-                apart(async move { storage.s3_complete(&ask, &bucket, &name, body).await }).await
+                apart(async move { storage.s3_complete(ask, &bucket, &name, body).await }).await
             }
             Method::DELETE if has("uploadId") => self.s3_abort(&ask, bucket, name).await,
             Method::DELETE => {
@@ -655,7 +680,7 @@ impl Storage {
         name: &str,
         body: Body,
     ) -> Result<Response, StorageError> {
-        ask.only(&[])?;
+        ask.only(&[IF_MATCH])?;
         let length = contents::length(&ask.parts.headers)?;
         let folder = as_folder(name);
         let name = if length == 0 { &folder } else { name };
@@ -689,7 +714,7 @@ impl Storage {
     }
 
     async fn s3_copy(&self, ask: &Ask, bucket: &str, name: &str) -> Result<Response, StorageError> {
-        ask.only(&[])?;
+        ask.only(&[IF_MATCH])?;
         check_name(name)?;
         let (from, source) = self.s3_source(ask).await?;
         let description = match ask.header("x-amz-metadata-directive").unwrap_or("COPY") {
@@ -789,11 +814,6 @@ fn not_allowed() -> StorageError {
     StorageError::s3(405, "MethodNotAllowed", message)
 }
 
-fn precondition() -> StorageError {
-    let message = "At least one of the pre-conditions you specified did not hold";
-    StorageError::s3(412, "PreconditionFailed", message)
-}
-
 /// What the conditions on the source of a copy begin with.
 const COPIED: &str = "x-amz-copy-source-";
 
@@ -804,11 +824,11 @@ pub fn check_conditions(
     object: &Object,
 ) -> Result<(), StorageError> {
     let said = |name| header(headers, &format!("{prefix}{name}"));
-    let same = |seen: &str| seen.split(',').any(|seen| ["*", object.etag()].contains(&seen.trim()));
+    let same = |seen: &str| is_among(object.etag(), seen);
     let since = said("if-unmodified-since");
     let since = since.and_then(|since| DateTime::parse_from_rfc2822(since).ok());
     let changed = since.is_some_and(|since| object.updated_at.timestamp() > since.timestamp());
     let changed = said("if-match").map_or(changed, |seen| !same(seen));
     let had = prefix == COPIED && said("if-none-match").is_some_and(same);
-    if changed || had { Err(precondition()) } else { Ok(()) }
+    if changed || had { Err(StorageError::precondition()) } else { Ok(()) }
 }

@@ -49,6 +49,15 @@ pub enum Kind {
     Crc(&'static [u64; 256], u64, usize),
 }
 
+/// The headers that say one.
+pub const CHECKSUMS: [&str; 5] = [
+    "x-amz-checksum-crc32",
+    "x-amz-checksum-crc32c",
+    "x-amz-checksum-crc64nvme",
+    "x-amz-checksum-sha1",
+    "x-amz-checksum-sha256",
+];
+
 /// Reflected, as each of the kinds S3 knows is.
 const fn table(polynomial: u64) -> [u64; 256] {
     let mut table = [0; 256];
@@ -137,13 +146,7 @@ struct Reader {
     over: bool,
 }
 
-/// The contents as they are. `signer` is the one that checked the request's head.
-pub fn read(
-    headers: &HeaderMap,
-    claim: &Claim,
-    signer: Signer,
-    body: Body,
-) -> Result<impl Stream<Item = Result<Bytes, StorageError>> + use<>, StorageError> {
+fn promises(headers: &HeaderMap) -> Result<Vec<Promise>, StorageError> {
     let mut promises = vec![];
     for (name, value) in headers {
         let Some(kind) = Kind::of(name.as_str()) else { continue };
@@ -152,6 +155,64 @@ pub fn read(
         })?;
         promises.push(Promise { kind, expected, refusal: "BadDigest" });
     }
+    Ok(promises)
+}
+
+fn keep(promises: Vec<Promise>) -> Result<(), StorageError> {
+    for Promise { kind, expected, refusal } in promises {
+        if kind.finish() != expected {
+            let message = "The contents are not what the request says they are.";
+            return Err(StorageError::s3(400, refusal, message));
+        }
+    }
+    Ok(())
+}
+
+/// Waits for a client, but not for ever.
+pub async fn patiently<T>(next: impl Future<Output = T>) -> Result<T, StorageError> {
+    tokio::time::timeout(SILENCE, next).await.map_err(|_| {
+        let message = "Your socket connection to the server was not read from or written to \
+                       within the timeout period.";
+        StorageError::s3(400, "RequestTimeout", message)
+    })
+}
+
+/// Contents of which nobody knows the size before they are over, but between which sizes it has to be.
+pub fn unframed<E: std::fmt::Display>(
+    headers: &HeaderMap,
+    (least, most): (u64, u64),
+    body: impl Stream<Item = Result<Bytes, E>>,
+) -> Result<impl Stream<Item = Result<Bytes, StorageError>>, StorageError> {
+    let start = (Box::pin(body), promises(headers)?, 0);
+    Ok(futures_util::stream::try_unfold(start, move |(mut body, mut promises, size)| async move {
+        let chunk = patiently(body.next()).await?.transpose();
+        let Some(chunk) = chunk.map_err(|error| invalid(&error.to_string()))? else {
+            if size < least {
+                let message = "The object is smaller than the minimum allowed size";
+                return Err(StorageError::s3(400, "EntityTooSmall", message));
+            }
+            keep(promises)?;
+            return Ok(None);
+        };
+        let size = size + chunk.len() as u64;
+        if size > most {
+            return Err(StorageError::too_large());
+        }
+        for promise in &mut promises {
+            promise.kind.update(&chunk);
+        }
+        Ok(Some((chunk, (body, promises, size))))
+    }))
+}
+
+/// The contents as they are. `signer` is the one that checked the request's head.
+pub fn read(
+    headers: &HeaderMap,
+    claim: &Claim,
+    signer: Signer,
+    body: Body,
+) -> Result<impl Stream<Item = Result<Bytes, StorageError>> + use<>, StorageError> {
+    let mut promises = promises(headers)?;
     let signed = |trailer| {
         let before = signer.seed.clone();
         (Some(Chain { signer, before, hash: Sha256::new(), signature: String::new() }), trailer)
@@ -214,11 +275,7 @@ pub async fn read_all(
 impl Reader {
     /// Waits for more; false at the end.
     async fn more(&mut self) -> Result<bool, StorageError> {
-        let chunk = tokio::time::timeout(SILENCE, self.body.next()).await.map_err(|_| {
-            let message = "Your socket connection to the server was not read from or written to \
-                           within the timeout period.";
-            StorageError::s3(400, "RequestTimeout", message)
-        })?;
+        let chunk = patiently(self.body.next()).await?;
         let chunk = chunk.transpose().map_err(|error| invalid(&error.to_string()))?;
         if let Some(chunk) = &chunk {
             self.buffer.extend_from_slice(chunk);
@@ -354,13 +411,7 @@ impl Reader {
 
     fn keep_promises(&mut self) -> Result<(), StorageError> {
         self.over = true;
-        for Promise { kind, expected, refusal } in self.promises.drain(..) {
-            if kind.finish() != expected {
-                let message = "The contents are not what the request says they are.";
-                return Err(StorageError::s3(400, refusal, message));
-            }
-        }
-        Ok(())
+        keep(std::mem::take(&mut self.promises))
     }
 }
 

@@ -204,7 +204,8 @@ impl Writer {
     fn target<'a>(&'a self, info: &'a Info, operation: &'static str) -> Target<'a> {
         let owner = self.owner.as_deref();
         let Info { bucket, name, .. } = info;
-        Target { caller: &self.caller, owner, bucket, name, upsert: self.upsert, operation }
+        let upsert = self.upsert;
+        Target { caller: &self.caller, owner, bucket, name, upsert, over: None, operation }
     }
 }
 

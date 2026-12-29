@@ -290,6 +290,9 @@ impl Storage {
             update.bind(bucket).bind(rules)
         };
         let mut tx = self.begin(&Caller::service(), operation).await?;
+        // What the attempt finds is still so when the service does it.
+        let lock = sqlx::query("select from storage.buckets where id = $1 for update");
+        lock.bind(bucket).execute(&mut *tx).await?;
         let mut attempt = tx.begin().await?;
         become_caller(&mut attempt, caller).await?;
         match update().execute(&mut *attempt).await {

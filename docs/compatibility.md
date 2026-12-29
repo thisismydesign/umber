@@ -123,8 +123,8 @@ A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead o
 | Lifecycles that remove old versions, here and with S3 | yes; carried out once an hour |
 | `X-Robots-Tag`, kept with a file and sent back | yes |
 | `purgeCache`, `purgeBucketCache` | with `UMBER_CDN_PURGE_URL` |
-| S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts | yes |
-| S3's versions, tags, ACLs, encryption, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts, checksums other than MD5 in `Content-MD5`, CRC32, CRC32C, CRC64NVME, SHA1 and SHA256 | `501` |
+| S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts; uploads by a signed form | yes |
+| S3's versions, tags, ACLs, encryption, `If-Match` for deleting, checksums other than MD5 in `Content-MD5`, CRC32, CRC32C, CRC64NVME, SHA1 and SHA256 | `501` |
 | Resumable uploads put together from several, analytics and vector buckets | `501`; the first on Supabase too |
 
 ## Realtime
@@ -184,9 +184,10 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - When the last piece has arrived and the object could not be made, `HEAD` says that a byte is missing, so that the client asks again. Supabase says that all is there, and the client takes the file for stored. Refused for good, the upload is gone.
 - A finished resumable upload is remembered for an hour, less if the caller finishes over a hundred, and `HEAD` no longer tells its metadata. Asked for again it answers success, where Supabase says `409` without `x-upsert`.
 - An object that was uploaded resumably has an `ETag` of its version, not a digest.
-- S3 is off until a key pair is set. Requests that ask for something not done here, such as a `Content-Disposition` to keep, are refused with `501`. Supabase passes over most: it writes over an object in spite of `If-None-Match: *`, and answers `GetBucketAcl` with a listing.
+- S3 is off until a key pair is set. Requests that ask for something not done here, such as a `Content-Disposition` to keep, are refused with `501`. Supabase passes over most: it writes over an object in spite of `If-None-Match: *` or an `If-Match` that does not, takes an upload in parts whose checksum is wrong, and answers `GetBucketAcl` with a listing.
 - S3 checks the checksums it is sent and keeps none, so `ChecksumMode` and `ChecksumAlgorithm`, which clients send by themselves, bring none in the answer.
 - An S3 session is signed with a publishable key, where Supabase takes the older `anon` key, and with any access key ID, where Supabase wants the project's reference. An unknown key ID is `InvalidAccessKeyId`, not `AccessDenied`.
+- An S3 form may ask for `success_action_status` and `success_action_redirect`, and have `${filename}` in its key, which its policy then sees filled in. Supabase passes over the first two and refuses the last. Asked for nothing, both answer `200`, where Amazon answers `204`.
 - An S3 request must sign its `Host` and all its `x-amz-` headers, and be made within 15 minutes of the server's clock.
 - An S3 client that says nothing for a minute is cut off, and what is said of an object there may come to 8 KiB, as may the metadata of a resumable upload. Of an object that has more, S3 tells what fits and counts the rest in `x-amz-missing-meta`.
 - An unfinished upload in parts lasts as long as a resumable one, and is seen in a listing by whoever began it or by a secret key.

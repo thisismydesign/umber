@@ -1,6 +1,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode};
+use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use md5::Md5;
@@ -805,7 +806,6 @@ async fn names_what_it_does_not_do() {
         ("x-amz-server-side-encryption", "AES256"),
         ("x-amz-acl", "public-read"),
         ("x-amz-tagging", "a=b"),
-        ("if-match", "*"),
         ("if-none-match", "\"x\""),
         ("content-disposition", "attachment"),
     ] {
@@ -815,6 +815,147 @@ async fn names_what_it_does_not_do() {
         refused(&client.ask(method, target, &[], "").await, 405, "MethodNotAllowed");
     }
     assert_eq!(&*client.get("/open/a").await.bytes, b"x");
+}
+
+#[tokio::test]
+async fn replaces_only_what_was_seen() {
+    let app = app().await;
+    let client = Client::new(&app);
+    let (id, token) = app.user().await;
+    let user = Client::with_session(&app, &token);
+    app.database
+        .run("update storage.buckets set versioning_status = 'ENABLED' where id = 'kept'")
+        .await;
+    for bucket in ["open", "kept"] {
+        let target = format!("/{bucket}/{id}/a");
+        let over =
+            async |etag: &str| client.ask("PUT", &target, &[("if-match", etag)], "new").await;
+        refused(&over("*").await, 404, "NoSuchKey");
+        let etag = client.put(&target, "old").await.header("etag").to_owned();
+        refused(&over("\"x\"").await, 412, "PreconditionFailed");
+        assert_eq!(&*client.get(&target).await.bytes, b"old");
+        fine(&over(&etag).await);
+        refused(&over(&etag).await, 412, "PreconditionFailed");
+        let source = format!("{bucket}/{id}/a");
+        let headers = [("x-amz-copy-source", &*source), ("if-match", &etag)];
+        let copy = client.ask("PUT", &format!("{target}2"), &headers, "").await;
+        refused(&copy, 404, "NoSuchKey");
+    }
+    // Whoever may not write does not hear whether it would have been the one.
+    let theirs = "/images/theirs.png";
+    let png = [("content-type", "image/png")];
+    fine(&client.ask("PUT", theirs, &png, "x").await);
+    let guess = [png[0], ("if-match", "\"x\"")];
+    refused(&user.ask("PUT", theirs, &guess, "x").await, 403, "AccessDenied");
+}
+
+/// A form and its policy, which allows just what the form has, and `more`.
+async fn post(
+    client: &Client<'_>,
+    bucket: &str,
+    fields: &[(&str, &str)],
+    more: Value,
+    file: Option<(&str, &str)>,
+) -> Answer {
+    let (key, scope, at) = client.key();
+    let mut conditions = vec![json!({ "bucket": bucket })];
+    conditions.extend(fields.iter().map(|(name, value)| json!(["eq", format!("${name}"), value])));
+    conditions.extend(more.as_array().unwrap().clone());
+    let policy = json!({ "expiration": "2100-01-01T00:00:00Z", "conditions": conditions });
+    let policy = base64::engine::general_purpose::STANDARD.encode(policy.to_string());
+    let credential = format!("{}/{scope}", client.id);
+    let signature = hex(mac(&key, &policy));
+    let signing = [
+        ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
+        ("X-Amz-Credential", &credential),
+        ("X-Amz-Date", &at),
+        ("Policy", &policy),
+        ("X-Amz-Signature", &signature),
+    ];
+    let mut form = String::new();
+    for (name, value) in fields.iter().chain(&signing) {
+        form +=
+            &format!("--x\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n");
+    }
+    if let Some((name, contents)) = file {
+        form += &format!(
+            "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n{contents}\r\n"
+        );
+    }
+    form += "--x--\r\n";
+    let request = Request::builder().method("POST").uri(format!("{S3}/{bucket}"));
+    let request = request.header("content-type", "multipart/form-data; boundary=x");
+    client.send(request.body(form.into()).unwrap()).await
+}
+
+#[tokio::test]
+async fn takes_forms() {
+    let app = app().await;
+    let client = Client::new(&app);
+    let sent = async |fields: &[(&str, &str)]| {
+        let whole = r"C:\files\a.txt";
+        post(&client, "open", fields, json!([]), Some((whole, "hello"))).await
+    };
+    let sum = ("x-amz-checksum-crc32", "NhCmhg==");
+    let done = sent(&[("key", "a/${filename}"), sum]).await;
+    // The policy is held against the name that comes of it.
+    refused(&done, 403, "AccessDenied");
+    let any = json!([["starts-with", "$key", "a/"]]);
+    let named = async |fields: &[(&str, &str)]| {
+        let mut all = vec![("key", "a/a.txt"), sum];
+        all.extend(fields);
+        post(&client, "open", &all, any.clone(), Some(("a.txt", "hello"))).await
+    };
+    let done = named(&[("acl", "private")]).await;
+    assert_eq!((done.status, done.bytes.len()), (StatusCode::OK, 0));
+    let done = named(&[("success_action_status", "201")]).await;
+    assert_eq!((done.status, tag(&done, "Key")), (StatusCode::CREATED, "a/a.txt"));
+    assert_eq!(done.header("etag"), tag(&done, "ETag"));
+    assert_eq!(&*client.get("/open/a/a.txt").await.bytes, b"hello");
+    assert_eq!(named(&[("success_action_status", "204")]).await.status, StatusCode::NO_CONTENT);
+    let on = named(&[("redirect", "https://example.com/?a=b")]).await;
+    assert_eq!(on.status, StatusCode::SEE_OTHER);
+    let place = "https://example.com/?a=b&bucket=open&key=a%2Fa.txt&etag=%22";
+    assert!(on.header("location").starts_with(place), "{}", on.header("location"));
+
+    for (fields, status, code) in [
+        (vec![("redirect", "nowhere")], 400, "InvalidArgument"),
+        (vec![("tagging", "<Tagging/>")], 501, "NotImplemented"),
+        (vec![("expires", "x")], 501, "NotImplemented"),
+        (vec![("cache-control", "a\nb")], 400, "InvalidArgument"),
+        (vec![("a b", "x")], 400, "InvalidArgument"),
+        (vec![("x-amz-checksum-crc32c", "AAAAAA==")], 400, "BadDigest"),
+        (vec![("x-amz-checksum-crc32c", "?")], 400, "InvalidDigest"),
+        (vec![("key", "b")], 400, "InvalidSignature"),
+    ] {
+        refused(&named(&fields).await, status, code);
+    }
+    let long = "x".repeat(40_000);
+    let long = [("x-ignore-a", &*long), ("x-ignore-b", &*long)];
+    refused(&named(&long).await, 400, "InvalidArgument");
+    refused(&sent(&[]).await, 400, "InvalidArgument");
+    refused(&sent(&[("key", "a//b")]).await, 400, "InvalidKey");
+    let none = post(&client, "open", &[("key", "a")], json!([]), None).await;
+    refused(&none, 400, "InvalidArgument");
+    let small = json!([["content-length-range", 6, 9]]);
+    let small = post(&client, "open", &[("key", "small")], small, Some(("a", "hello"))).await;
+    refused(&small, 400, "EntityTooSmall");
+    let large = json!([["content-length-range", 0, 4]]);
+    let large = post(&client, "open", &[("key", "small")], large, Some(("a", "hello"))).await;
+    refused(&large, 413, "EntityTooLarge");
+    refused(&client.get("/open/small").await, 404, "NoSuchKey");
+
+    let form = async |headers: &[(&str, &str)], body: &'static str| {
+        let request = Request::builder().method("POST").uri(format!("{S3}/open"));
+        let request = headers.iter().fold(request, |it, (name, value)| it.header(*name, *value));
+        client.send(request.body(body.into()).unwrap()).await
+    };
+    refused(&form(&[("content-type", "multipart/form-data")], "").await, 400, "InvalidArgument");
+    let kind = ("content-type", "multipart/form-data; boundary=x");
+    refused(&form(&[kind], "--x\r\n").await, 400, "InvalidArgument");
+    let unsigned = "--x\r\nContent-Disposition: form-data; name=\"key\"\r\n\r\na\r\n\
+                    --x\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nb\r\n--x--\r\n";
+    refused(&form(&[kind], unsigned).await, 400, "AuthorizationHeaderMalformed");
 }
 
 /// An upload in parts that has begun, and the address of its parts.
@@ -868,8 +1009,6 @@ async fn puts_parts_together() {
     refused(&complete(&[(2, &last)]).await, 400, "InvalidPart");
     refused(&complete(&[(4, &last)]).await, 400, "InvalidPart");
     refused(&complete(&[(2, &first)]).await, 400, "InvalidRequest");
-    let summed = [("x-amz-checksum-crc32", "AAAA")];
-    refused(&client.ask("POST", &upload, &summed, "").await, 501, "NotImplemented");
 
     // Without a word about it, a client would take the parts for checked.
     let summed = async |kind: &str, sum: &str| {
@@ -884,7 +1023,25 @@ async fn puts_parts_together() {
 
     let parts = [(2, &*first), (10, first.trim_matches('"'))];
     refused(&complete(&parts).await, 400, "InvalidPart");
-    let done = complete(&[(2, &first), (10, &last)]).await;
+    for (name, sum) in [
+        ("x-amz-checksum-crc32", "AAAAAA=="),
+        // Of the parts' checksums, but of one more than there are.
+        ("x-amz-checksum-sha256", "Zhie15keHg/OBlOZxcoF/BXCgYZaeimRvdZnwUZqkaQ=-3"),
+    ] {
+        let headers = [(name, sum), ("x-amz-checksum-type", "FULL_OBJECT")];
+        let parts = whole(&[(2, &first), (10, &last)]);
+        refused(&client.ask("POST", &upload, &headers, parts).await, 400, "BadDigest");
+    }
+    let parts = whole(&[(2, &first), (10, &last)]);
+    let stale = client.ask("POST", &upload, &[("if-match", "\"x\"")], parts).await;
+    refused(&stale, 404, "NoSuchKey");
+    let headers = [
+        ("x-amz-checksum-crc32", "DUoRhQ=="),
+        ("x-amz-checksum-sha256", "Zhie15keHg/OBlOZxcoF/BXCgYZaeimRvdZnwUZqkaQ=-2"),
+        ("x-amz-mp-object-size", "11"),
+    ];
+    let parts = whole(&[(2, &first), (10, &last)]);
+    let done = client.ask("POST", &upload, &headers, parts).await;
     let digests = [&b"hello "[..], b"world"].map(|part| Md5::digest(part).to_vec()).concat();
     let etag = format!("\"{}-2\"", hex(Md5::digest(digests)));
     assert_eq!((tag(&done, "ETag"), tag(&done, "Key")), (&*etag, "a b"));

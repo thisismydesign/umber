@@ -89,6 +89,11 @@ impl StorageError {
         Self::new(409, "Duplicate", code, "The resource already exists")
     }
 
+    pub fn precondition() -> Self {
+        let message = "At least one of the pre-conditions you specified did not hold";
+        Self::s3(412, "PreconditionFailed", message)
+    }
+
     pub fn not_empty() -> Self {
         let message = "The bucket you tried to delete is not empty";
         Self::new(409, "ResourceNotEmpty", "ResourceNotEmpty", message)

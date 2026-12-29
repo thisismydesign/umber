@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { before, describe, test } from "node:test";
 import {
@@ -33,6 +33,7 @@ import {
   UploadPartCopyCommand,
   paginateListObjectsV2,
 } from "@aws-sdk/client-s3";
+import { createPresignedPost, type PresignedPostOptions } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import {
   ANON_KEY,
@@ -140,6 +141,10 @@ describe("objects over S3", () => {
     const again = put(Key, "x", { IfNoneMatch: "*" });
     assert.deepEqual(await refused(again), [412, "PreconditionFailed"]);
     await put(place(), "x", { IfNoneMatch: "*" });
+    // Nor does it look at what is to be replaced.
+    const old = put(Key, "x", { IfMatch: '"x"' });
+    assert.deepEqual(await refused(old), [412, "PreconditionFailed"]);
+    await put(Key, "x", { IfMatch: ETag });
   });
 
   test("are copied, with their description or another", async () => {
@@ -330,6 +335,32 @@ describe("files in parts over S3", () => {
     assert.equal((await secret.send(under)).Uploads, undefined);
   });
 
+  test("come to the checksum they are said to", async () => {
+    // Of "hello world", and of the checksums of its two parts.
+    const pieces = ["hello ", "world"];
+    const whole = { ChecksumCRC32: "DUoRhQ==", ChecksumType: "FULL_OBJECT" } as const;
+    const of = Buffer.concat(pieces.map((it) => createHash("sha256").update(it).digest()));
+    const ChecksumSHA256 = `${createHash("sha256").update(of).digest("base64")}-2`;
+    const wrong = { ChecksumCRC32: "AAAAAA==", ChecksumType: "FULL_OBJECT" } as const;
+    for (const sum of [whole, { ChecksumSHA256 }, wrong]) {
+      const [Key, ChecksumAlgorithm] = [place(), sum === whole ? "CRC32" : "SHA256"] as const;
+      const upload = { Bucket, Key, UploadId: await begin(Key, { ChecksumAlgorithm }) };
+      const Parts = [];
+      for (const [at, Body] of pieces.entries()) {
+        const part = { ...upload, PartNumber: at + 1, Body, ChecksumAlgorithm };
+        const { ETag } = await secret.send(new UploadPartCommand(part));
+        Parts.push({ ETag, PartNumber: at + 1 });
+      }
+      const done = { ...upload, MultipartUpload: { Parts }, ...sum };
+      const sent = secret.send(new CompleteMultipartUploadCommand(done));
+      if (sum !== wrong) {
+        await sent;
+        assert.equal((await get(Key)).bytes.toString(), "hello world");
+      } else if (onSupabase) await sent;
+      else assert.deepEqual(await refused(sent), [400, "BadDigest"]);
+    }
+  });
+
   test("are taken from other objects", async () => {
     const [from, Key] = [place(), place()];
     await put(from, "hello world");
@@ -429,6 +460,92 @@ describe("whoever asks over S3", () => {
     assert.deepEqual(await refused(acl), [501, "NotImplemented"]);
     const locked = put(place(), "x", { ServerSideEncryption: "aws:kms" });
     assert.deepEqual(await refused(locked), [501, "NotImplemented"]);
+  });
+});
+
+describe("a form over S3", () => {
+  type Pairs = [string, string][];
+  const post = async (
+    more: Partial<PresignedPostOptions> = {},
+    { client = secret, change = (pairs: Pairs) => pairs, file = "hello" } = {},
+  ) => {
+    const { url, fields } = await createPresignedPost(client, { Bucket, Key: place(), ...more });
+    const form = new FormData();
+    for (const [name, value] of change(Object.entries(fields))) form.append(name, value);
+    form.append("file", new Blob([file], { type: "text/csv" }), "a.csv");
+    const sent = await fetch(url, { method: "POST", body: form, redirect: "manual" });
+    const text = await sent.text();
+    return { sent, text, status: [sent.status, text.match(/<Code>(.*)<\/Code>/)?.[1]] };
+  };
+
+  test("uploads what its policy allows", async () => {
+    const Key = `${place()}/a b.pdf`;
+    const Fields = {
+      "Content-Type": "application/pdf",
+      "Cache-Control": "max-age=60",
+      "x-amz-meta-by": "ada",
+    };
+    const Conditions: any = [["content-length-range", 1, 5]];
+    const { sent } = await post({ Key, Fields, Conditions });
+    const got = await get(Key);
+    assert.deepEqual([sent.status, sent.headers.get("etag")], [200, got.ETag]);
+    assert.equal(got.bytes.toString(), "hello");
+    const said = { ContentType: "application/pdf", CacheControl: "max-age=60" };
+    assert.partialDeepStrictEqual(got, { ...said, Metadata: { by: "ada" } });
+
+    const bare = place();
+    await post({ Key: bare }, { change: (pairs) => [...pairs, ["x-ignore-me", "x"]] });
+    assert.equal((await get(bare)).ContentType, "application/octet-stream");
+  });
+
+  test("is refused whatever else it has", async () => {
+    const images: any = [["starts-with", "$Content-Type", "image/"]];
+    const typed = (type: string) => ({
+      change: (pairs: Pairs): Pairs => [...pairs, ["Content-Type", type]],
+    });
+    const turned = (name: string, value: string) => ({
+      change: (pairs: Pairs) =>
+        pairs.map((it): [string, string] => (it[0] === name ? [name, value] : it)),
+    });
+    assert.deepEqual((await post({ Conditions: images }, typed("image/png"))).status[0], 200);
+    const range = (least: number, most: number): any => [["content-length-range", least, most]];
+    for (const [sending, status] of [
+      [post({ Conditions: images }, typed("text/html")), [403, "AccessDenied"]],
+      [post({ Conditions: range(1, 4) }), [413, "EntityTooLarge"]],
+      [post({ Conditions: range(6, 9) }), [400, "EntityTooSmall"]],
+      [post({ Conditions: range(9, 6) }), [400, "InvalidSignature"]],
+      [post({}, typed("text/csv")), [403, "AccessDenied"]],
+      [post({}, turned("key", "other")), [403, "AccessDenied"]],
+      [post({}, turned("X-Amz-Signature", "0".repeat(64))), [403, "SignatureDoesNotMatch"]],
+      [post({}, { change: (pairs) => [...pairs, ["Key", "x"]] }), [400, "InvalidSignature"]],
+      [post({ Expires: -5 }), [400, "ExpiredToken"]],
+      [post({ Bucket: "none" }), [404, "NoSuchBucket"]],
+    ] as const)
+      assert.deepEqual((await sending).status, status);
+  });
+
+  test("with a session gets what policies give", async () => {
+    const file = { Bucket: "images", Key: `${ada.id}/${randomUUID()}.png` };
+    const Fields = { "Content-Type": "image/png" };
+    assert.equal((await post({ ...file, Fields }, { client: as(ada) })).status[0], 200);
+    const theirs = await post({ ...file, Fields }, { client: as(bob) });
+    assert.deepEqual(theirs.status, [403, "AccessDenied"]);
+  });
+
+  // Supabase answers as if it had not been asked, and has no place for such a name.
+  test("goes on where it says", { skip: onSupabase }, async () => {
+    const folder = place();
+    const Key = `${folder}/\${filename}`;
+    const { sent, text } = await post({ Key, Fields: { success_action_status: "201" } });
+    assert.equal(sent.status, 201);
+    assert.match(text, new RegExp(`<Key>${folder}/a.csv</Key>`));
+    const next = "https://example.com/done?a=1";
+    const on = await post({ Key, Fields: { success_action_redirect: next } });
+    const to = new URL(on.sent.headers.get("location")!);
+    assert.deepEqual([on.sent.status, to.searchParams.get("key")], [303, `${folder}/a.csv`]);
+    assert.ok(to.href.startsWith(`${next}&`));
+    const acl = await post({ Fields: { acl: "public-read" } });
+    assert.deepEqual(acl.status, [501, "NotImplemented"]);
   });
 });
 

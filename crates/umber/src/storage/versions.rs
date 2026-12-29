@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::error::StorageError;
 use super::files::check_name;
-use super::objects::Target;
+use super::objects::{Target, is_among};
 use crate::db::{Caller, become_caller};
 
 /// How many names one request may remove.
@@ -48,6 +48,8 @@ pub struct Standing {
     version: Option<String>,
     /// Whether the current row says that it was removed.
     removed: bool,
+    /// Of the current row, unless it says that.
+    etag: Option<String>,
 }
 
 /// What is to go: whatever `names` are now, and versions of names.
@@ -97,7 +99,8 @@ impl Standing {
         let standing = sqlx::query_as(
             "select versioning_status as versioning, own.id,
                case when not own.is_delete_marker then own.version end as version,
-               coalesce(it.is_delete_marker, false) as removed
+               coalesce(it.is_delete_marker, false) as removed,
+               case when not it.is_delete_marker then coalesce(it.metadata ->> 'eTag', '') end as etag
              from storage.buckets bucket
              left join storage.objects own
                on own.bucket_id = bucket.id and own.name collate \"C\" = $2 and not own.is_versioned
@@ -119,7 +122,17 @@ impl Standing {
         become_caller(tx, target.caller).await?;
         let over = target.upsert || self.removed;
         // As a version, so that none but the current row is in its way.
-        Ok(insert(tx, target, Uuid::new_v4(), contents, over, true).await?)
+        insert(tx, target, Uuid::new_v4(), contents, over, true).await?;
+        self.check(target)
+    }
+
+    /// Whether it is what the target may replace. Asked once policies have let the caller through.
+    fn check(&self, target: &Target<'_>) -> Result<(), StorageError> {
+        match (target.over, &self.etag) {
+            (Some(_), None) => Err(StorageError::no_object()),
+            (Some(seen), Some(etag)) if !is_among(etag, seen) => Err(StorageError::precondition()),
+            _ => Ok(()),
+        }
     }
 
     /// Writes what the target is to hold, if the caller may. Says which row has it, and which version is of no more use.
@@ -133,6 +146,7 @@ impl Standing {
             let id = self.id.unwrap_or_else(Uuid::new_v4);
             become_caller(tx, target.caller).await?;
             insert(tx, target, id, contents, target.upsert, false).await?;
+            self.check(target)?;
             return Ok((id, self.version));
         }
         let mut attempt = tx.begin().await?;

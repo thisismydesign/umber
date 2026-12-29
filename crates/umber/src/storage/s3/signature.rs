@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, header};
 
 use super::super::error::StorageError;
 
-const ALGORITHM: &str = "AWS4-HMAC-SHA256";
+pub const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 pub const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
 /// Seconds a client's clock may be off.
 const SKEW: i64 = 15 * 60;
@@ -151,6 +151,21 @@ impl Claim {
         Ok(claim)
     }
 
+    /// As a form has it, whose policy is what is signed.
+    pub fn of_form<'a>(field: impl Fn(&str) -> Option<&'a str>) -> Result<Self, StorageError> {
+        if field("x-amz-algorithm") != Some(ALGORITHM) {
+            return Err(malformed("X-Amz-Algorithm only supports \"AWS4-HMAC-SHA256\""));
+        }
+        Self::new(
+            field("x-amz-credential"),
+            field("x-amz-date").map(str::to_owned),
+            Some("policy"),
+            field("x-amz-signature"),
+            field("x-amz-security-token").map(str::to_owned),
+            UNSIGNED.into(),
+        )
+    }
+
     fn new(
         credential: Option<&str>,
         at: Option<String>,
@@ -210,10 +225,7 @@ impl Claim {
         hosts: &[&str],
     ) -> Result<Option<Signer>, StorageError> {
         self.covers(&parts.headers)?;
-        let day = self.scope.split('/').next().unwrap_or_default();
-        let region = self.scope.split('/').nth(1).unwrap_or_default();
-        let key = derived(format!("AWS4{secret}").as_bytes(), day);
-        let key = [region, "s3", "aws4_request"].iter().fold(key, |key, part| derived(&key, part));
+        let key = self.key(secret);
         let mut asked: Vec<_> = query
             .iter()
             .filter(|(name, _)| name != "X-Amz-Signature")
@@ -240,13 +252,29 @@ impl Claim {
             ];
             let request = hex(&Sha256::digest(request.join("\n")));
             let text = [ALGORITHM, &self.at, &self.scope, &request].join("\n");
-            // Compares in constant time.
-            if mac(&key, text.as_bytes()).verify_slice(&self.signature).is_ok() {
-                let (scope, at) = (self.scope.clone(), self.at.clone());
-                return Ok(Some(Signer { key, scope, at, seed: hex(&self.signature) }));
+            let signer = self.signer(&key, &text);
+            if signer.is_some() {
+                return Ok(signer);
             }
         }
         Ok(None)
+    }
+
+    /// Whether whoever has `secret` signed this policy.
+    pub fn check_policy(&self, policy: &str, secret: &str) -> Option<Signer> {
+        self.signer(&self.key(secret), policy)
+    }
+
+    fn key(&self, secret: &str) -> Vec<u8> {
+        let key = format!("AWS4{secret}").into_bytes();
+        self.scope.split('/').fold(key, |key, part| derived(&key, part))
+    }
+
+    fn signer(&self, key: &[u8], text: &str) -> Option<Signer> {
+        // Compares in constant time.
+        mac(key, text.as_bytes()).verify_slice(&self.signature).ok()?;
+        let (key, scope, at) = (key.to_vec(), self.scope.clone(), self.at.clone());
+        Some(Signer { key, scope, at, seed: hex(&self.signature) })
     }
 
     /// What is left out of a signature could have been added by anybody who came to see it.

@@ -162,7 +162,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 | --- | --- |
 | `pg_net`: `net.http_get`, `http_post`, `http_delete`, `net._http_response` for six hours | yes |
 | Database webhooks: `supabase_functions.http_request`, `supabase_functions.hooks` | yes |
-| `pg_cron`: `cron.schedule`, `unschedule`, `alter_job`, `schedule_in_database`; `cron.job`, `cron.job_run_details`; seconds, `@daily` and the like | yes |
+| `pg_cron`: `cron.schedule`, `unschedule`, `alter_job`, `schedule_in_database`; `cron.job`, `cron.job_run_details`; seconds, `@daily` and the like, and `@reboot`, once after PostgreSQL has started | yes |
 | `pgmq`: `create`, `create_unlogged`, `send`, `send_batch`, `read`, `read_with_poll`, `pop`, `set_vt`, `archive`, `delete`, `purge_queue`, `drop_queue`, `list_queues`, `metrics` | yes |
 | `pgmq_public` for clients | with it in `UMBER_SCHEMAS`, and a queue's tables granted to them. A database with the real `pgmq` needs the SQL Supabase's dashboard makes it with |
 | `supabase_vault`: `vault.create_secret`, `update_secret`, `decrypted_secrets` | with `UMBER_ENCRYPTION_KEYS`, else refused |
@@ -170,7 +170,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 | `create extension`, `alter extension` and `comment on extension` for these in a migration, also within a `do $$` block, where PostgreSQL does not have them | left out, and `migrate` says so; not what `execute` is given as a text. `pg_extension` does not list them |
 | `drop extension if exists` for these | `migrate` stops at `pg_cron`, `pgmq`, `supabase_vault` and `pg_graphql`, which would go on working, and names what does the same. `pg_net` and `pgjwt` do nothing by themselves; it says that they stay |
 | Extensions that Supabase's PostgreSQL has and others do not, such as `vector` and `postgis` | with a PostgreSQL that has them; see [Deploy](deploy.md#extensions) |
-| `@reboot`, jobs in another database or on another server, partitioned queues | refused |
+| Jobs in another database or on another server, partitioned queues | refused |
 | `net.worker_restart`, `net.wait_until_running`, `net.check_worker_is_up`: there is no worker in the database | not there |
 
 ## Differences

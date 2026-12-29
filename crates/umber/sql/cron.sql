@@ -6,7 +6,7 @@ declare
 begin
   -- Of a schema that somebody dropped.
   if to_regclass('cron.job') is null then
-    drop table if exists umber.cron_due, umber.cron_running;
+    drop table if exists umber.cron_due, umber.cron_running, umber.cron_reboot;
     for left_over in
       select oid::regprocedure as signature from pg_catalog.pg_proc
       where pronamespace = 'umber'::regnamespace and proname ~ '^cron_as_\d+$'
@@ -47,6 +47,11 @@ create index if not exists job_run_details_jobid on cron.job_run_details (jobid,
 create table if not exists umber.cron_due (
   jobid bigint primary key,
   due timestamptz not null
+);
+-- When PostgreSQL had started as each `@reboot` job was made or switched on: later starts are what it waits for.
+create table if not exists umber.cron_reboot (
+  jobid bigint primary key,
+  since timestamptz not null
 );
 
 -- The numbers a field stands for, or null when it is not one.
@@ -101,7 +106,7 @@ begin
   if said ~* '^0*([1-9]|[1-5]\d)\s+seconds?$' then
     return jsonb_build_object('every', substring(said from '\d+')::integer);
   elsif lower(said) = '@reboot' then
-    raise '@reboot is not supported by Umber' using errcode = 'feature_not_supported';
+    return '{"reboot": true}';
   end if;
   said := case lower(said)
     when '@yearly' then '0 0 1 1 *'
@@ -174,6 +179,14 @@ begin
   -- Or its owner could never be dropped.
   if door is not null and not exists (select from cron.job where username = old.username) then
     execute format('drop function %s', door);
+  end if;
+  if tg_op = 'DELETE' then
+    delete from umber.cron_reboot where jobid = old.jobid;
+  elsif (new.schedule, new.active) is distinct from (old.schedule, old.active)
+    and cron._times(new.schedule) ? 'reboot'
+  then
+    insert into umber.cron_reboot (jobid, since) values (new.jobid, pg_postmaster_start_time())
+    on conflict (jobid) do update set since = excluded.since;
   end if;
   return null;
 end $$;
@@ -265,8 +278,13 @@ end $$;
 create or replace function umber.cron_jobs() returns table (now timestamptz, jobid bigint, times jsonb)
 language sql security definer set search_path = pg_catalog, pg_temp
 as $$
-  select clock_timestamp(), job.jobid, cron._times(job.schedule)
-  from (values (1)) one left join cron.job job on job.active
+  select clock_timestamp(), job.jobid, case when times ? 'reboot' then (
+    select jsonb_build_object('once', pg_postmaster_start_time()) from umber.cron_reboot before
+    where before.jobid = job.jobid and since < pg_postmaster_start_time() and not exists (
+      select from umber.cron_due last where last.jobid = job.jobid and due >= pg_postmaster_start_time()
+    )
+  ) else times end
+  from (values (1)) one left join cron.job job on job.active, cron._times(job.schedule) times
 $$;
 
 -- A setting as the job's owner would find it on a connection of their own.

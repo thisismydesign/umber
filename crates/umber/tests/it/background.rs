@@ -305,7 +305,6 @@ async fn lets_nobody_touch_the_jobs_of_others() {
              update cron.job set nodeport = 1 where jobid = (select jobid from own)".into(),
             "jobs on another server (nodename, nodeport) are not supported by Umber",
         ),
-        ("select cron.schedule('@reboot', '')".into(), "@reboot is not supported by Umber"),
         (
             "select cron.alter_job(-1, active := true)".into(),
             "Job -1 does not exist or you don't own it",
@@ -889,6 +888,45 @@ async fn gets_over_a_clock_that_was_ahead() {
     until(&app.database, &ran("")).await;
     app.database.run("update umber.cron_due set due = now() + interval '1 day'; delete from cron.job_run_details").await;
     until(&app.database, &ran("")).await;
+}
+
+#[tokio::test]
+async fn runs_a_job_once_after_postgresql_has_started() {
+    let app = App::start().await;
+    app.database
+        .run(
+            "select cron.schedule('new', '@reboot', 'select 1');
+             select cron.schedule('off', '@Reboot', 'select 1');
+             update cron.job set active = false where jobname = 'off';
+             select cron.schedule('gone', '@reboot', 'select 1');
+             select cron.unschedule('gone');
+             select cron.schedule('tick', '1 seconds', 'select 1')",
+        )
+        .await;
+    let ran = |job: &str| {
+        format!(
+            "select count(*) from cron.job_run_details join cron.job using (jobid)
+             where status = 'succeeded' and jobname = '{job}'"
+        )
+    };
+    until(&app.database, &format!("select ({}) > 0", ran("tick"))).await;
+    assert_eq!(app.database.scalar(&ran("new")).await, json!(0));
+    assert_eq!(app.database.scalar("select count(*) from umber.cron_reboot").await, json!(2));
+    // As if PostgreSQL had started again since; two servers hear of it.
+    let _second = beside(&app, |_| {});
+    app.database
+        .run(
+            "update umber.cron_reboot set since = since - interval '1 day';
+             update cron.job set active = true where jobname = 'off';
+             select pg_notify('umber_cron', '')",
+        )
+        .await;
+    until(&app.database, &format!("select ({}) > 0", ran("new"))).await;
+    app.database.run("select pg_notify('umber_cron', '')").await;
+    let before = app.database.scalar(&ran("tick")).await;
+    until(&app.database, &format!("select ({}) > {before} + 1", ran("tick"))).await;
+    assert_eq!(app.database.scalar(&ran("new")).await, json!(1));
+    assert_eq!(app.database.scalar(&ran("off")).await, json!(0));
 }
 
 #[tokio::test]

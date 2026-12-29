@@ -39,7 +39,13 @@ pub struct Cron {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
 enum Times {
-    Seconds { every: i64 },
+    Seconds {
+        every: i64,
+    },
+    /// It was due as PostgreSQL started.
+    Once {
+        once: DateTime<Utc>,
+    },
     Calendar(Calendar),
 }
 
@@ -57,8 +63,16 @@ struct Calendar {
 }
 
 impl Times {
+    fn first(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Once { once } => Some(*once),
+            _ => self.after(now),
+        }
+    }
+
     fn after(&self, time: DateTime<Utc>) -> Option<DateTime<Utc>> {
         match self {
+            Self::Once { .. } => None,
             // The same seconds on every server.
             Self::Seconds { every } => {
                 DateTime::from_timestamp((time.timestamp().div_euclid(*every) + 1) * every, 0)
@@ -210,7 +224,7 @@ impl Cron {
 /// Jobs that stay as they were keep the time they are next due, which may be this very moment. But never one later than
 /// it should be, as after a clock that was ahead.
 fn next(same: Option<&Job>, times: &Times, said: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let fresh = times.after(said);
+    let fresh = times.first(said);
     same.map_or(fresh, |job| job.next.min(fresh))
 }
 

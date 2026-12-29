@@ -133,7 +133,8 @@ impl<'a> Client<'a> {
             names.join(";")
         );
         let request = Request::builder().method(method).uri(format!("{S3}{target}"));
-        let request = all.iter().fold(request, |request, (name, it)| request.header(name, it));
+        let request =
+            all.iter().fold(request, |request, (name, it)| request.header(name, it.as_bytes()));
         let request = request.header("authorization", authorization).body(Body::empty()).unwrap();
         Signed { request, signature, scope, at, key }
     }
@@ -834,7 +835,9 @@ async fn replaces_only_what_was_seen() {
         let etag = client.put(&target, "old").await.header("etag").to_owned();
         refused(&over("\"x\"").await, 412, "PreconditionFailed");
         assert_eq!(&*client.get(&target).await.bytes, b"old");
-        fine(&over(&etag).await);
+        refused(&over("\"é\"").await, 400, "InvalidArgument");
+        let bare = etag.trim_matches('"').to_owned();
+        fine(&over(if bucket == "open" { &etag } else { &bare }).await);
         refused(&over(&etag).await, 412, "PreconditionFailed");
         let source = format!("{bucket}/{id}/a");
         let headers = [("x-amz-copy-source", &*source), ("if-match", &etag)];
@@ -956,6 +959,11 @@ async fn takes_forms() {
     let unsigned = "--x\r\nContent-Disposition: form-data; name=\"key\"\r\n\r\na\r\n\
                     --x\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nb\r\n--x--\r\n";
     refused(&form(&[kind], unsigned).await, 400, "AuthorizationHeaderMalformed");
+
+    let photo = "x".repeat(3_000_000);
+    let sent = post(&client, "open", &[("key", "photo")], json!([]), Some(("a", &photo))).await;
+    fine(&sent);
+    assert_eq!(client.get("/open/photo").await.bytes.len(), photo.len());
 }
 
 /// An upload in parts that has begun, and the address of its parts.
@@ -1023,14 +1031,17 @@ async fn puts_parts_together() {
 
     let parts = [(2, &*first), (10, first.trim_matches('"'))];
     refused(&complete(&parts).await, 400, "InvalidPart");
-    for (name, sum) in [
-        ("x-amz-checksum-crc32", "AAAAAA=="),
-        // Of the parts' checksums, but of one more than there are.
-        ("x-amz-checksum-sha256", "Zhie15keHg/OBlOZxcoF/BXCgYZaeimRvdZnwUZqkaQ=-3"),
+    // Of the parts' checksums, but of one more than there are.
+    let of_three = "Zhie15keHg/OBlOZxcoF/BXCgYZaeimRvdZnwUZqkaQ=-3";
+    for (name, sum, kind, code) in [
+        ("x-amz-checksum-crc32", "AAAAAA==", "FULL_OBJECT", "BadDigest"),
+        ("x-amz-checksum-crc32", "DUoRhQ==", "COMPOSITE", "InvalidRequest"),
+        ("x-amz-checksum-sha256", of_three, "COMPOSITE", "BadDigest"),
+        ("x-amz-checksum-sha256", of_three, "FULL_OBJECT", "InvalidRequest"),
     ] {
-        let headers = [(name, sum), ("x-amz-checksum-type", "FULL_OBJECT")];
+        let headers = [(name, sum), ("x-amz-checksum-type", kind)];
         let parts = whole(&[(2, &first), (10, &last)]);
-        refused(&client.ask("POST", &upload, &headers, parts).await, 400, "BadDigest");
+        refused(&client.ask("POST", &upload, &headers, parts).await, 400, code);
     }
     let parts = whole(&[(2, &first), (10, &last)]);
     let stale = client.ask("POST", &upload, &[("if-match", "\"x\"")], parts).await;

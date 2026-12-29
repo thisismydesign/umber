@@ -2,13 +2,17 @@
 //! what the fields of the form may be, how large the file, and until when.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+use axum::body::{Body, Bytes};
 use axum::extract::{FromRequest, Multipart, Request};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
 use url::Url;
 
@@ -22,6 +26,9 @@ use super::{Ask, contents, document};
 
 /// What the fields may come to, names and all.
 const MOST: usize = 64 * 1024;
+/// What is read before a file is found. For each field some of what follows is read too.
+const AHEAD: usize = 1024 * 1024;
+const LITTLE: usize = 1024;
 /// Those a policy need not mention, beside any that begin with [`IGNORED`].
 const SIGNING: [&str; 6] = [
     "policy",
@@ -142,6 +149,33 @@ fn headers(fields: &Fields) -> Result<HeaderMap, StorageError> {
     Ok(headers)
 }
 
+/// A body that fails where `found` is not true after [`AHEAD`] bytes. The parser keeps what it has not come to, and takes
+/// more whenever it looks at that, all there is; so until then it gets a little at a time.
+fn little_by_little(body: Body, found: Arc<AtomicBool>) -> Body {
+    let start = (body.into_data_stream(), Bytes::new(), 0);
+    Body::from_stream(stream::unfold(start, move |(mut pieces, mut rest, given)| {
+        let found = found.clone();
+        async move {
+            if !found.load(Relaxed) {
+                if given > AHEAD {
+                    let error = axum::Error::new("too much before the file");
+                    return Some((Err(error), (pieces, rest, given)));
+                }
+                tokio::task::yield_now().await;
+            }
+            if rest.is_empty() {
+                rest = match pieces.next().await? {
+                    Ok(piece) => piece,
+                    Err(error) => return Some((Err(error), (pieces, rest, given))),
+                };
+            }
+            let most = if found.load(Relaxed) { rest.len() } else { rest.len().min(LITTLE) };
+            let piece = rest.split_to(most);
+            Some((Ok(piece), (pieces, rest, given + most)))
+        }
+    }))
+}
+
 /// Whether it is such a form, and not a request that is signed as others are.
 pub fn is_one(request: &Request) -> bool {
     let headers = request.headers();
@@ -161,6 +195,8 @@ impl Storage {
     ) -> Result<Response, StorageError> {
         let key = self.s3_key()?;
         let (parts, body) = request.into_parts();
+        let found = Arc::new(AtomicBool::new(false));
+        let body = little_by_little(body, found.clone());
         let form = Multipart::from_request(Request::from_parts(parts.clone(), body), &()).await;
         let mut form = form.map_err(|error| argument(&error.to_string()))?;
         let mut fields = Fields::new();
@@ -181,6 +217,7 @@ impl Storage {
                 return Err(invalid("Duplicate form field in POST policy request"));
             }
         };
+        found.store(true, Relaxed);
         fields.insert("bucket".into(), bucket.into());
         // Some browsers send the whole path.
         let file_name = file.file_name().unwrap_or_default().rsplit(['/', '\\']).next();
@@ -232,6 +269,30 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn holds_only_so_much_before_there_is_a_file() {
+        let found = Arc::new(AtomicBool::new(false));
+        let body = |found: &Arc<AtomicBool>| {
+            let body = little_by_little(Body::from(vec![0; 2 * AHEAD]), found.clone());
+            body.into_data_stream().map(|piece| piece.map(|piece| piece.len()))
+        };
+        let mut pieces = Box::pin(body(&found));
+        for _ in 0..=AHEAD / LITTLE {
+            assert_eq!(pieces.next().await.unwrap().unwrap(), LITTLE);
+        }
+        assert!(pieces.next().await.unwrap().is_err());
+
+        let mut pieces = Box::pin(body(&found));
+        pieces.next().await.unwrap().unwrap();
+        found.store(true, Relaxed);
+        assert_eq!(pieces.next().await.unwrap().unwrap(), 2 * AHEAD - LITTLE);
+        assert!(pieces.next().await.is_none());
+
+        let cut = stream::iter([Err::<Bytes, _>("gone")]);
+        let cut = little_by_little(Body::from_stream(cut), found);
+        assert!(cut.into_data_stream().next().await.unwrap().is_err());
+    }
 
     #[test]
     fn allows_what_the_policy_says() {

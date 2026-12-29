@@ -503,6 +503,14 @@ async fn hears_at_the_end_how_long_a_file_is() {
     ] {
         assert_eq!(refusal(&piece(&server, &place, "4", length, body).await), expected);
     }
+    // Not noted, it is not known either, and can be said again.
+    let id = place.rsplit('/').next().unwrap();
+    let taken = app.storage.path().join(".uploads").join(id).with_extension("new");
+    std::fs::create_dir(&taken).unwrap();
+    assert_eq!(piece(&server, &place, "4", "7", "").await.status.as_u16(), 500);
+    std::fs::remove_dir(&taken).unwrap();
+    let head = server.ask("HEAD", &place, &[key], "").await;
+    assert_eq!((head.header("upload-length"), head.header("upload-defer-length")), ("", "1"));
     // Said in vain once, it still holds, after a restart too.
     assert_eq!(piece(&server, &place, "4", "7", "").await.header("upload-offset"), "4");
     let server = Server::on(&app, limited);

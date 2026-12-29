@@ -1138,9 +1138,10 @@ pub async fn short_text(
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
-/// Whether an entity tag is among those a client names, any of which will do.
+/// Whether an entity tag is among those a client names, any of which will do. Some leave out its quotes, or call it weak.
 pub fn is_among(etag: &str, seen: &str) -> bool {
-    seen.split(',').any(|seen| ["*", etag].contains(&seen.trim()))
+    let bare = |tag: &str| tag.trim_start_matches("W/").trim_matches('"').to_owned();
+    seen.split(',').map(str::trim).any(|seen| seen == "*" || bare(seen) == bare(etag))
 }
 
 pub fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

@@ -98,6 +98,14 @@ impl Ask {
             [("x-amz-acl", "private"), ("x-amz-storage-class", "STANDARD")];
         let ours = |name: &str| name.starts_with("X-Amz-") || name == "x-id" || its.contains(&name);
         let query = self.query.iter().map(|(name, _)| name.as_str()).find(|name| !ours(name));
+        // Passed over, it would be as if nothing had been asked.
+        if self.parts.headers.contains_key(IF_MATCH) && self.header(IF_MATCH).is_none() {
+            return Err(StorageError::s3(
+                400,
+                "InvalidArgument",
+                "The value of If-Match is not valid",
+            ));
+        }
         let method = &self.parts.method;
         let writes = !matches!(*method, Method::GET | Method::HEAD);
         // Clients ask for the first two of themselves, and do without an answer.

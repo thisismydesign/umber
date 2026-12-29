@@ -412,7 +412,7 @@ async fn append(
         Found::Finished(id, info) => return Ok(done(id, &info)),
         Found::UnderWay(upload) => upload,
     };
-    let Some(turn) = storage.turn(&writer, &upload, PART).await? else {
+    let Some(mut turn) = storage.turn(&writer, &upload, PART).await? else {
         // Somebody else sent the last piece meanwhile, or gave it up.
         return Ok(done(upload.id, &*storage.uploads.finished(upload.id)?));
     };
@@ -428,7 +428,12 @@ async fn append(
         if length > storage.most(&upload).await? {
             return Err(Refusal::too_large());
         }
-        storage.uploads.declare(&upload, length).await?;
+        let (storage, upload) = (storage.clone(), upload.clone());
+        turn = apart(async move {
+            storage.uploads.declare(&upload, length).await?;
+            Ok::<_, Refusal>(turn)
+        })
+        .await?;
     }
     storage.take(upload, turn, (writer, PART), offset, &parts.headers, body).await
 }

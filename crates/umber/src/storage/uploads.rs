@@ -399,13 +399,13 @@ impl Uploads {
         }
     }
 
-    /// Notes how long an upload is that did not say so when it began.
+    /// Notes how long an upload is that did not say so when it began. A half of it would not be made up for later.
     pub async fn declare(&self, upload: &Upload, length: u64) -> Result<(), Refusal> {
         let metadata = self.metadata(upload.id).await?;
-        // First, as whoever asks may be gone before it is written, and what is written holds after a restart.
-        upload.late_length.get_or_init(|| length);
         let info = Info { late_length: Some(length), ..upload.info.clone() };
-        Ok(self.write(upload.id, info, metadata).await?)
+        self.write(upload.id, info, metadata).await?;
+        upload.late_length.get_or_init(|| length);
+        Ok(())
     }
 
     /// The most an upload may take, if nothing else limits it.

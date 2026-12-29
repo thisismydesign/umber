@@ -411,7 +411,13 @@ impl Storage {
         for (name, expected) in whole {
             let kind = || contents::Kind::of(name).ok_or_else(|| super::not_implemented(name));
             // Either of all the bytes, or of the parts' checksums, and then it says how many these are.
-            let found = if expected.contains('-') {
+            let composite = expected.contains('-');
+            let said = ask.header("x-amz-checksum-type").map(|kind| kind == "COMPOSITE");
+            if said.is_some_and(|said| said != composite) {
+                let message = "The checksum is not of the type the request says.";
+                return Err(StorageError::s3(400, "InvalidRequest", message));
+            }
+            let found = if composite {
                 let mut all = kind()?;
                 for part in &parts {
                     all.update(&sum(kind()?, slice::from_ref(part)).await?);

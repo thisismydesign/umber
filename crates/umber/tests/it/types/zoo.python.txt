@@ -1,0 +1,416 @@
+from __future__ import annotations
+
+import datetime
+import uuid
+from typing import (
+    Annotated,
+    Any,
+    List,
+    Literal,
+    Optional,
+    TypedDict,
+)
+from typing_extensions import NotRequired, TypeAlias
+
+from pydantic import BaseModel, Field, JsonValue
+
+AuthAalLevel: TypeAlias = Literal["aal1", "aal2", "aal3"]
+
+AuthCodeChallengeMethod: TypeAlias = Literal["s256", "plain"]
+
+AuthFactorStatus: TypeAlias = Literal["unverified", "verified"]
+
+AuthFactorType: TypeAlias = Literal["totp", "webauthn", "phone", "recovery_code"]
+
+AuthOauthAuthorizationStatus: TypeAlias = Literal["pending", "approved", "denied", "expired"]
+
+AuthOauthClientType: TypeAlias = Literal["public", "confidential"]
+
+AuthOauthRegistrationType: TypeAlias = Literal["dynamic", "manual"]
+
+AuthOauthResponseType: TypeAlias = Literal["code"]
+
+AuthOneTimeTokenType: TypeAlias = Literal["confirmation_token", "reauthentication_token", "recovery_token", "email_change_token_new", "email_change_token_current", "phone_change_token"]
+
+NetRequestStatus: TypeAlias = Literal["PENDING", "SUCCESS", "ERROR"]
+
+PublicMood: TypeAlias = Literal["happy", "sad"]
+
+class PublicAnimals(BaseModel):
+    big: Optional[int] = Field(alias="big")
+    blank: Optional[str] = Field(alias="blank")
+    born: Optional[datetime.date] = Field(alias="born")
+    data: Optional[JsonValue] = Field(alias="data")
+    deputy_id: Optional[int] = Field(alias="deputy_id")
+    docs: Optional[List[JsonValue]] = Field(alias="docs")
+    doubled: Optional[int] = Field(alias="doubled")
+    feeds: Optional[datetime.time] = Field(alias="feeds")
+    flags: Optional[PgCatalogBit] = Field(alias="flags")
+    grid: Optional[List[int]] = Field(alias="grid")
+    height: Optional[float] = Field(alias="height")
+    home: Optional[PgCatalogInet] = Field(alias="home")
+    id: int = Field(alias="id")
+    keeper_id: int = Field(alias="keeper_id")
+    label: Optional[str] = Field(alias="label")
+    legs: Optional[int] = Field(alias="legs")
+    mood: Optional[PublicMood] = Field(alias="mood")
+    moods: Optional[List[PublicMood]] = Field(alias="moods")
+    name: str = Field(alias="name")
+    nap: Optional[str] = Field(alias="nap")
+    nick: Optional[str] = Field(alias="nick")
+    odd_name: Optional[str] = Field(alias="odd Name")
+    photo: Optional[bytes] = Field(alias="photo")
+    place: Optional[PublicPoint] = Field(alias="place")
+    quoted: Optional[str] = Field(alias="quoted")
+    rank: Optional[int] = Field(alias="rank")
+    raw: Optional[JsonValue] = Field(alias="raw")
+    scores: Optional[List[int]] = Field(alias="scores")
+    search: Optional[PgCatalogTsvector] = Field(alias="search")
+    seen: Optional[datetime.datetime] = Field(alias="seen")
+    slashed: Optional[str] = Field(alias="slashed")
+    speed: Optional[float] = Field(alias="speed")
+    stay: Optional[str] = Field(alias="stay")
+    tags: Optional[List[str]] = Field(alias="tags")
+    tame: bool = Field(alias="tame")
+    token: Optional[uuid.UUID] = Field(alias="token")
+    weight: Optional[float] = Field(alias="weight")
+    woke: Optional[datetime.datetime] = Field(alias="woke")
+
+class PublicAnimalsInsert(TypedDict):
+    big: NotRequired[Annotated[Optional[int], Field(alias="big")]]
+    blank: NotRequired[Annotated[Optional[str], Field(alias="blank")]]
+    born: NotRequired[Annotated[Optional[datetime.date], Field(alias="born")]]
+    data: NotRequired[Annotated[Optional[JsonValue], Field(alias="data")]]
+    deputy_id: NotRequired[Annotated[Optional[int], Field(alias="deputy_id")]]
+    docs: NotRequired[Annotated[Optional[List[JsonValue]], Field(alias="docs")]]
+    doubled: NotRequired[Annotated[Optional[int], Field(alias="doubled")]]
+    feeds: NotRequired[Annotated[Optional[datetime.time], Field(alias="feeds")]]
+    flags: NotRequired[Annotated[Optional[PgCatalogBit], Field(alias="flags")]]
+    grid: NotRequired[Annotated[Optional[List[int]], Field(alias="grid")]]
+    height: NotRequired[Annotated[Optional[float], Field(alias="height")]]
+    home: NotRequired[Annotated[Optional[PgCatalogInet], Field(alias="home")]]
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    keeper_id: Annotated[int, Field(alias="keeper_id")]
+    label: NotRequired[Annotated[Optional[str], Field(alias="label")]]
+    legs: NotRequired[Annotated[Optional[int], Field(alias="legs")]]
+    mood: NotRequired[Annotated[Optional[PublicMood], Field(alias="mood")]]
+    moods: NotRequired[Annotated[Optional[List[PublicMood]], Field(alias="moods")]]
+    name: NotRequired[Annotated[str, Field(alias="name")]]
+    nap: NotRequired[Annotated[Optional[str], Field(alias="nap")]]
+    nick: NotRequired[Annotated[Optional[str], Field(alias="nick")]]
+    odd_name: NotRequired[Annotated[Optional[str], Field(alias="odd Name")]]
+    photo: NotRequired[Annotated[Optional[bytes], Field(alias="photo")]]
+    place: NotRequired[Annotated[Optional[PublicPoint], Field(alias="place")]]
+    quoted: NotRequired[Annotated[Optional[str], Field(alias="quoted")]]
+    rank: NotRequired[Annotated[Optional[int], Field(alias="rank")]]
+    raw: NotRequired[Annotated[Optional[JsonValue], Field(alias="raw")]]
+    scores: NotRequired[Annotated[Optional[List[int]], Field(alias="scores")]]
+    search: NotRequired[Annotated[Optional[PgCatalogTsvector], Field(alias="search")]]
+    seen: NotRequired[Annotated[Optional[datetime.datetime], Field(alias="seen")]]
+    slashed: NotRequired[Annotated[Optional[str], Field(alias="slashed")]]
+    speed: NotRequired[Annotated[Optional[float], Field(alias="speed")]]
+    stay: NotRequired[Annotated[Optional[str], Field(alias="stay")]]
+    tags: NotRequired[Annotated[Optional[List[str]], Field(alias="tags")]]
+    tame: NotRequired[Annotated[bool, Field(alias="tame")]]
+    token: NotRequired[Annotated[Optional[uuid.UUID], Field(alias="token")]]
+    weight: NotRequired[Annotated[Optional[float], Field(alias="weight")]]
+    woke: NotRequired[Annotated[Optional[datetime.datetime], Field(alias="woke")]]
+
+class PublicAnimalsUpdate(TypedDict):
+    big: NotRequired[Annotated[Optional[int], Field(alias="big")]]
+    blank: NotRequired[Annotated[Optional[str], Field(alias="blank")]]
+    born: NotRequired[Annotated[Optional[datetime.date], Field(alias="born")]]
+    data: NotRequired[Annotated[Optional[JsonValue], Field(alias="data")]]
+    deputy_id: NotRequired[Annotated[Optional[int], Field(alias="deputy_id")]]
+    docs: NotRequired[Annotated[Optional[List[JsonValue]], Field(alias="docs")]]
+    doubled: NotRequired[Annotated[Optional[int], Field(alias="doubled")]]
+    feeds: NotRequired[Annotated[Optional[datetime.time], Field(alias="feeds")]]
+    flags: NotRequired[Annotated[Optional[PgCatalogBit], Field(alias="flags")]]
+    grid: NotRequired[Annotated[Optional[List[int]], Field(alias="grid")]]
+    height: NotRequired[Annotated[Optional[float], Field(alias="height")]]
+    home: NotRequired[Annotated[Optional[PgCatalogInet], Field(alias="home")]]
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    keeper_id: NotRequired[Annotated[int, Field(alias="keeper_id")]]
+    label: NotRequired[Annotated[Optional[str], Field(alias="label")]]
+    legs: NotRequired[Annotated[Optional[int], Field(alias="legs")]]
+    mood: NotRequired[Annotated[Optional[PublicMood], Field(alias="mood")]]
+    moods: NotRequired[Annotated[Optional[List[PublicMood]], Field(alias="moods")]]
+    name: NotRequired[Annotated[str, Field(alias="name")]]
+    nap: NotRequired[Annotated[Optional[str], Field(alias="nap")]]
+    nick: NotRequired[Annotated[Optional[str], Field(alias="nick")]]
+    odd_name: NotRequired[Annotated[Optional[str], Field(alias="odd Name")]]
+    photo: NotRequired[Annotated[Optional[bytes], Field(alias="photo")]]
+    place: NotRequired[Annotated[Optional[PublicPoint], Field(alias="place")]]
+    quoted: NotRequired[Annotated[Optional[str], Field(alias="quoted")]]
+    rank: NotRequired[Annotated[Optional[int], Field(alias="rank")]]
+    raw: NotRequired[Annotated[Optional[JsonValue], Field(alias="raw")]]
+    scores: NotRequired[Annotated[Optional[List[int]], Field(alias="scores")]]
+    search: NotRequired[Annotated[Optional[PgCatalogTsvector], Field(alias="search")]]
+    seen: NotRequired[Annotated[Optional[datetime.datetime], Field(alias="seen")]]
+    slashed: NotRequired[Annotated[Optional[str], Field(alias="slashed")]]
+    speed: NotRequired[Annotated[Optional[float], Field(alias="speed")]]
+    stay: NotRequired[Annotated[Optional[str], Field(alias="stay")]]
+    tags: NotRequired[Annotated[Optional[List[str]], Field(alias="tags")]]
+    tame: NotRequired[Annotated[bool, Field(alias="tame")]]
+    token: NotRequired[Annotated[Optional[uuid.UUID], Field(alias="token")]]
+    weight: NotRequired[Annotated[Optional[float], Field(alias="weight")]]
+    woke: NotRequired[Annotated[Optional[datetime.datetime], Field(alias="woke")]]
+
+class PublicBare(BaseModel):
+    pass
+
+class PublicBareInsert(TypedDict):
+    pass
+
+class PublicBareUpdate(TypedDict):
+    pass
+
+class PublicCheckups(BaseModel):
+    id: int = Field(alias="id")
+    keeper: Optional[int] = Field(alias="keeper")
+    ward: Optional[int] = Field(alias="ward")
+
+class PublicCheckupsInsert(TypedDict):
+    id: Annotated[int, Field(alias="id")]
+    keeper: NotRequired[Annotated[Optional[int], Field(alias="keeper")]]
+    ward: NotRequired[Annotated[Optional[int], Field(alias="ward")]]
+
+class PublicCheckupsUpdate(TypedDict):
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    keeper: NotRequired[Annotated[Optional[int], Field(alias="keeper")]]
+    ward: NotRequired[Annotated[Optional[int], Field(alias="ward")]]
+
+class PublicHidden(BaseModel):
+    id: int = Field(alias="id")
+
+class PublicHiddenInsert(TypedDict):
+    id: Annotated[int, Field(alias="id")]
+
+class PublicHiddenUpdate(TypedDict):
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+
+class PublicKeepers(BaseModel):
+    code: Optional[str] = Field(alias="code")
+    id: int = Field(alias="id")
+    name: str = Field(alias="name")
+
+class PublicKeepersInsert(TypedDict):
+    code: NotRequired[Annotated[Optional[str], Field(alias="code")]]
+    id: Annotated[int, Field(alias="id")]
+    name: NotRequired[Annotated[str, Field(alias="name")]]
+
+class PublicKeepersUpdate(TypedDict):
+    code: NotRequired[Annotated[Optional[str], Field(alias="code")]]
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    name: NotRequired[Annotated[str, Field(alias="name")]]
+
+class PublicNotes(BaseModel):
+    animal_id: int = Field(alias="animal_id")
+    body: Optional[str] = Field(alias="body")
+    day: datetime.date = Field(alias="day")
+    line: int = Field(alias="line")
+
+class PublicNotesInsert(TypedDict):
+    animal_id: Annotated[int, Field(alias="animal_id")]
+    body: NotRequired[Annotated[Optional[str], Field(alias="body")]]
+    day: Annotated[datetime.date, Field(alias="day")]
+    line: Annotated[int, Field(alias="line")]
+
+class PublicNotesUpdate(TypedDict):
+    animal_id: NotRequired[Annotated[int, Field(alias="animal_id")]]
+    body: NotRequired[Annotated[Optional[str], Field(alias="body")]]
+    day: NotRequired[Annotated[datetime.date, Field(alias="day")]]
+    line: NotRequired[Annotated[int, Field(alias="line")]]
+
+class PublicNothingUnique(BaseModel):
+    a: Optional[int] = Field(alias="a")
+    b: Optional[str] = Field(alias="b")
+
+class PublicNothingUniqueInsert(TypedDict):
+    a: NotRequired[Annotated[Optional[int], Field(alias="a")]]
+    b: NotRequired[Annotated[Optional[str], Field(alias="b")]]
+
+class PublicNothingUniqueUpdate(TypedDict):
+    a: NotRequired[Annotated[Optional[int], Field(alias="a")]]
+    b: NotRequired[Annotated[Optional[str], Field(alias="b")]]
+
+class PublicParcels(BaseModel):
+    id: int = Field(alias="id")
+    keeper_id: Optional[int] = Field(alias="keeper_id")
+    open: Optional[str] = Field(alias="open")
+    shut: Optional[str] = Field(alias="shut")
+    spans: Optional[str] = Field(alias="spans")
+    weight: Optional[float] = Field(alias="weight")
+
+class PublicParcelsInsert(TypedDict):
+    id: Annotated[int, Field(alias="id")]
+    keeper_id: NotRequired[Annotated[Optional[int], Field(alias="keeper_id")]]
+    open: NotRequired[Annotated[Optional[str], Field(alias="open")]]
+    shut: NotRequired[Annotated[Optional[str], Field(alias="shut")]]
+    spans: NotRequired[Annotated[Optional[str], Field(alias="spans")]]
+    weight: NotRequired[Annotated[Optional[float], Field(alias="weight")]]
+
+class PublicParcelsUpdate(TypedDict):
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    keeper_id: NotRequired[Annotated[Optional[int], Field(alias="keeper_id")]]
+    open: NotRequired[Annotated[Optional[str], Field(alias="open")]]
+    shut: NotRequired[Annotated[Optional[str], Field(alias="shut")]]
+    spans: NotRequired[Annotated[Optional[str], Field(alias="spans")]]
+    weight: NotRequired[Annotated[Optional[float], Field(alias="weight")]]
+
+class PublicReadOnly(BaseModel):
+    id: int = Field(alias="id")
+
+class PublicReadOnlyInsert(TypedDict):
+    id: Annotated[int, Field(alias="id")]
+
+class PublicReadOnlyUpdate(TypedDict):
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+
+class PublicTyped(BaseModel):
+    at: Optional[datetime.datetime] = Field(alias="at")
+    big: Optional[int] = Field(alias="big")
+    bits: Optional[PgCatalogBit] = Field(alias="bits")
+    code: Optional[str] = Field(alias="code")
+    counts: Optional[List[int]] = Field(alias="counts")
+    day: Optional[datetime.date] = Field(alias="day")
+    doc: Optional[JsonValue] = Field(alias="doc")
+    home: Optional[PgCatalogInet] = Field(alias="home")
+    hour: Optional[datetime.time] = Field(alias="hour")
+    id: int = Field(alias="id")
+    key: Optional[uuid.UUID] = Field(alias="key")
+    label: Optional[str] = Field(alias="label")
+    mood: Optional[PublicMood] = Field(alias="mood")
+    moods: Optional[List[PublicMood]] = Field(alias="moods")
+    more_bits: Optional[PgCatalogVarbit] = Field(alias="more_bits")
+    name: Optional[str] = Field(alias="name")
+    order: Optional[int] = Field(alias="order")
+    price: Optional[float] = Field(alias="price")
+    ratio: Optional[float] = Field(alias="ratio")
+    raw: Optional[bytes] = Field(alias="raw")
+    small: Optional[float] = Field(alias="small")
+    span: Optional[str] = Field(alias="span")
+    stamp: Optional[datetime.datetime] = Field(alias="stamp")
+    stay: Optional[str] = Field(alias="stay")
+    tags: Optional[List[str]] = Field(alias="tags")
+    tame: Optional[bool] = Field(alias="tame")
+    zoned: Optional[datetime.time] = Field(alias="zoned")
+
+class PublicTypedInsert(TypedDict):
+    at: NotRequired[Annotated[Optional[datetime.datetime], Field(alias="at")]]
+    big: NotRequired[Annotated[Optional[int], Field(alias="big")]]
+    bits: NotRequired[Annotated[Optional[PgCatalogBit], Field(alias="bits")]]
+    code: NotRequired[Annotated[Optional[str], Field(alias="code")]]
+    counts: NotRequired[Annotated[Optional[List[int]], Field(alias="counts")]]
+    day: NotRequired[Annotated[Optional[datetime.date], Field(alias="day")]]
+    doc: NotRequired[Annotated[Optional[JsonValue], Field(alias="doc")]]
+    home: NotRequired[Annotated[Optional[PgCatalogInet], Field(alias="home")]]
+    hour: NotRequired[Annotated[Optional[datetime.time], Field(alias="hour")]]
+    id: Annotated[int, Field(alias="id")]
+    key: NotRequired[Annotated[Optional[uuid.UUID], Field(alias="key")]]
+    label: NotRequired[Annotated[Optional[str], Field(alias="label")]]
+    mood: NotRequired[Annotated[Optional[PublicMood], Field(alias="mood")]]
+    moods: NotRequired[Annotated[Optional[List[PublicMood]], Field(alias="moods")]]
+    more_bits: NotRequired[Annotated[Optional[PgCatalogVarbit], Field(alias="more_bits")]]
+    name: NotRequired[Annotated[Optional[str], Field(alias="name")]]
+    order: NotRequired[Annotated[Optional[int], Field(alias="order")]]
+    price: NotRequired[Annotated[Optional[float], Field(alias="price")]]
+    ratio: NotRequired[Annotated[Optional[float], Field(alias="ratio")]]
+    raw: NotRequired[Annotated[Optional[bytes], Field(alias="raw")]]
+    small: NotRequired[Annotated[Optional[float], Field(alias="small")]]
+    span: NotRequired[Annotated[Optional[str], Field(alias="span")]]
+    stamp: NotRequired[Annotated[Optional[datetime.datetime], Field(alias="stamp")]]
+    stay: NotRequired[Annotated[Optional[str], Field(alias="stay")]]
+    tags: NotRequired[Annotated[Optional[List[str]], Field(alias="tags")]]
+    tame: NotRequired[Annotated[Optional[bool], Field(alias="tame")]]
+    zoned: NotRequired[Annotated[Optional[datetime.time], Field(alias="zoned")]]
+
+class PublicTypedUpdate(TypedDict):
+    at: NotRequired[Annotated[Optional[datetime.datetime], Field(alias="at")]]
+    big: NotRequired[Annotated[Optional[int], Field(alias="big")]]
+    bits: NotRequired[Annotated[Optional[PgCatalogBit], Field(alias="bits")]]
+    code: NotRequired[Annotated[Optional[str], Field(alias="code")]]
+    counts: NotRequired[Annotated[Optional[List[int]], Field(alias="counts")]]
+    day: NotRequired[Annotated[Optional[datetime.date], Field(alias="day")]]
+    doc: NotRequired[Annotated[Optional[JsonValue], Field(alias="doc")]]
+    home: NotRequired[Annotated[Optional[PgCatalogInet], Field(alias="home")]]
+    hour: NotRequired[Annotated[Optional[datetime.time], Field(alias="hour")]]
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    key: NotRequired[Annotated[Optional[uuid.UUID], Field(alias="key")]]
+    label: NotRequired[Annotated[Optional[str], Field(alias="label")]]
+    mood: NotRequired[Annotated[Optional[PublicMood], Field(alias="mood")]]
+    moods: NotRequired[Annotated[Optional[List[PublicMood]], Field(alias="moods")]]
+    more_bits: NotRequired[Annotated[Optional[PgCatalogVarbit], Field(alias="more_bits")]]
+    name: NotRequired[Annotated[Optional[str], Field(alias="name")]]
+    order: NotRequired[Annotated[Optional[int], Field(alias="order")]]
+    price: NotRequired[Annotated[Optional[float], Field(alias="price")]]
+    ratio: NotRequired[Annotated[Optional[float], Field(alias="ratio")]]
+    raw: NotRequired[Annotated[Optional[bytes], Field(alias="raw")]]
+    small: NotRequired[Annotated[Optional[float], Field(alias="small")]]
+    span: NotRequired[Annotated[Optional[str], Field(alias="span")]]
+    stamp: NotRequired[Annotated[Optional[datetime.datetime], Field(alias="stamp")]]
+    stay: NotRequired[Annotated[Optional[str], Field(alias="stay")]]
+    tags: NotRequired[Annotated[Optional[List[str]], Field(alias="tags")]]
+    tame: NotRequired[Annotated[Optional[bool], Field(alias="tame")]]
+    zoned: NotRequired[Annotated[Optional[datetime.time], Field(alias="zoned")]]
+
+class PublicUnderscored(BaseModel):
+    _data: Optional[JsonValue] = Field(alias="_data")
+    _id: int = Field(alias="_id")
+    plain: Optional[str] = Field(alias="plain")
+
+class PublicUnderscoredInsert(TypedDict):
+    _data: NotRequired[Annotated[Optional[JsonValue], Field(alias="_data")]]
+    _id: Annotated[int, Field(alias="_id")]
+    plain: NotRequired[Annotated[Optional[str], Field(alias="plain")]]
+
+class PublicUnderscoredUpdate(TypedDict):
+    _data: NotRequired[Annotated[Optional[JsonValue], Field(alias="_data")]]
+    _id: NotRequired[Annotated[int, Field(alias="_id")]]
+    plain: NotRequired[Annotated[Optional[str], Field(alias="plain")]]
+
+class PublicVisits(BaseModel):
+    animal_id: int = Field(alias="animal_id")
+    day: datetime.date = Field(alias="day")
+    visitors: int = Field(alias="visitors")
+
+class PublicVisitsInsert(TypedDict):
+    animal_id: Annotated[int, Field(alias="animal_id")]
+    day: Annotated[datetime.date, Field(alias="day")]
+    visitors: NotRequired[Annotated[int, Field(alias="visitors")]]
+
+class PublicVisitsUpdate(TypedDict):
+    animal_id: NotRequired[Annotated[int, Field(alias="animal_id")]]
+    day: NotRequired[Annotated[datetime.date, Field(alias="day")]]
+    visitors: NotRequired[Annotated[int, Field(alias="visitors")]]
+
+class PublicGuestbook(BaseModel):
+    body: Optional[str] = Field(alias="body")
+
+class PublicLegsByKeeper(BaseModel):
+    animals: Optional[int] = Field(alias="animals")
+    keeper_id: int = Field(alias="keeper_id")
+    legs: Optional[int] = Field(alias="legs")
+
+class PublicTameAnimals(BaseModel):
+    id: int = Field(alias="id")
+    keeper_id: int = Field(alias="keeper_id")
+    legs: Optional[int] = Field(alias="legs")
+    name: str = Field(alias="name")
+
+class PublicWardVisits(BaseModel):
+    id: int = Field(alias="id")
+    ward: Optional[int] = Field(alias="ward")
+
+class PublicWardsA(BaseModel):
+    id: int = Field(alias="id")
+
+class PublicWardsB(BaseModel):
+    id: int = Field(alias="id")
+
+class PublicCensus(BaseModel):
+    total: Optional[int] = Field(alias="total")
+
+class PublicPoint(BaseModel):
+    x: Optional[int] = Field(alias="x")
+    y: Optional[int] = Field(alias="y")

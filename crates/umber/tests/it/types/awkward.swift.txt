@@ -1,0 +1,829 @@
+import Foundation
+import Supabase
+
+internal enum PublicSchema {
+  internal enum _Odd: String, Codable, Hashable, Sendable {
+    case x = "x"
+  }
+  internal enum Loud: String, Codable, Hashable, Sendable {
+    case sayHi = "say \"hi\""
+    case aBCDE = "a\\b\tc\nd\re"
+    case  = "\u{1}"
+  }
+  internal struct ASelect: Codable, Hashable, Sendable {
+    internal let Y: Int32
+    internal let X: Int32
+    internal let d: String
+    internal let id: Int32
+    internal let m: Mood?
+    internal let ms: [Mood]?
+    internal let weIrd: Int32
+    internal let x: String
+    internal let y: String?
+    internal enum CodingKeys: String, CodingKey {
+      case Y = ":y"
+      case X = "{x}"
+      case d = "d"
+      case id = "id"
+      case m = "m"
+      case ms = "ms"
+      case weIrd = "we ird"
+      case x = "x"
+      case y = "y"
+    }
+  }
+  internal struct AInsert: Codable, Hashable, Sendable {
+    internal let Y: Int32
+    internal let X: Int32
+    internal let d: String
+    internal let id: Int32
+    internal let m: Mood?
+    internal let ms: [Mood]?
+    internal let weIrd: Int32
+    internal let x: String
+    internal let y: String?
+    internal enum CodingKeys: String, CodingKey {
+      case Y = ":y"
+      case X = "{x}"
+      case d = "d"
+      case id = "id"
+      case m = "m"
+      case ms = "ms"
+      case weIrd = "we ird"
+      case x = "x"
+      case y = "y"
+    }
+  }
+  internal struct AUpdate: Codable, Hashable, Sendable {
+    internal let Y: Int32?
+    internal let X: Int32?
+    internal let d: String?
+    internal let id: Int32?
+    internal let m: Mood?
+    internal let ms: [Mood]?
+    internal let weIrd: Int32?
+    internal let x: String?
+    internal let y: String?
+    internal enum CodingKeys: String, CodingKey {
+      case Y = ":y"
+      case X = "{x}"
+      case d = "d"
+      case id = "id"
+      case m = "m"
+      case ms = "ms"
+      case weIrd = "we ird"
+      case x = "x"
+      case y = "y"
+    }
+  }
+  internal struct BSelect: Codable, Hashable, Sendable {
+    internal let aId: Int32
+    internal let a2: Int32?
+    internal let ax: String?
+    internal let id: Int32
+    internal let z: String
+    internal enum CodingKeys: String, CodingKey {
+      case aId = "a_id"
+      case a2 = "a2"
+      case ax = "ax"
+      case id = "id"
+      case z = "z"
+    }
+  }
+  internal struct BInsert: Codable, Hashable, Sendable {
+    internal let aId: Int32
+    internal let a2: Int32?
+    internal let ax: String?
+    internal let id: Int32
+    internal let z: String
+    internal enum CodingKeys: String, CodingKey {
+      case aId = "a_id"
+      case a2 = "a2"
+      case ax = "ax"
+      case id = "id"
+      case z = "z"
+    }
+  }
+  internal struct BUpdate: Codable, Hashable, Sendable {
+    internal let aId: Int32?
+    internal let a2: Int32?
+    internal let ax: String?
+    internal let id: Int32?
+    internal let z: String?
+    internal enum CodingKeys: String, CodingKey {
+      case aId = "a_id"
+      case a2 = "a2"
+      case ax = "ax"
+      case id = "id"
+      case z = "z"
+    }
+  }
+  internal struct CompSelect: Codable, Hashable, Sendable {
+    internal let p: Int32
+    internal let q: Int32
+    internal let r: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case p = "p"
+      case q = "q"
+      case r = "r"
+    }
+  }
+  internal struct CompInsert: Codable, Hashable, Sendable {
+    internal let p: Int32
+    internal let q: Int32
+    internal let r: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case p = "p"
+      case q = "q"
+      case r = "r"
+    }
+  }
+  internal struct CompUpdate: Codable, Hashable, Sendable {
+    internal let p: Int32?
+    internal let q: Int32?
+    internal let r: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case p = "p"
+      case q = "q"
+      case r = "r"
+    }
+  }
+  internal struct FtSelect: Codable, Hashable, Sendable {
+    internal let a: String?
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case id = "id"
+    }
+  }
+  internal struct FtInsert: Codable, Hashable, Sendable {
+    internal let a: String?
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case id = "id"
+    }
+  }
+  internal struct FtUpdate: Codable, Hashable, Sendable {
+    internal let a: String?
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case id = "id"
+    }
+  }
+  internal struct PartSelect: Codable, Hashable, Sendable, Identifiable {
+    internal var id: Int32 { k }
+    internal let g: Int32?
+    internal let id: Int32?
+    internal let k: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case g = "g"
+      case id = "id"
+      case k = "k"
+    }
+  }
+  internal struct PartInsert: Codable, Hashable, Sendable, Identifiable {
+    internal var id: Int32? { k }
+    internal let g: Int32?
+    internal let id: Int32?
+    internal let k: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case g = "g"
+      case id = "id"
+      case k = "k"
+    }
+  }
+  internal struct PartUpdate: Codable, Hashable, Sendable, Identifiable {
+    internal var id: Int32? { k }
+    internal let g: Int32?
+    internal let id: Int32?
+    internal let k: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case g = "g"
+      case id = "id"
+      case k = "k"
+    }
+  }
+  internal struct Part1Select: Codable, Hashable, Sendable, Identifiable {
+    internal var id: Int32 { k }
+    internal let g: Int32?
+    internal let id: Int32?
+    internal let k: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case g = "g"
+      case id = "id"
+      case k = "k"
+    }
+  }
+  internal struct Part1Insert: Codable, Hashable, Sendable, Identifiable {
+    internal var id: Int32? { k }
+    internal let g: Int32?
+    internal let id: Int32?
+    internal let k: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case g = "g"
+      case id = "id"
+      case k = "k"
+    }
+  }
+  internal struct Part1Update: Codable, Hashable, Sendable, Identifiable {
+    internal var id: Int32? { k }
+    internal let g: Int32?
+    internal let id: Int32?
+    internal let k: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case g = "g"
+      case id = "id"
+      case k = "k"
+    }
+  }
+  internal struct RareSelect: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let loud: Loud?
+    internal let odd: [AnyJSON]?
+    internal let v: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case loud = "loud"
+      case odd = "odd"
+      case v = "v"
+    }
+  }
+  internal struct RareInsert: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let loud: Loud?
+    internal let odd: [AnyJSON]?
+    internal let v: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case loud = "loud"
+      case odd = "odd"
+      case v = "v"
+    }
+  }
+  internal struct RareUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let loud: Loud?
+    internal let odd: [AnyJSON]?
+    internal let v: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case loud = "loud"
+      case odd = "odd"
+      case v = "v"
+    }
+  }
+  internal struct RefsSelect: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let p: Int32?
+    internal let q: Int32?
+    internal let r: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case p = "p"
+      case q = "q"
+      case r = "r"
+    }
+  }
+  internal struct RefsInsert: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let p: Int32?
+    internal let q: Int32?
+    internal let r: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case p = "p"
+      case q = "q"
+      case r = "r"
+    }
+  }
+  internal struct RefsUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let p: Int32?
+    internal let q: Int32?
+    internal let r: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case p = "p"
+      case q = "q"
+      case r = "r"
+    }
+  }
+  internal struct T1Select: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct T1Insert: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct T1Update: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct U1Select: Codable, Hashable, Sendable {
+    internal let a: Int32?
+    internal let b: Int32?
+    internal let c: Int32?
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case b = "b"
+      case c = "c"
+      case id = "id"
+    }
+  }
+  internal struct U1Insert: Codable, Hashable, Sendable {
+    internal let a: Int32?
+    internal let b: Int32?
+    internal let c: Int32?
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case b = "b"
+      case c = "c"
+      case id = "id"
+    }
+  }
+  internal struct U1Update: Codable, Hashable, Sendable {
+    internal let a: Int32?
+    internal let b: Int32?
+    internal let c: Int32?
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case b = "b"
+      case c = "c"
+      case id = "id"
+    }
+  }
+  internal struct UsesSelect: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let pair: PairSelect?
+    internal let pairs: [PairSelect]?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case pair = "pair"
+      case pairs = "pairs"
+    }
+  }
+  internal struct UsesInsert: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let pair: PairSelect?
+    internal let pairs: [PairSelect]?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case pair = "pair"
+      case pairs = "pairs"
+    }
+  }
+  internal struct UsesUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let pair: PairSelect?
+    internal let pairs: [PairSelect]?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case pair = "pair"
+      case pairs = "pairs"
+    }
+  }
+  internal struct ZASelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZAInsert: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZAUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZASelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZAInsert: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZAUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct Z1Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct Z1Insert: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct Z1Update: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZaSelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZaInsert: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZaUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZASelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZAInsert: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZAUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZebraSelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZebraInsert: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZebraUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZedSelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZedInsert: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ZedUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct Loop1Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct Loop2Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct M1Select: Codable, Hashable, Sendable {
+    internal let aId: Int32?
+    internal let id: Int32?
+    internal let z: String?
+    internal enum CodingKeys: String, CodingKey {
+      case aId = "a_id"
+      case id = "id"
+      case z = "z"
+    }
+  }
+  internal struct RuSelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let x: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case x = "x"
+    }
+  }
+  internal struct TrSelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let x: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case x = "x"
+    }
+  }
+  internal struct V1Select: Codable, Hashable, Sendable {
+    internal let Y: Int32?
+    internal let X: Int32?
+    internal let d: String
+    internal let e: String?
+    internal let id: Int32?
+    internal let w: Int32?
+    internal let x: String?
+    internal let y: String?
+    internal enum CodingKeys: String, CodingKey {
+      case Y = ":y"
+      case X = "{x}"
+      case d = "d"
+      case e = "e"
+      case id = "id"
+      case w = "w"
+      case x = "x"
+      case y = "y"
+    }
+  }
+  internal struct V10Select: Codable, Hashable, Sendable {
+    internal let c: Int64?
+    internal let x: String?
+    internal let y: String?
+    internal enum CodingKeys: String, CodingKey {
+      case c = "c"
+      case x = "x"
+      case y = "y"
+    }
+  }
+  internal struct V11Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let x: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case x = "x"
+    }
+  }
+  internal struct V12Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let n: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case n = "n"
+    }
+  }
+  internal struct V14Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let x: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case x = "x"
+    }
+  }
+  internal struct V15Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let z: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case z = "z"
+    }
+  }
+  internal struct V16Select: Codable, Hashable, Sendable {
+    internal let noted: String?
+    internal let y: String?
+    internal enum CodingKeys: String, CodingKey {
+      case noted = "noted"
+      case y = "y"
+    }
+  }
+  internal struct V17Select: Codable, Hashable, Sendable {
+    internal let n: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case n = "n"
+    }
+  }
+  internal struct V18Select: Codable, Hashable, Sendable {
+    internal let column1: Int32?
+    internal let column2: String?
+    internal enum CodingKeys: String, CodingKey {
+      case column1 = "column1"
+      case column2 = "column2"
+    }
+  }
+  internal struct V19Select: Codable, Hashable, Sendable {
+    internal let aId: Int32?
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case aId = "a_id"
+      case id = "id"
+    }
+  }
+  internal struct V2Select: Codable, Hashable, Sendable {
+    internal let aId: Int32?
+    internal let again: Int32?
+    internal let bId: Int32?
+    internal let id: Int32?
+    internal let xY: String?
+    internal let z: String?
+    internal enum CodingKeys: String, CodingKey {
+      case aId = "a_id"
+      case again = "again"
+      case bId = "b_id"
+      case id = "id"
+      case xY = "X y"
+      case z = "z"
+    }
+  }
+  internal struct V20Select: Codable, Hashable, Sendable {
+    internal let p: Int32?
+    internal let q: Int32?
+    internal let qq: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case p = "p"
+      case q = "q"
+      case qq = "qq"
+    }
+  }
+  internal struct V21Select: Codable, Hashable, Sendable {
+    internal let p: Int32?
+    internal let q: Int32?
+    internal let r: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case p = "p"
+      case q = "q"
+      case r = "r"
+    }
+  }
+  internal struct V22Select: Codable, Hashable, Sendable {
+    internal let p: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case p = "p"
+    }
+  }
+  internal struct V23Select: Codable, Hashable, Sendable {
+    internal let Y: Int32?
+    internal let X: Int32?
+    internal let d: String
+    internal let id: Int32?
+    internal let m: Mood?
+    internal let ms: [Mood]?
+    internal let weIrd: Int32?
+    internal let x: String?
+    internal let y: String?
+    internal enum CodingKeys: String, CodingKey {
+      case Y = ":y"
+      case X = "{x}"
+      case d = "d"
+      case id = "id"
+      case m = "m"
+      case ms = "ms"
+      case weIrd = "we ird"
+      case x = "x"
+      case y = "y"
+    }
+  }
+  internal struct V24Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let x: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case x = "x"
+    }
+  }
+  internal struct V25Select: Codable, Hashable, Sendable {
+    internal let x: String?
+    internal let z: String?
+    internal enum CodingKeys: String, CodingKey {
+      case x = "x"
+      case z = "z"
+    }
+  }
+  internal struct V26Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let x: String?
+    internal let z: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case x = "x"
+      case z = "z"
+    }
+  }
+  internal struct V27Select: Codable, Hashable, Sendable {
+    internal let x: String?
+    internal enum CodingKeys: String, CodingKey {
+      case x = "x"
+    }
+  }
+  internal struct V3Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let z: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case z = "z"
+    }
+  }
+  internal struct V4Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let z: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case z = "z"
+    }
+  }
+  internal struct V5Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let z: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case z = "z"
+    }
+  }
+  internal struct V6Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let s: String?
+    internal let x: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case s = "s"
+      case x = "x"
+    }
+  }
+  internal struct V7Select: Codable, Hashable, Sendable {
+    internal let n: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case n = "n"
+    }
+  }
+  internal struct V8Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct V9Select: Codable, Hashable, Sendable {
+    internal let c: Int64?
+    internal let x: String?
+    internal enum CodingKeys: String, CodingKey {
+      case c = "c"
+      case x = "x"
+    }
+  }
+  internal struct W1Select: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let id2: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case id2 = "id2"
+    }
+  }
+  internal struct W2Select: Codable, Hashable, Sendable {
+    internal let a: Int32?
+    internal let a2: Int32?
+    internal let b: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case a2 = "a2"
+      case b = "b"
+    }
+  }
+  internal struct OddType: Codable, Hashable, Sendable {
+    internal let A: AnyJSON
+    internal let BC: FirmSelect
+    internal enum CodingKeys: String, CodingKey {
+      case A = "a"
+      case BC = "b c"
+    }
+  }
+}

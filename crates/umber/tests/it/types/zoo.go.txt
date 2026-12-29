@@ -1,0 +1,424 @@
+package database
+
+type PublicAnimalsSelect struct {
+  Big      *int64                 `json:"big"`
+  Blank    *string                `json:"blank"`
+  Born     *string                `json:"born"`
+  Data     interface{}            `json:"data"`
+  DeputyId *int16                 `json:"deputy_id"`
+  Docs     []interface{}          `json:"docs"`
+  Doubled  *int32                 `json:"doubled"`
+  Feeds    *string                `json:"feeds"`
+  Flags    interface{}            `json:"flags"`
+  Grid     []*int32               `json:"grid"`
+  Height   *float32               `json:"height"`
+  Home     interface{}            `json:"home"`
+  Id       int64                  `json:"id"`
+  KeeperId int16                  `json:"keeper_id"`
+  Label    *string                `json:"label"`
+  Legs     *int32                 `json:"legs"`
+  Mood     *string                `json:"mood"`
+  Moods    []*string              `json:"moods"`
+  Name     string                 `json:"name"`
+  Nap      *string                `json:"nap"`
+  Nick     *string                `json:"nick"`
+  OddName  *string                `json:"odd Name"`
+  Photo    []byte                 `json:"photo"`
+  Place    map[string]interface{} `json:"place"`
+  Quoted   *string                `json:"quoted"`
+  Rank     *int32                 `json:"rank"`
+  Raw      interface{}            `json:"raw"`
+  Scores   []*int32               `json:"scores"`
+  Search   interface{}            `json:"search"`
+  Seen     *string                `json:"seen"`
+  Slashed  *string                `json:"slashed"`
+  Speed    *float64               `json:"speed"`
+  Stay     *string                `json:"stay"`
+  Tags     []*string              `json:"tags"`
+  Tame     bool                   `json:"tame"`
+  Token    *string                `json:"token"`
+  Weight   *float64               `json:"weight"`
+  Woke     *string                `json:"woke"`
+}
+
+type PublicAnimalsInsert struct {
+  Big      *int64                 `json:"big"`
+  Blank    *string                `json:"blank"`
+  Born     *string                `json:"born"`
+  Data     interface{}            `json:"data"`
+  DeputyId *int16                 `json:"deputy_id"`
+  Docs     []interface{}          `json:"docs"`
+  Doubled  *int32                 `json:"doubled"`
+  Feeds    *string                `json:"feeds"`
+  Flags    interface{}            `json:"flags"`
+  Grid     []*int32               `json:"grid"`
+  Height   *float32               `json:"height"`
+  Home     interface{}            `json:"home"`
+  Id       *int64                 `json:"id"`
+  KeeperId int16                  `json:"keeper_id"`
+  Label    *string                `json:"label"`
+  Legs     *int32                 `json:"legs"`
+  Mood     *string                `json:"mood"`
+  Moods    []*string              `json:"moods"`
+  Name     *string                `json:"name"`
+  Nap      *string                `json:"nap"`
+  Nick     *string                `json:"nick"`
+  OddName  *string                `json:"odd Name"`
+  Photo    []byte                 `json:"photo"`
+  Place    map[string]interface{} `json:"place"`
+  Quoted   *string                `json:"quoted"`
+  Rank     *int32                 `json:"rank"`
+  Raw      interface{}            `json:"raw"`
+  Scores   []*int32               `json:"scores"`
+  Search   interface{}            `json:"search"`
+  Seen     *string                `json:"seen"`
+  Slashed  *string                `json:"slashed"`
+  Speed    *float64               `json:"speed"`
+  Stay     *string                `json:"stay"`
+  Tags     []*string              `json:"tags"`
+  Tame     *bool                  `json:"tame"`
+  Token    *string                `json:"token"`
+  Weight   *float64               `json:"weight"`
+  Woke     *string                `json:"woke"`
+}
+
+type PublicAnimalsUpdate struct {
+  Big      *int64                 `json:"big"`
+  Blank    *string                `json:"blank"`
+  Born     *string                `json:"born"`
+  Data     interface{}            `json:"data"`
+  DeputyId *int16                 `json:"deputy_id"`
+  Docs     []interface{}          `json:"docs"`
+  Doubled  *int32                 `json:"doubled"`
+  Feeds    *string                `json:"feeds"`
+  Flags    interface{}            `json:"flags"`
+  Grid     []*int32               `json:"grid"`
+  Height   *float32               `json:"height"`
+  Home     interface{}            `json:"home"`
+  Id       *int64                 `json:"id"`
+  KeeperId *int16                 `json:"keeper_id"`
+  Label    *string                `json:"label"`
+  Legs     *int32                 `json:"legs"`
+  Mood     *string                `json:"mood"`
+  Moods    []*string              `json:"moods"`
+  Name     *string                `json:"name"`
+  Nap      *string                `json:"nap"`
+  Nick     *string                `json:"nick"`
+  OddName  *string                `json:"odd Name"`
+  Photo    []byte                 `json:"photo"`
+  Place    map[string]interface{} `json:"place"`
+  Quoted   *string                `json:"quoted"`
+  Rank     *int32                 `json:"rank"`
+  Raw      interface{}            `json:"raw"`
+  Scores   []*int32               `json:"scores"`
+  Search   interface{}            `json:"search"`
+  Seen     *string                `json:"seen"`
+  Slashed  *string                `json:"slashed"`
+  Speed    *float64               `json:"speed"`
+  Stay     *string                `json:"stay"`
+  Tags     []*string              `json:"tags"`
+  Tame     *bool                  `json:"tame"`
+  Token    *string                `json:"token"`
+  Weight   *float64               `json:"weight"`
+  Woke     *string                `json:"woke"`
+}
+
+type PublicBareSelect struct {
+
+}
+
+type PublicBareInsert struct {
+
+}
+
+type PublicBareUpdate struct {
+
+}
+
+type PublicCheckupsSelect struct {
+  Id     int32  `json:"id"`
+  Keeper *int16 `json:"keeper"`
+  Ward   *int32 `json:"ward"`
+}
+
+type PublicCheckupsInsert struct {
+  Id     int32  `json:"id"`
+  Keeper *int16 `json:"keeper"`
+  Ward   *int32 `json:"ward"`
+}
+
+type PublicCheckupsUpdate struct {
+  Id     *int32 `json:"id"`
+  Keeper *int16 `json:"keeper"`
+  Ward   *int32 `json:"ward"`
+}
+
+type PublicHiddenSelect struct {
+  Id int32 `json:"id"`
+}
+
+type PublicHiddenInsert struct {
+  Id int32 `json:"id"`
+}
+
+type PublicHiddenUpdate struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicKeepersSelect struct {
+  Code *string `json:"code"`
+  Id   int16   `json:"id"`
+  Name string  `json:"name"`
+}
+
+type PublicKeepersInsert struct {
+  Code *string `json:"code"`
+  Id   int16   `json:"id"`
+  Name *string `json:"name"`
+}
+
+type PublicKeepersUpdate struct {
+  Code *string `json:"code"`
+  Id   *int16  `json:"id"`
+  Name *string `json:"name"`
+}
+
+type PublicNotesSelect struct {
+  AnimalId int64   `json:"animal_id"`
+  Body     *string `json:"body"`
+  Day      string  `json:"day"`
+  Line     int32   `json:"line"`
+}
+
+type PublicNotesInsert struct {
+  AnimalId int64   `json:"animal_id"`
+  Body     *string `json:"body"`
+  Day      string  `json:"day"`
+  Line     int32   `json:"line"`
+}
+
+type PublicNotesUpdate struct {
+  AnimalId *int64  `json:"animal_id"`
+  Body     *string `json:"body"`
+  Day      *string `json:"day"`
+  Line     *int32  `json:"line"`
+}
+
+type PublicNothingUniqueSelect struct {
+  A *int32  `json:"a"`
+  B *string `json:"b"`
+}
+
+type PublicNothingUniqueInsert struct {
+  A *int32  `json:"a"`
+  B *string `json:"b"`
+}
+
+type PublicNothingUniqueUpdate struct {
+  A *int32  `json:"a"`
+  B *string `json:"b"`
+}
+
+type PublicParcelsSelect struct {
+  Id       int32    `json:"id"`
+  KeeperId *int16   `json:"keeper_id"`
+  Open     *string  `json:"open"`
+  Shut     *string  `json:"shut"`
+  Spans    *string  `json:"spans"`
+  Weight   *float32 `json:"weight"`
+}
+
+type PublicParcelsInsert struct {
+  Id       int32    `json:"id"`
+  KeeperId *int16   `json:"keeper_id"`
+  Open     *string  `json:"open"`
+  Shut     *string  `json:"shut"`
+  Spans    *string  `json:"spans"`
+  Weight   *float32 `json:"weight"`
+}
+
+type PublicParcelsUpdate struct {
+  Id       *int32   `json:"id"`
+  KeeperId *int16   `json:"keeper_id"`
+  Open     *string  `json:"open"`
+  Shut     *string  `json:"shut"`
+  Spans    *string  `json:"spans"`
+  Weight   *float32 `json:"weight"`
+}
+
+type PublicReadOnlySelect struct {
+  Id int32 `json:"id"`
+}
+
+type PublicReadOnlyInsert struct {
+  Id int32 `json:"id"`
+}
+
+type PublicReadOnlyUpdate struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicTypedSelect struct {
+  At       *string     `json:"at"`
+  Big      *int64      `json:"big"`
+  Bits     interface{} `json:"bits"`
+  Code     *string     `json:"code"`
+  Counts   []*int32    `json:"counts"`
+  Day      *string     `json:"day"`
+  Doc      interface{} `json:"doc"`
+  Home     interface{} `json:"home"`
+  Hour     *string     `json:"hour"`
+  Id       int32       `json:"id"`
+  Key      *string     `json:"key"`
+  Label    *string     `json:"label"`
+  Mood     *string     `json:"mood"`
+  Moods    []*string   `json:"moods"`
+  MoreBits interface{} `json:"more_bits"`
+  Name     *string     `json:"name"`
+  Order    *int32      `json:"order"`
+  Price    *float64    `json:"price"`
+  Ratio    *float64    `json:"ratio"`
+  Raw      []byte      `json:"raw"`
+  Small    *float32    `json:"small"`
+  Span     *string     `json:"span"`
+  Stamp    *string     `json:"stamp"`
+  Stay     *string     `json:"stay"`
+  Tags     []*string   `json:"tags"`
+  Tame     *bool       `json:"tame"`
+  Zoned    *string     `json:"zoned"`
+}
+
+type PublicTypedInsert struct {
+  At       *string     `json:"at"`
+  Big      *int64      `json:"big"`
+  Bits     interface{} `json:"bits"`
+  Code     *string     `json:"code"`
+  Counts   []*int32    `json:"counts"`
+  Day      *string     `json:"day"`
+  Doc      interface{} `json:"doc"`
+  Home     interface{} `json:"home"`
+  Hour     *string     `json:"hour"`
+  Id       int32       `json:"id"`
+  Key      *string     `json:"key"`
+  Label    *string     `json:"label"`
+  Mood     *string     `json:"mood"`
+  Moods    []*string   `json:"moods"`
+  MoreBits interface{} `json:"more_bits"`
+  Name     *string     `json:"name"`
+  Order    *int32      `json:"order"`
+  Price    *float64    `json:"price"`
+  Ratio    *float64    `json:"ratio"`
+  Raw      []byte      `json:"raw"`
+  Small    *float32    `json:"small"`
+  Span     *string     `json:"span"`
+  Stamp    *string     `json:"stamp"`
+  Stay     *string     `json:"stay"`
+  Tags     []*string   `json:"tags"`
+  Tame     *bool       `json:"tame"`
+  Zoned    *string     `json:"zoned"`
+}
+
+type PublicTypedUpdate struct {
+  At       *string     `json:"at"`
+  Big      *int64      `json:"big"`
+  Bits     interface{} `json:"bits"`
+  Code     *string     `json:"code"`
+  Counts   []*int32    `json:"counts"`
+  Day      *string     `json:"day"`
+  Doc      interface{} `json:"doc"`
+  Home     interface{} `json:"home"`
+  Hour     *string     `json:"hour"`
+  Id       *int32      `json:"id"`
+  Key      *string     `json:"key"`
+  Label    *string     `json:"label"`
+  Mood     *string     `json:"mood"`
+  Moods    []*string   `json:"moods"`
+  MoreBits interface{} `json:"more_bits"`
+  Name     *string     `json:"name"`
+  Order    *int32      `json:"order"`
+  Price    *float64    `json:"price"`
+  Ratio    *float64    `json:"ratio"`
+  Raw      []byte      `json:"raw"`
+  Small    *float32    `json:"small"`
+  Span     *string     `json:"span"`
+  Stamp    *string     `json:"stamp"`
+  Stay     *string     `json:"stay"`
+  Tags     []*string   `json:"tags"`
+  Tame     *bool       `json:"tame"`
+  Zoned    *string     `json:"zoned"`
+}
+
+type PublicUnderscoredSelect struct {
+  Data  interface{} `json:"_data"`
+  Id    int32       `json:"_id"`
+  Plain *string     `json:"plain"`
+}
+
+type PublicUnderscoredInsert struct {
+  Data  interface{} `json:"_data"`
+  Id    int32       `json:"_id"`
+  Plain *string     `json:"plain"`
+}
+
+type PublicUnderscoredUpdate struct {
+  Data  interface{} `json:"_data"`
+  Id    *int32      `json:"_id"`
+  Plain *string     `json:"plain"`
+}
+
+type PublicVisitsSelect struct {
+  AnimalId int64  `json:"animal_id"`
+  Day      string `json:"day"`
+  Visitors int32  `json:"visitors"`
+}
+
+type PublicVisitsInsert struct {
+  AnimalId int64  `json:"animal_id"`
+  Day      string `json:"day"`
+  Visitors *int32 `json:"visitors"`
+}
+
+type PublicVisitsUpdate struct {
+  AnimalId *int64  `json:"animal_id"`
+  Day      *string `json:"day"`
+  Visitors *int32  `json:"visitors"`
+}
+
+type PublicGuestbookSelect struct {
+  Body *string `json:"body"`
+}
+
+type PublicLegsByKeeperSelect struct {
+  Animals  *int64 `json:"animals"`
+  KeeperId int16  `json:"keeper_id"`
+  Legs     *int64 `json:"legs"`
+}
+
+type PublicTameAnimalsSelect struct {
+  Id       int64  `json:"id"`
+  KeeperId int16  `json:"keeper_id"`
+  Legs     *int32 `json:"legs"`
+  Name     string `json:"name"`
+}
+
+type PublicWardVisitsSelect struct {
+  Id   int32  `json:"id"`
+  Ward *int32 `json:"ward"`
+}
+
+type PublicWardsASelect struct {
+  Id int32 `json:"id"`
+}
+
+type PublicWardsBSelect struct {
+  Id int32 `json:"id"`
+}
+
+type PublicCensusSelect struct {
+  Total *int64 `json:"total"`
+}
+
+type PublicPoint struct {
+  X interface{} `json:"x"`
+  Y interface{} `json:"y"`
+}

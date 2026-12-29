@@ -29,11 +29,11 @@ pub struct Sql {
 }
 
 pub async fn run(
-    State(meta): Shared,
+    asker: Asker,
     limits: Result<Query<Limits>, QueryRejection>,
     body: Result<axum::Json<Sql>, JsonRejection>,
 ) -> Answer {
-    let login = meta.login()?;
+    let login = asker.meta.login()?;
     let (Query(limits), axum::Json(sql)) = (limits?, body?);
     if sql.query.is_empty() {
         return Err(Refusal(StatusCode::INTERNAL_SERVER_ERROR, "query not found".into()));
@@ -42,7 +42,7 @@ pub async fn run(
     let (login, sql) = (login.clone(), Arc::new(sql));
     // On its own, so that the connection counts until PostgreSQL is done, also when whoever asked has left.
     let (here, left) = oneshot::channel();
-    let work = tokio::spawn(answer(login, sql.clone(), limit, left)).await;
+    let work = tokio::spawn(answer(login, sql.clone(), asker.name.clone(), limit, left)).await;
     drop(here);
     let answer = work.map_err(|error| sqlx::Error::Io(std::io::Error::other(error)))?;
     match answer {
@@ -84,6 +84,7 @@ const PREPARE: &str = "prepare asked as ";
 async fn answer(
     login: PgPool,
     sql: Arc<Sql>,
+    name: Option<String>,
     limit: Option<u32>,
     left: oneshot::Receiver<()>,
 ) -> Result<String, Failure> {
@@ -92,9 +93,11 @@ async fn answer(
     db.close_on_drop();
     let limit = limit.map(|seconds| format!("{seconds}s"));
     let session: i32 = sqlx::query_scalar(
-        "select pg_backend_pid() from set_config('statement_timeout', coalesce($1, current_setting('statement_timeout')), false)",
+        "select pg_backend_pid() from set_config('statement_timeout', coalesce($1, current_setting('statement_timeout')), false) limited,
+           set_config('application_name', coalesce($2, current_setting('application_name')), false) named",
     )
     .bind(limit)
+    .bind(name)
     .fetch_one(&mut *db)
     .await?;
     let text = if sql.parameters.is_empty() { sql.query.clone() } else { prepared(&sql) };

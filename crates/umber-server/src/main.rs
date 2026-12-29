@@ -10,8 +10,8 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 use umber::{
-    Config, ConfigError, EncryptionKeys, MigrateError, PUBLISHABLE_PREFIX, SECRET_PREFIX, Umber,
-    generate_key, generate_signing_key,
+    Config, ConfigError, EncryptionKeys, Language, MigrateError, PUBLISHABLE_PREFIX, SECRET_PREFIX,
+    Umber, generate_key, generate_signing_key,
 };
 
 const USAGE: &str = "\
@@ -20,8 +20,8 @@ Usage: umber <command>
   keys signing           print a new key that signs sessions, for UMBER_JWT_KEYS
   keys                   print a new JWT secret and API keys, as environment variables
   migrate [directory]    prepare the database, then apply the directory's migrations
-  gen types typescript [--schema a,b]
-                         print the TypeScript types of the database, as the Supabase CLI does
+  gen types typescript|go|python|swift [--schema a,b] [--swift-access-control public]
+                         print the types of the database, as the Supabase CLI does
   serve                  serve the API on UMBER_LISTEN (default 127.0.0.1:8000)
 
 `migrate` and `gen` log in with ADMIN_DATABASE_URL, a superuser; `serve` with DATABASE_URL, the authenticator.
@@ -55,10 +55,7 @@ async fn run(arguments: &[String]) -> Result<()> {
         ["keys", "signing"] => println!("{}", generate_signing_key()),
         ["migrate"] => prepare(None).await?,
         ["migrate", directory] => prepare(Some(directory.into())).await?,
-        ["gen", "types", "typescript"] => describe(None).await?,
-        ["gen", "types", "typescript", "--schema" | "-s", schemas] => {
-            describe(Some(schemas.into())).await?;
-        }
+        ["gen", "types", language, ref options @ ..] => describe(language, options).await?,
         ["serve"] => {
             give_memory_back(&arguments);
             serve().await?;
@@ -90,12 +87,23 @@ async fn prepare(directory: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-async fn describe(schemas: Option<String>) -> Result<()> {
+async fn describe(language: &str, options: &[&str]) -> Result<()> {
+    let mut language = Language::named(language).context(USAGE)?;
+    let mut schemas = None;
+    for option in options.chunks(2) {
+        match *option {
+            ["--schema" | "-s", names] => schemas = Some(names.to_owned()),
+            ["--swift-access-control", control] => {
+                language = language.with_access(control).map_err(|problem| anyhow!(problem))?;
+            }
+            _ => bail!(USAGE),
+        }
+    }
     let admin = std::env::var("ADMIN_DATABASE_URL").context("ADMIN_DATABASE_URL is required")?;
     let schemas = schemas.or_else(|| std::env::var("UMBER_SCHEMAS").ok());
     let schemas = schemas.unwrap_or_else(|| "public".into());
     let schemas: Vec<_> = schemas.split(',').map(|each| each.trim().to_owned()).collect();
-    print!("{}", umber::typescript(&admin, &schemas).await?);
+    print!("{}", umber::types(&admin, language, &schemas).await?);
     Ok(())
 }
 

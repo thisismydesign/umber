@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use umber::Language;
 use umber_testing::{Answer, App, Database, PUBLISHABLE_KEY, SECRET_KEY, sign};
 
 fn compat(path: &str) -> PathBuf {
@@ -39,26 +40,46 @@ async fn get(app: &App, path: &str) -> Value {
 
 #[tokio::test]
 async fn writes_the_types_the_cli_writes() {
-    for (migrations, expected) in [
-        ("zoo", include_str!("types/zoo.txt")),
-        ("meta/awkward", include_str!("types/awkward.txt")),
-    ] {
+    let zoo_types = [
+        ("typescript", include_str!("types/zoo.typescript.txt")),
+        ("go", include_str!("types/zoo.go.txt")),
+        ("python", include_str!("types/zoo.python.txt")),
+        ("swift", include_str!("types/zoo.swift.txt")),
+    ];
+    let awkward_types = [
+        ("typescript", include_str!("types/awkward.typescript.txt")),
+        ("go", include_str!("types/awkward.go.txt")),
+        ("python", include_str!("types/awkward.python.txt")),
+        ("swift", include_str!("types/awkward.swift.txt")),
+    ];
+    for (migrations, expected) in [("zoo", zoo_types), ("meta/awkward", awkward_types)] {
         let app = App::on(&compat(migrations), |_| {}, |app| app).await;
-        let types = umber::typescript(&app.database.admin_url, &["public".into()]).await;
-        assert_eq!(types.unwrap(), expected, "{migrations}");
+        for (name, expected) in expected {
+            let language = Language::named(name).unwrap();
+            let types = umber::types(&app.database.admin_url, language, &["public".into()]).await;
+            assert_eq!(types.unwrap(), expected, "{migrations} {name}");
+        }
     }
     let app = zoo().await;
     let text = async |query: &str| {
-        let answer = ask(&app, "GET", &format!("/generators/typescript{query}"), Value::Null).await;
+        let answer = ask(&app, "GET", &format!("/generators/{query}"), Value::Null).await;
         String::from_utf8(answer.bytes).unwrap()
     };
-    let public = text("?included_schemas=public&postgrest_version=13").await;
+    let public = text("typescript?included_schemas=public&postgrest_version=13").await;
     assert!(public.contains("PostgrestVersion: '13'"));
     assert!(!public.contains("isOneToOne: false\n      referenced"));
     // What `service_role` may not use is not told.
     assert!(!public.contains("\"hidden\": {"));
-    let others = text("?excluded_schemas=public&detect_one_to_one_relationships=true").await;
+    let others =
+        text("typescript?excluded_schemas=public&detect_one_to_one_relationships=true").await;
     assert!(others.contains("\"storage\": {") && !others.contains("\"public\": {"));
+    let swift = text("swift?included_schemas=public&access_control=package").await;
+    assert!(swift.contains("\npackage enum PublicSchema {") && !swift.contains("internal"));
+    assert!(text("go?access_control=open").await.starts_with("package database\n"));
+    let refused = ask(&app, "GET", "/generators/swift?access_control=open", Value::Null).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let expected = "Query parameter \"access_control\" is invalid: Option \"swift-access-control\" of language \"swift\" expects one of \"internal\", \"public\", \"private\", \"package\", got \"open\".";
+    assert_eq!(refused.json()["error"], expected);
 }
 
 #[tokio::test]
@@ -145,9 +166,7 @@ async fn describes_the_database_without_a_login_and_changes_nothing() {
         let answer = ask(&app, method, &path, json!({ "query": "select 1" })).await;
         assert_eq!(missing(answer), (501, off.into()), "{method} {path}");
     }
-    for (method, path) in
-        [("POST", "/query/format"), ("GET", "/generators/go"), ("GET", "/generators/python")]
-    {
+    for (method, path) in [("POST", "/query/format"), ("GET", "/generators/dart")] {
         let answer = ask(&app, method, path, Value::Null).await;
         assert_eq!(missing(answer), (501, format!("/pg{path} is not supported")));
     }
@@ -536,7 +555,9 @@ async fn describes_views_however_deep_they_go() {
         create or replace view public.round1 as select id from public.round2;
         do $$ begin for n in 1..3000 loop execute format('create view public.chain%s as select id from public.chain%s', n, n - 1); end loop; end $$;
     ")).await;
-    let types = umber::typescript(&app.database.admin_url, &["public".into()]).await.unwrap();
+    let schemas = ["public".into()];
+    let types = umber::types(&app.database.admin_url, Language::TypeScript, &schemas);
+    let types = types.await.unwrap();
     let row = |view: &str| {
         let (_, rest) =
             types.split_once(&format!("\"{view}\": {{\n                  Row: {{\n")).unwrap();
@@ -553,7 +574,7 @@ async fn describes_views_however_deep_they_go() {
 #[tokio::test]
 async fn looks_names_up_one_by_one() {
     let app = open_zoo().await;
-    let catalog = include_str!("../../src/meta/types.sql");
+    let catalog = include_str!("../../src/meta/types/catalog.sql");
     let catalog = catalog.replace("$1", "'{}'::text[]").replace("$2", "'{}'::text[]");
     let plan = run(&app, &format!("explain {catalog}"), json!([])).await.json().to_string();
     // Kept as a list of all, they would be read whole for each view and each key.
@@ -723,8 +744,23 @@ async fn takes_limits_and_headers_at_their_word() {
     let app = zoo().await;
     assert_eq!(get(&app, "/tables?limit=0").await, json!([]));
     assert_eq!(get(&app, "/tables?limit=1&offset=1").await.as_array().map(Vec::len), Some(1));
-    for header in ["x-connection-encrypted", "x-pg-application-name"] {
-        let call = app.call("GET", "/pg/tables").key(SECRET_KEY).header(header, "x");
-        assert_eq!(call.send().await.status, StatusCode::NOT_IMPLEMENTED, "{header}");
+    let other = app.call("GET", "/pg/tables").key(SECRET_KEY).header("x-connection-encrypted", "x");
+    assert_eq!(other.send().await.status, StatusCode::NOT_IMPLEMENTED);
+    for app in [app, open_zoo().await] {
+        let settings = app.call("GET", "/pg/config").key(SECRET_KEY);
+        let settings = settings.header("x-pg-application-name", "nightly").send().await.json();
+        let name = settings
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|each| each["name"] == "application_name")
+            .unwrap();
+        assert_eq!(name["setting"], "nightly");
     }
+    let app = open_zoo().await;
+    let query = json!({ "query": "select current_setting('application_name') as name" });
+    let named = app.call("POST", "/pg/query").key(SECRET_KEY).header("x-pg-application-name", "x");
+    assert_eq!(named.json(query.clone()).send().await.json(), json!([{ "name": "x" }]));
+    let unnamed = app.call("POST", "/pg/query").key(SECRET_KEY);
+    assert_ne!(unnamed.json(query).send().await.json(), json!([{ "name": "x" }]));
 }

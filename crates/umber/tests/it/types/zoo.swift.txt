@@ -1,0 +1,755 @@
+import Foundation
+import Supabase
+
+internal enum PublicSchema {
+  internal enum Mood: String, Codable, Hashable, Sendable {
+    case happy = "happy"
+    case sad = "sad"
+  }
+  internal struct AnimalsSelect: Codable, Hashable, Sendable {
+    internal let big: Int64?
+    internal let blank: String?
+    internal let born: String?
+    internal let data: AnyJSON?
+    internal let deputyId: Int16?
+    internal let docs: [AnyJSON]?
+    internal let doubled: Int32?
+    internal let feeds: String?
+    internal let flags: BitSelect?
+    internal let grid: [Int32]?
+    internal let height: Float?
+    internal let home: InetSelect?
+    internal let id: Int64
+    internal let keeperId: Int16
+    internal let label: String?
+    internal let legs: Int32?
+    internal let mood: Mood?
+    internal let moods: [Mood]?
+    internal let name: String
+    internal let nap: String?
+    internal let nick: String?
+    internal let oddName: String?
+    internal let photo: String?
+    internal let place: PointSelect?
+    internal let quoted: String?
+    internal let rank: Int32?
+    internal let raw: AnyJSON?
+    internal let scores: [Int32]?
+    internal let search: TsvectorSelect?
+    internal let seen: String?
+    internal let slashed: String?
+    internal let speed: Double?
+    internal let stay: DaterangeSelect?
+    internal let tags: [String]?
+    internal let tame: Bool
+    internal let token: UUID?
+    internal let weight: Decimal?
+    internal let woke: String?
+    internal enum CodingKeys: String, CodingKey {
+      case big = "big"
+      case blank = "blank"
+      case born = "born"
+      case data = "data"
+      case deputyId = "deputy_id"
+      case docs = "docs"
+      case doubled = "doubled"
+      case feeds = "feeds"
+      case flags = "flags"
+      case grid = "grid"
+      case height = "height"
+      case home = "home"
+      case id = "id"
+      case keeperId = "keeper_id"
+      case label = "label"
+      case legs = "legs"
+      case mood = "mood"
+      case moods = "moods"
+      case name = "name"
+      case nap = "nap"
+      case nick = "nick"
+      case oddName = "odd Name"
+      case photo = "photo"
+      case place = "place"
+      case quoted = "quoted"
+      case rank = "rank"
+      case raw = "raw"
+      case scores = "scores"
+      case search = "search"
+      case seen = "seen"
+      case slashed = "slashed"
+      case speed = "speed"
+      case stay = "stay"
+      case tags = "tags"
+      case tame = "tame"
+      case token = "token"
+      case weight = "weight"
+      case woke = "woke"
+    }
+  }
+  internal struct AnimalsInsert: Codable, Hashable, Sendable {
+    internal let big: Int64?
+    internal let blank: String?
+    internal let born: String?
+    internal let data: AnyJSON?
+    internal let deputyId: Int16?
+    internal let docs: [AnyJSON]?
+    internal let doubled: Int32?
+    internal let feeds: String?
+    internal let flags: BitSelect?
+    internal let grid: [Int32]?
+    internal let height: Float?
+    internal let home: InetSelect?
+    internal let id: Int64?
+    internal let keeperId: Int16
+    internal let label: String?
+    internal let legs: Int32?
+    internal let mood: Mood?
+    internal let moods: [Mood]?
+    internal let name: String?
+    internal let nap: String?
+    internal let nick: String?
+    internal let oddName: String?
+    internal let photo: String?
+    internal let place: PointSelect?
+    internal let quoted: String?
+    internal let rank: Int32?
+    internal let raw: AnyJSON?
+    internal let scores: [Int32]?
+    internal let search: TsvectorSelect?
+    internal let seen: String?
+    internal let slashed: String?
+    internal let speed: Double?
+    internal let stay: DaterangeSelect?
+    internal let tags: [String]?
+    internal let tame: Bool?
+    internal let token: UUID?
+    internal let weight: Decimal?
+    internal let woke: String?
+    internal enum CodingKeys: String, CodingKey {
+      case big = "big"
+      case blank = "blank"
+      case born = "born"
+      case data = "data"
+      case deputyId = "deputy_id"
+      case docs = "docs"
+      case doubled = "doubled"
+      case feeds = "feeds"
+      case flags = "flags"
+      case grid = "grid"
+      case height = "height"
+      case home = "home"
+      case id = "id"
+      case keeperId = "keeper_id"
+      case label = "label"
+      case legs = "legs"
+      case mood = "mood"
+      case moods = "moods"
+      case name = "name"
+      case nap = "nap"
+      case nick = "nick"
+      case oddName = "odd Name"
+      case photo = "photo"
+      case place = "place"
+      case quoted = "quoted"
+      case rank = "rank"
+      case raw = "raw"
+      case scores = "scores"
+      case search = "search"
+      case seen = "seen"
+      case slashed = "slashed"
+      case speed = "speed"
+      case stay = "stay"
+      case tags = "tags"
+      case tame = "tame"
+      case token = "token"
+      case weight = "weight"
+      case woke = "woke"
+    }
+  }
+  internal struct AnimalsUpdate: Codable, Hashable, Sendable {
+    internal let big: Int64?
+    internal let blank: String?
+    internal let born: String?
+    internal let data: AnyJSON?
+    internal let deputyId: Int16?
+    internal let docs: [AnyJSON]?
+    internal let doubled: Int32?
+    internal let feeds: String?
+    internal let flags: BitSelect?
+    internal let grid: [Int32]?
+    internal let height: Float?
+    internal let home: InetSelect?
+    internal let id: Int64?
+    internal let keeperId: Int16?
+    internal let label: String?
+    internal let legs: Int32?
+    internal let mood: Mood?
+    internal let moods: [Mood]?
+    internal let name: String?
+    internal let nap: String?
+    internal let nick: String?
+    internal let oddName: String?
+    internal let photo: String?
+    internal let place: PointSelect?
+    internal let quoted: String?
+    internal let rank: Int32?
+    internal let raw: AnyJSON?
+    internal let scores: [Int32]?
+    internal let search: TsvectorSelect?
+    internal let seen: String?
+    internal let slashed: String?
+    internal let speed: Double?
+    internal let stay: DaterangeSelect?
+    internal let tags: [String]?
+    internal let tame: Bool?
+    internal let token: UUID?
+    internal let weight: Decimal?
+    internal let woke: String?
+    internal enum CodingKeys: String, CodingKey {
+      case big = "big"
+      case blank = "blank"
+      case born = "born"
+      case data = "data"
+      case deputyId = "deputy_id"
+      case docs = "docs"
+      case doubled = "doubled"
+      case feeds = "feeds"
+      case flags = "flags"
+      case grid = "grid"
+      case height = "height"
+      case home = "home"
+      case id = "id"
+      case keeperId = "keeper_id"
+      case label = "label"
+      case legs = "legs"
+      case mood = "mood"
+      case moods = "moods"
+      case name = "name"
+      case nap = "nap"
+      case nick = "nick"
+      case oddName = "odd Name"
+      case photo = "photo"
+      case place = "place"
+      case quoted = "quoted"
+      case rank = "rank"
+      case raw = "raw"
+      case scores = "scores"
+      case search = "search"
+      case seen = "seen"
+      case slashed = "slashed"
+      case speed = "speed"
+      case stay = "stay"
+      case tags = "tags"
+      case tame = "tame"
+      case token = "token"
+      case weight = "weight"
+      case woke = "woke"
+    }
+  }
+  internal struct BareSelect: Codable, Hashable, Sendable {
+  }
+  internal struct BareInsert: Codable, Hashable, Sendable {
+  }
+  internal struct BareUpdate: Codable, Hashable, Sendable {
+  }
+  internal struct CheckupsSelect: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let keeper: Int16?
+    internal let ward: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case keeper = "keeper"
+      case ward = "ward"
+    }
+  }
+  internal struct CheckupsInsert: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let keeper: Int16?
+    internal let ward: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case keeper = "keeper"
+      case ward = "ward"
+    }
+  }
+  internal struct CheckupsUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let keeper: Int16?
+    internal let ward: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case keeper = "keeper"
+      case ward = "ward"
+    }
+  }
+  internal struct HiddenSelect: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct HiddenInsert: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct HiddenUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct KeepersSelect: Codable, Hashable, Sendable {
+    internal let code: String?
+    internal let id: Int16
+    internal let name: String
+    internal enum CodingKeys: String, CodingKey {
+      case code = "code"
+      case id = "id"
+      case name = "name"
+    }
+  }
+  internal struct KeepersInsert: Codable, Hashable, Sendable {
+    internal let code: String?
+    internal let id: Int16
+    internal let name: String?
+    internal enum CodingKeys: String, CodingKey {
+      case code = "code"
+      case id = "id"
+      case name = "name"
+    }
+  }
+  internal struct KeepersUpdate: Codable, Hashable, Sendable {
+    internal let code: String?
+    internal let id: Int16?
+    internal let name: String?
+    internal enum CodingKeys: String, CodingKey {
+      case code = "code"
+      case id = "id"
+      case name = "name"
+    }
+  }
+  internal struct NotesSelect: Codable, Hashable, Sendable {
+    internal let animalId: Int64
+    internal let body: String?
+    internal let day: String
+    internal let line: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case animalId = "animal_id"
+      case body = "body"
+      case day = "day"
+      case line = "line"
+    }
+  }
+  internal struct NotesInsert: Codable, Hashable, Sendable {
+    internal let animalId: Int64
+    internal let body: String?
+    internal let day: String
+    internal let line: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case animalId = "animal_id"
+      case body = "body"
+      case day = "day"
+      case line = "line"
+    }
+  }
+  internal struct NotesUpdate: Codable, Hashable, Sendable {
+    internal let animalId: Int64?
+    internal let body: String?
+    internal let day: String?
+    internal let line: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case animalId = "animal_id"
+      case body = "body"
+      case day = "day"
+      case line = "line"
+    }
+  }
+  internal struct NothingUniqueSelect: Codable, Hashable, Sendable {
+    internal let a: Int32?
+    internal let b: String?
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case b = "b"
+    }
+  }
+  internal struct NothingUniqueInsert: Codable, Hashable, Sendable {
+    internal let a: Int32?
+    internal let b: String?
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case b = "b"
+    }
+  }
+  internal struct NothingUniqueUpdate: Codable, Hashable, Sendable {
+    internal let a: Int32?
+    internal let b: String?
+    internal enum CodingKeys: String, CodingKey {
+      case a = "a"
+      case b = "b"
+    }
+  }
+  internal struct ParcelsSelect: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let keeperId: Int16?
+    internal let open: String?
+    internal let shut: String?
+    internal let spans: Int4multirangeSelect?
+    internal let weight: Float?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case keeperId = "keeper_id"
+      case open = "open"
+      case shut = "shut"
+      case spans = "spans"
+      case weight = "weight"
+    }
+  }
+  internal struct ParcelsInsert: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal let keeperId: Int16?
+    internal let open: String?
+    internal let shut: String?
+    internal let spans: Int4multirangeSelect?
+    internal let weight: Float?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case keeperId = "keeper_id"
+      case open = "open"
+      case shut = "shut"
+      case spans = "spans"
+      case weight = "weight"
+    }
+  }
+  internal struct ParcelsUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let keeperId: Int16?
+    internal let open: String?
+    internal let shut: String?
+    internal let spans: Int4multirangeSelect?
+    internal let weight: Float?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case keeperId = "keeper_id"
+      case open = "open"
+      case shut = "shut"
+      case spans = "spans"
+      case weight = "weight"
+    }
+  }
+  internal struct ReadOnlySelect: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ReadOnlyInsert: Codable, Hashable, Sendable {
+    internal let id: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct ReadOnlyUpdate: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct TypedSelect: Codable, Hashable, Sendable {
+    internal let at: String?
+    internal let big: Int64?
+    internal let bits: BitSelect?
+    internal let code: String?
+    internal let counts: [Int32]?
+    internal let day: String?
+    internal let doc: AnyJSON?
+    internal let home: InetSelect?
+    internal let hour: String?
+    internal let id: Int32
+    internal let key: UUID?
+    internal let label: String?
+    internal let mood: Mood?
+    internal let moods: [Mood]?
+    internal let moreBits: VarbitSelect?
+    internal let name: String?
+    internal let order: Int32?
+    internal let price: Decimal?
+    internal let ratio: Double?
+    internal let raw: String?
+    internal let small: Float?
+    internal let span: String?
+    internal let stamp: String?
+    internal let stay: TstzrangeSelect?
+    internal let tags: [String]?
+    internal let tame: Bool?
+    internal let zoned: String?
+    internal enum CodingKeys: String, CodingKey {
+      case at = "at"
+      case big = "big"
+      case bits = "bits"
+      case code = "code"
+      case counts = "counts"
+      case day = "day"
+      case doc = "doc"
+      case home = "home"
+      case hour = "hour"
+      case id = "id"
+      case key = "key"
+      case label = "label"
+      case mood = "mood"
+      case moods = "moods"
+      case moreBits = "more_bits"
+      case name = "name"
+      case order = "order"
+      case price = "price"
+      case ratio = "ratio"
+      case raw = "raw"
+      case small = "small"
+      case span = "span"
+      case stamp = "stamp"
+      case stay = "stay"
+      case tags = "tags"
+      case tame = "tame"
+      case zoned = "zoned"
+    }
+  }
+  internal struct TypedInsert: Codable, Hashable, Sendable {
+    internal let at: String?
+    internal let big: Int64?
+    internal let bits: BitSelect?
+    internal let code: String?
+    internal let counts: [Int32]?
+    internal let day: String?
+    internal let doc: AnyJSON?
+    internal let home: InetSelect?
+    internal let hour: String?
+    internal let id: Int32
+    internal let key: UUID?
+    internal let label: String?
+    internal let mood: Mood?
+    internal let moods: [Mood]?
+    internal let moreBits: VarbitSelect?
+    internal let name: String?
+    internal let order: Int32?
+    internal let price: Decimal?
+    internal let ratio: Double?
+    internal let raw: String?
+    internal let small: Float?
+    internal let span: String?
+    internal let stamp: String?
+    internal let stay: TstzrangeSelect?
+    internal let tags: [String]?
+    internal let tame: Bool?
+    internal let zoned: String?
+    internal enum CodingKeys: String, CodingKey {
+      case at = "at"
+      case big = "big"
+      case bits = "bits"
+      case code = "code"
+      case counts = "counts"
+      case day = "day"
+      case doc = "doc"
+      case home = "home"
+      case hour = "hour"
+      case id = "id"
+      case key = "key"
+      case label = "label"
+      case mood = "mood"
+      case moods = "moods"
+      case moreBits = "more_bits"
+      case name = "name"
+      case order = "order"
+      case price = "price"
+      case ratio = "ratio"
+      case raw = "raw"
+      case small = "small"
+      case span = "span"
+      case stamp = "stamp"
+      case stay = "stay"
+      case tags = "tags"
+      case tame = "tame"
+      case zoned = "zoned"
+    }
+  }
+  internal struct TypedUpdate: Codable, Hashable, Sendable {
+    internal let at: String?
+    internal let big: Int64?
+    internal let bits: BitSelect?
+    internal let code: String?
+    internal let counts: [Int32]?
+    internal let day: String?
+    internal let doc: AnyJSON?
+    internal let home: InetSelect?
+    internal let hour: String?
+    internal let id: Int32?
+    internal let key: UUID?
+    internal let label: String?
+    internal let mood: Mood?
+    internal let moods: [Mood]?
+    internal let moreBits: VarbitSelect?
+    internal let name: String?
+    internal let order: Int32?
+    internal let price: Decimal?
+    internal let ratio: Double?
+    internal let raw: String?
+    internal let small: Float?
+    internal let span: String?
+    internal let stamp: String?
+    internal let stay: TstzrangeSelect?
+    internal let tags: [String]?
+    internal let tame: Bool?
+    internal let zoned: String?
+    internal enum CodingKeys: String, CodingKey {
+      case at = "at"
+      case big = "big"
+      case bits = "bits"
+      case code = "code"
+      case counts = "counts"
+      case day = "day"
+      case doc = "doc"
+      case home = "home"
+      case hour = "hour"
+      case id = "id"
+      case key = "key"
+      case label = "label"
+      case mood = "mood"
+      case moods = "moods"
+      case moreBits = "more_bits"
+      case name = "name"
+      case order = "order"
+      case price = "price"
+      case ratio = "ratio"
+      case raw = "raw"
+      case small = "small"
+      case span = "span"
+      case stamp = "stamp"
+      case stay = "stay"
+      case tags = "tags"
+      case tame = "tame"
+      case zoned = "zoned"
+    }
+  }
+  internal struct UnderscoredSelect: Codable, Hashable, Sendable {
+    internal let Data: AnyJSON?
+    internal let Id: Int32
+    internal let plain: String?
+    internal enum CodingKeys: String, CodingKey {
+      case Data = "_data"
+      case Id = "_id"
+      case plain = "plain"
+    }
+  }
+  internal struct UnderscoredInsert: Codable, Hashable, Sendable {
+    internal let Data: AnyJSON?
+    internal let Id: Int32
+    internal let plain: String?
+    internal enum CodingKeys: String, CodingKey {
+      case Data = "_data"
+      case Id = "_id"
+      case plain = "plain"
+    }
+  }
+  internal struct UnderscoredUpdate: Codable, Hashable, Sendable {
+    internal let Data: AnyJSON?
+    internal let Id: Int32?
+    internal let plain: String?
+    internal enum CodingKeys: String, CodingKey {
+      case Data = "_data"
+      case Id = "_id"
+      case plain = "plain"
+    }
+  }
+  internal struct VisitsSelect: Codable, Hashable, Sendable {
+    internal let animalId: Int64
+    internal let day: String
+    internal let visitors: Int32
+    internal enum CodingKeys: String, CodingKey {
+      case animalId = "animal_id"
+      case day = "day"
+      case visitors = "visitors"
+    }
+  }
+  internal struct VisitsInsert: Codable, Hashable, Sendable {
+    internal let animalId: Int64
+    internal let day: String
+    internal let visitors: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case animalId = "animal_id"
+      case day = "day"
+      case visitors = "visitors"
+    }
+  }
+  internal struct VisitsUpdate: Codable, Hashable, Sendable {
+    internal let animalId: Int64?
+    internal let day: String?
+    internal let visitors: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case animalId = "animal_id"
+      case day = "day"
+      case visitors = "visitors"
+    }
+  }
+  internal struct CensusSelect: Codable, Hashable, Sendable {
+    internal let total: Int64?
+    internal enum CodingKeys: String, CodingKey {
+      case total = "total"
+    }
+  }
+  internal struct GuestbookSelect: Codable, Hashable, Sendable {
+    internal let body: String?
+    internal enum CodingKeys: String, CodingKey {
+      case body = "body"
+    }
+  }
+  internal struct LegsByKeeperSelect: Codable, Hashable, Sendable {
+    internal let animals: Int64?
+    internal let keeperId: Int16?
+    internal let legs: Int64?
+    internal enum CodingKeys: String, CodingKey {
+      case animals = "animals"
+      case keeperId = "keeper_id"
+      case legs = "legs"
+    }
+  }
+  internal struct TameAnimalsSelect: Codable, Hashable, Sendable {
+    internal let id: Int64?
+    internal let keeperId: Int16?
+    internal let legs: Int32?
+    internal let name: String?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case keeperId = "keeper_id"
+      case legs = "legs"
+      case name = "name"
+    }
+  }
+  internal struct WardVisitsSelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal let ward: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+      case ward = "ward"
+    }
+  }
+  internal struct WardsASelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct WardsBSelect: Codable, Hashable, Sendable {
+    internal let id: Int32?
+    internal enum CodingKeys: String, CodingKey {
+      case id = "id"
+    }
+  }
+  internal struct Point: Codable, Hashable, Sendable {
+    internal let X: AnyJSON
+    internal let Y: AnyJSON
+    internal enum CodingKeys: String, CodingKey {
+      case X = "x"
+      case Y = "y"
+    }
+  }
+}

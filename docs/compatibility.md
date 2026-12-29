@@ -94,13 +94,15 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 
 | | |
 | --- | --- |
-| `gen types typescript`, with `--schema`: what the CLI writes, to the byte | yes |
+| `gen types` for TypeScript, Go, Python and Swift, with `--schema` and `--swift-access-control`: what the CLI writes, to the byte | yes |
+| Types for Dart | through the CLI, with `--db-url` |
 | Schemas, tables, columns, views, materialized views, foreign tables, functions, indexes, types, triggers, policies, publications, extensions, roles, table and column privileges, settings, version | yes |
 | Creating, changing and dropping them where postgres-meta does, granting and revoking | yes |
 | SQL with parameters and time limits, at `/pg/query` | yes |
-| `/pg/generators/typescript` | yes |
-| `/pg/query/format`, `parse` and `deparse`; types for Go, Swift, Python and Dart | `501` |
-| `X-Connection-Encrypted`, which names another database, and `X-Pg-Application-Name` | `501` |
+| `/pg/generators/` with `typescript`, `go`, `python` or `swift` | yes |
+| `/pg/query/format`, `parse` and `deparse` | `501` |
+| `X-Pg-Application-Name`, for what `pg_stat_activity` calls the session | yes |
+| `X-Connection-Encrypted`, which names another database | `501` |
 
 ## Dashboard
 
@@ -253,7 +255,8 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - Of an `orderBy` object with several keys the order is not defined; give a list, one key each.
 - Some GraphQL refusals are worded differently, such as those about a bad token or a wrong comment directive.
 - `graphql_public.graphql` within SQL answers with an error that says where GraphQL is: at `/graphql/v1`.
-- Types are those the CLI writes, also at `/pg/generators/typescript`: not formatted, and with columns of views that cannot be null as such, which postgres-meta 0.100.0 does not do. Names beyond ASCII may come in another order.
+- Types are those the CLI writes, also at `/pg/generators/`: TypeScript is not formatted, and with columns of views that cannot be null as such, which postgres-meta 0.100.0 does not do. Names beyond ASCII may come in another order.
+- Swift is what postgres-meta writes, for supabase-swift 2. The CLI leaves it to `supabase-typegen`, which comes with supabase-swift 3 and can read this database through `--db-url`.
 - Without a login of its own `/pg` leaves out schemas, tables and columns that `service_role` may not use. It still tells of functions with their source, views, policies and indexes, since PostgreSQL's catalog is open to every role.
 - `limit=0` gives an empty list at `/pg`; postgres-meta gives some lists whole, tables among them.
 - `/pg/indexes` has every index with its own definition; postgres-meta leaves most out and mixes up those of one name. Triggers on `TRUNCATE` are there too. A foreign table that does not exist is `404`.

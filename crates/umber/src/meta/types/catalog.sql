@@ -1,5 +1,5 @@
 -- What the types of a database are made from, for the schemas in $1, or all but $2 and PostgreSQL's own, in the shape
--- types.rs reads.
+-- mod.rs reads.
 with recursive wanted as (
   select oid, nspname, nspowner from pg_namespace
   where case when cardinality($1::text[]) > 0 then nspname = any ($1)
@@ -57,10 +57,10 @@ select jsonb_build_object(
           'type_schema', (
             select nspname from pg_namespace where oid = coalesce(b.typnamespace, t.typnamespace)
           ),
-          'nullable', not (
-            a.attnotnull or t.typtype = 'd' and t.typnotnull
-            or r.relkind in ('v', 'm') and coalesce(col_description(r.oid, a.attnum) ~ '(?n)^\s*@notNull\s*$', false)
-          ),
+          'nullable', not (a.attnotnull or t.typtype = 'd' and t.typnotnull),
+          'promised', r.relkind in ('v', 'm')
+            and coalesce(col_description(r.oid, a.attnum) ~ '(?n)^\s*@notNull\s*$', false),
+          'identity', a.attidentity <> '',
           'filled', a.attidentity <> '' or a.atthasdef,
           'computed', a.attidentity = 'a' or a.attgenerated <> '',
           'writable', r.relkind in ('r', 'p') or r.relkind in ('v', 'f') and (

@@ -6,14 +6,15 @@
 mod kinds;
 mod query;
 mod types;
-mod views;
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request};
+use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -27,13 +28,19 @@ use crate::config::Config;
 use crate::db::{self, Caller};
 use kinds::{COLUMNS, Change, KINDS, Kind, LISTS, OBJECTS, VERSION};
 
-/// What `supabase gen types typescript` writes about `schemas`.
-pub async fn typescript(admin_url: &str, schemas: &[String]) -> Result<String, sqlx::Error> {
+pub use types::Language;
+
+/// What `supabase gen types` writes about `schemas`.
+pub async fn types(
+    admin_url: &str,
+    language: Language,
+    schemas: &[String],
+) -> Result<String, sqlx::Error> {
     let options = admin_url.parse::<PgConnectOptions>()?.disable_statement_logging();
     let mut db: PgConnection = options.connect().await?;
     let options =
         types::Options { schemas: schemas.to_vec(), one_to_one: true, ..Default::default() };
-    types::typescript(&mut db, &options).await
+    types::write(&mut db, language, &options).await
 }
 
 pub struct Meta {
@@ -42,7 +49,51 @@ pub struct Meta {
     login: Option<PgPool>,
 }
 
-type Shared = State<Arc<Meta>>;
+/// For one request.
+struct Asker {
+    meta: Arc<Meta>,
+    /// What its sessions are called in `pg_stat_activity`.
+    name: Option<String>,
+}
+
+impl FromRequestParts<Arc<Meta>> for Asker {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        meta: &Arc<Meta>,
+    ) -> Result<Self, Self::Rejection> {
+        let name = parts.headers.get("x-pg-application-name").filter(|name| !name.is_empty());
+        let name = name.map(|name| String::from_utf8_lossy(name.as_bytes()).into_owned());
+        Ok(Self { meta: meta.clone(), name })
+    }
+}
+
+impl Asker {
+    async fn named(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+    ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        if let Some(name) = &self.name {
+            let set = sqlx::query("select set_config('application_name', $1, true)");
+            set.bind(name).execute(&mut *tx).await?;
+        }
+        Ok(tx)
+    }
+
+    /// As the login when there is one, and as `service_role` when not.
+    async fn read(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        self.named(match &self.meta.login {
+            Some(login) => login.begin().await?,
+            None => db::begin_as(&self.meta.pool, &Caller::service()).await?,
+        })
+        .await
+    }
+
+    async fn write(&self) -> Result<Transaction<'static, Postgres>, Refusal> {
+        Ok(self.named(self.meta.login()?.begin().await?).await?)
+    }
+}
 
 /// Bytes, as postgres-meta has it.
 const MAX_BODY: usize = 3 * 1024 * 1024;
@@ -129,6 +180,7 @@ struct Asked {
     cascade: bool,
     detect_one_to_one_relationships: bool,
     postgrest_version: Option<String>,
+    access_control: Option<String>,
 }
 
 fn names(list: Option<&String>) -> Vec<String> {
@@ -162,18 +214,12 @@ impl Meta {
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
             .route("/config/version", get(version))
-            .route("/generators/typescript", get(generate))
+            .route("/generators/{language}", get(generate))
             .route("/query", post(query::run))
             .route(
                 "/query/{action}",
                 post(async |Path(action): Path<String>| {
                     Refusal::unsupported(&format!("/pg/query/{action}"))
-                }),
-            )
-            .route(
-                "/generators/{language}",
-                get(async |Path(language): Path<String>| {
-                    Refusal::unsupported(&format!("/pg/generators/{language}"))
                 }),
             )
             .route("/{kind}", get(list).post(create).delete(revoke))
@@ -184,25 +230,16 @@ impl Meta {
             .with_state(self)
     }
 
-    /// As the login when there is one, and as `service_role` when not.
-    async fn read(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-        match &self.login {
-            Some(login) => login.begin().await,
-            None => db::begin_as(&self.pool, &Caller::service()).await,
-        }
-    }
-
     fn login(&self) -> Result<&PgPool, Refusal> {
         self.login.as_ref().ok_or_else(|| Refusal(StatusCode::NOT_IMPLEMENTED, NO_LOGIN.into()))
     }
 }
 
-/// Another database than this server's is not its to describe, nor under another name than its own.
+/// Another database than this server's is not its to describe.
 async fn here(request: Request, next: axum::middleware::Next) -> Response {
-    for header in ["x-connection-encrypted", "x-pg-application-name"] {
-        if request.headers().contains_key(header) {
-            return Refusal::unsupported(header).into_response();
-        }
+    let header = "x-connection-encrypted";
+    if request.headers().contains_key(header) {
+        return Refusal::unsupported(header).into_response();
     }
     next.run(request).await
 }
@@ -233,7 +270,7 @@ fn rows(kind: &Kind, columns: bool, condition: &str) -> AssertSqlSafe<String> {
 }
 
 async fn list(
-    State(meta): Shared,
+    asker: Asker,
     Path(path): Path<String>,
     query: Result<Query<Asked>, QueryRejection>,
 ) -> Answer {
@@ -247,7 +284,7 @@ async fn list(
         .bind(asked.include_array_types)
         .bind(asked.limit)
         .bind(asked.offset)
-        .fetch_all(&mut *meta.read().await?)
+        .fetch_all(&mut *asker.read().await?)
         .await?;
     Ok(written(format!("[{}]", rows.join(","))))
 }
@@ -270,9 +307,9 @@ async fn find(db: &mut PgConnection, kind: &Kind, key: &str) -> Result<String, R
     })
 }
 
-async fn one(State(meta): Shared, Path((path, key)): Path<(String, String)>) -> Answer {
+async fn one(asker: Asker, Path((path, key)): Path<(String, String)>) -> Answer {
     let kind = kind(&path)?;
-    Ok(written(find(&mut *meta.read().await?, kind, &key).await?))
+    Ok(written(find(&mut *asker.read().await?, kind, &key).await?))
 }
 
 /// Has the statements a change comes to written, and runs them; then looks at what there is.
@@ -349,35 +386,31 @@ fn check(kind: &Kind, body: &Value) -> Result<(), Refusal> {
 
 type Body = Result<axum::Json<Value>, JsonRejection>;
 
-async fn create(State(meta): Shared, Path(path): Path<String>, body: Body) -> Answer {
+async fn create(asker: Asker, Path(path): Path<String>, body: Body) -> Answer {
     let create = kind(&path)?.create.as_ref().ok_or_else(no_route)?;
     let axum::Json(body) = body?;
-    let mut tx = meta.login()?.begin().await?;
+    let mut tx = asker.write().await?;
     let answer = change(&mut tx, kind(&path)?, create, &body, &Value::Null).await?;
     tx.commit().await?;
     Ok(answer)
 }
 
 /// Privileges have no key; the body says which to take back.
-async fn revoke(State(meta): Shared, Path(path): Path<String>, body: Body) -> Answer {
+async fn revoke(asker: Asker, Path(path): Path<String>, body: Body) -> Answer {
     let kind = kind(&path)?;
     let revoke = kind.update.as_ref().filter(|update| update.many).ok_or_else(no_route)?;
     let axum::Json(body) = body?;
-    let mut tx = meta.login()?.begin().await?;
+    let mut tx = asker.write().await?;
     let answer = change(&mut tx, kind, revoke, &body, &Value::Null).await?;
     tx.commit().await?;
     Ok(answer)
 }
 
-async fn update(
-    State(meta): Shared,
-    Path((path, key)): Path<(String, String)>,
-    body: Body,
-) -> Answer {
+async fn update(asker: Asker, Path((path, key)): Path<(String, String)>, body: Body) -> Answer {
     let kind = kind(&path)?;
     let update = kind.update.as_ref().filter(|update| !update.many).ok_or_else(no_route)?;
     let axum::Json(body) = body?;
-    let mut tx = meta.login()?.begin().await?;
+    let mut tx = asker.write().await?;
     let old = find(&mut tx, kind, &key).await?;
     let old = serde_json::from_str(&old).unwrap_or_default();
     let answer = change(&mut tx, kind, update, &body, &old).await?;
@@ -386,13 +419,13 @@ async fn update(
 }
 
 async fn remove(
-    State(meta): Shared,
+    asker: Asker,
     Path((path, key)): Path<(String, String)>,
     query: Result<Query<Asked>, QueryRejection>,
 ) -> Answer {
     let kind = kind(&path)?;
     let (remove, Query(asked)) = (kind.remove.ok_or_else(no_route)?, query?);
-    let mut tx = meta.login()?.begin().await?;
+    let mut tx = asker.write().await?;
     let old = find(&mut tx, kind, &key).await?;
     let body = json!({ "cascade": asked.cascade });
     run(&mut tx, remove, &body, &serde_json::from_str(&old).unwrap_or_default()).await?;
@@ -400,20 +433,31 @@ async fn remove(
     Ok(written(old))
 }
 
-async fn version(State(meta): Shared) -> Answer {
+async fn version(asker: Asker) -> Answer {
     let sql = format!("select row_to_json(r)::text from ({VERSION}) r");
     let version =
-        sqlx::query_scalar(AssertSqlSafe(sql)).fetch_one(&mut *meta.read().await?).await?;
+        sqlx::query_scalar(AssertSqlSafe(sql)).fetch_one(&mut *asker.read().await?).await?;
     Ok(written(version))
 }
 
-async fn generate(State(meta): Shared, query: Result<Query<Asked>, QueryRejection>) -> Answer {
+async fn generate(
+    asker: Asker,
+    Path(language): Path<String>,
+    query: Result<Query<Asked>, QueryRejection>,
+) -> Answer {
     let Query(asked) = query?;
+    let mut language = Language::named(&language)
+        .ok_or_else(|| Refusal::unsupported(&format!("/pg/generators/{language}")))?;
+    if let Some(control) = asked.access_control.filter(|control| !control.is_empty()) {
+        language = language.with_access(&control).map_err(|problem| {
+            Refusal::new(format!("Query parameter \"access_control\" is invalid: {problem}"))
+        })?;
+    }
     let options = types::Options {
         schemas: names(asked.included_schemas.as_ref()),
         without: names(asked.excluded_schemas.as_ref()),
         one_to_one: asked.detect_one_to_one_relationships,
         postgrest: asked.postgrest_version.filter(|version| !version.is_empty()),
     };
-    Ok(types::typescript(&mut *meta.read().await?, &options).await?.into_response())
+    Ok(types::write(&mut *asker.read().await?, language, &options).await?.into_response())
 }

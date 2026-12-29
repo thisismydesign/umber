@@ -1,0 +1,434 @@
+from __future__ import annotations
+
+import datetime
+import uuid
+from typing import (
+    Annotated,
+    Any,
+    List,
+    Literal,
+    Optional,
+    TypedDict,
+)
+from typing_extensions import NotRequired, TypeAlias
+
+from pydantic import BaseModel, Field, JsonValue
+
+AuthAalLevel: TypeAlias = Literal["aal1", "aal2", "aal3"]
+
+AuthCodeChallengeMethod: TypeAlias = Literal["s256", "plain"]
+
+AuthFactorStatus: TypeAlias = Literal["unverified", "verified"]
+
+AuthFactorType: TypeAlias = Literal["totp", "webauthn", "phone", "recovery_code"]
+
+AuthOauthAuthorizationStatus: TypeAlias = Literal["pending", "approved", "denied", "expired"]
+
+AuthOauthClientType: TypeAlias = Literal["public", "confidential"]
+
+AuthOauthRegistrationType: TypeAlias = Literal["dynamic", "manual"]
+
+AuthOauthResponseType: TypeAlias = Literal["code"]
+
+AuthOneTimeTokenType: TypeAlias = Literal["confirmation_token", "reauthentication_token", "recovery_token", "email_change_token_new", "email_change_token_current", "phone_change_token"]
+
+NetRequestStatus: TypeAlias = Literal["PENDING", "SUCCESS", "ERROR"]
+
+OtherMood: TypeAlias = Literal["x", "y|z", "say \"hi\""]
+
+PublicOdd: TypeAlias = Literal["x"]
+
+PublicLoud: TypeAlias = Literal["say \"hi\"", "a\\b\tc\nd\re", "\u0001"]
+
+class PublicA(BaseModel):
+    _y: int = Field(alias=":y")
+    _x_: int = Field(alias="{x}")
+    d: str = Field(alias="d")
+    id: int = Field(alias="id")
+    m: Optional[OtherMood] = Field(alias="m")
+    ms: Optional[List[OtherMood]] = Field(alias="ms")
+    we_ird: int = Field(alias="we ird")
+    x: str = Field(alias="x")
+    y: Optional[str] = Field(alias="y")
+
+class PublicAInsert(TypedDict):
+    _y: Annotated[int, Field(alias=":y")]
+    _x_: Annotated[int, Field(alias="{x}")]
+    d: Annotated[str, Field(alias="d")]
+    id: Annotated[int, Field(alias="id")]
+    m: NotRequired[Annotated[Optional[OtherMood], Field(alias="m")]]
+    ms: NotRequired[Annotated[Optional[List[OtherMood]], Field(alias="ms")]]
+    we_ird: Annotated[int, Field(alias="we ird")]
+    x: Annotated[str, Field(alias="x")]
+    y: NotRequired[Annotated[Optional[str], Field(alias="y")]]
+
+class PublicAUpdate(TypedDict):
+    _y: NotRequired[Annotated[int, Field(alias=":y")]]
+    _x_: NotRequired[Annotated[int, Field(alias="{x}")]]
+    d: NotRequired[Annotated[str, Field(alias="d")]]
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    m: NotRequired[Annotated[Optional[OtherMood], Field(alias="m")]]
+    ms: NotRequired[Annotated[Optional[List[OtherMood]], Field(alias="ms")]]
+    we_ird: NotRequired[Annotated[int, Field(alias="we ird")]]
+    x: NotRequired[Annotated[str, Field(alias="x")]]
+    y: NotRequired[Annotated[Optional[str], Field(alias="y")]]
+
+class PublicB(BaseModel):
+    a_id: int = Field(alias="a_id")
+    a2: Optional[int] = Field(alias="a2")
+    ax: Optional[str] = Field(alias="ax")
+    id: int = Field(alias="id")
+    z: str = Field(alias="z")
+
+class PublicBInsert(TypedDict):
+    a_id: Annotated[int, Field(alias="a_id")]
+    a2: NotRequired[Annotated[Optional[int], Field(alias="a2")]]
+    ax: NotRequired[Annotated[Optional[str], Field(alias="ax")]]
+    id: Annotated[int, Field(alias="id")]
+    z: Annotated[str, Field(alias="z")]
+
+class PublicBUpdate(TypedDict):
+    a_id: NotRequired[Annotated[int, Field(alias="a_id")]]
+    a2: NotRequired[Annotated[Optional[int], Field(alias="a2")]]
+    ax: NotRequired[Annotated[Optional[str], Field(alias="ax")]]
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    z: NotRequired[Annotated[str, Field(alias="z")]]
+
+class PublicComp(BaseModel):
+    p: int = Field(alias="p")
+    q: int = Field(alias="q")
+    r: int = Field(alias="r")
+
+class PublicCompInsert(TypedDict):
+    p: Annotated[int, Field(alias="p")]
+    q: Annotated[int, Field(alias="q")]
+    r: Annotated[int, Field(alias="r")]
+
+class PublicCompUpdate(TypedDict):
+    p: NotRequired[Annotated[int, Field(alias="p")]]
+    q: NotRequired[Annotated[int, Field(alias="q")]]
+    r: NotRequired[Annotated[int, Field(alias="r")]]
+
+class PublicPart(BaseModel):
+    g: Optional[int] = Field(alias="g")
+    id: Optional[int] = Field(alias="id")
+    k: int = Field(alias="k")
+
+class PublicPartInsert(TypedDict):
+    g: NotRequired[Annotated[Optional[int], Field(alias="g")]]
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+    k: NotRequired[Annotated[int, Field(alias="k")]]
+
+class PublicPartUpdate(TypedDict):
+    g: NotRequired[Annotated[Optional[int], Field(alias="g")]]
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+    k: NotRequired[Annotated[int, Field(alias="k")]]
+
+class PublicPart1(BaseModel):
+    g: Optional[int] = Field(alias="g")
+    id: Optional[int] = Field(alias="id")
+    k: int = Field(alias="k")
+
+class PublicPart1Insert(TypedDict):
+    g: NotRequired[Annotated[Optional[int], Field(alias="g")]]
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+    k: NotRequired[Annotated[int, Field(alias="k")]]
+
+class PublicPart1Update(TypedDict):
+    g: NotRequired[Annotated[Optional[int], Field(alias="g")]]
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+    k: NotRequired[Annotated[int, Field(alias="k")]]
+
+class PublicRare(BaseModel):
+    id: int = Field(alias="id")
+    loud: Optional[PublicLoud] = Field(alias="loud")
+    odd: Optional[List[Any]] = Field(alias="odd")
+    v: Optional[str] = Field(alias="v")
+
+class PublicRareInsert(TypedDict):
+    id: Annotated[int, Field(alias="id")]
+    loud: NotRequired[Annotated[Optional[PublicLoud], Field(alias="loud")]]
+    odd: NotRequired[Annotated[Optional[List[Any]], Field(alias="odd")]]
+    v: NotRequired[Annotated[Optional[str], Field(alias="v")]]
+
+class PublicRareUpdate(TypedDict):
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    loud: NotRequired[Annotated[Optional[PublicLoud], Field(alias="loud")]]
+    odd: NotRequired[Annotated[Optional[List[Any]], Field(alias="odd")]]
+    v: NotRequired[Annotated[Optional[str], Field(alias="v")]]
+
+class PublicRefs(BaseModel):
+    id: int = Field(alias="id")
+    p: Optional[int] = Field(alias="p")
+    q: Optional[int] = Field(alias="q")
+    r: Optional[int] = Field(alias="r")
+
+class PublicRefsInsert(TypedDict):
+    id: Annotated[int, Field(alias="id")]
+    p: NotRequired[Annotated[Optional[int], Field(alias="p")]]
+    q: NotRequired[Annotated[Optional[int], Field(alias="q")]]
+    r: NotRequired[Annotated[Optional[int], Field(alias="r")]]
+
+class PublicRefsUpdate(TypedDict):
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    p: NotRequired[Annotated[Optional[int], Field(alias="p")]]
+    q: NotRequired[Annotated[Optional[int], Field(alias="q")]]
+    r: NotRequired[Annotated[Optional[int], Field(alias="r")]]
+
+class PublicT1(BaseModel):
+    id: int = Field(alias="id")
+
+class PublicT1Insert(TypedDict):
+    id: Annotated[int, Field(alias="id")]
+
+class PublicT1Update(TypedDict):
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+
+class PublicU1(BaseModel):
+    a: Optional[int] = Field(alias="a")
+    b: Optional[int] = Field(alias="b")
+    c: Optional[int] = Field(alias="c")
+    id: int = Field(alias="id")
+
+class PublicU1Insert(TypedDict):
+    a: NotRequired[Annotated[Optional[int], Field(alias="a")]]
+    b: NotRequired[Annotated[Optional[int], Field(alias="b")]]
+    c: NotRequired[Annotated[Optional[int], Field(alias="c")]]
+    id: Annotated[int, Field(alias="id")]
+
+class PublicU1Update(TypedDict):
+    a: NotRequired[Annotated[Optional[int], Field(alias="a")]]
+    b: NotRequired[Annotated[Optional[int], Field(alias="b")]]
+    c: NotRequired[Annotated[Optional[int], Field(alias="c")]]
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+
+class PublicUses(BaseModel):
+    id: int = Field(alias="id")
+    pair: Optional[OtherPair] = Field(alias="pair")
+    pairs: Optional[List[OtherPair]] = Field(alias="pairs")
+
+class PublicUsesInsert(TypedDict):
+    id: Annotated[int, Field(alias="id")]
+    pair: NotRequired[Annotated[Optional[OtherPair], Field(alias="pair")]]
+    pairs: NotRequired[Annotated[Optional[List[OtherPair]], Field(alias="pairs")]]
+
+class PublicUsesUpdate(TypedDict):
+    id: NotRequired[Annotated[int, Field(alias="id")]]
+    pair: NotRequired[Annotated[Optional[OtherPair], Field(alias="pair")]]
+    pairs: NotRequired[Annotated[Optional[List[OtherPair]], Field(alias="pairs")]]
+
+class PublicZA(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicZAInsert(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZAUpdate(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZA(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicZAInsert(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZAUpdate(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZ1(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicZ1Insert(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZ1Update(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZa(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicZaInsert(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZaUpdate(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZA(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicZAInsert(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZAUpdate(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZebra(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicZebraInsert(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZebraUpdate(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZed(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicZedInsert(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicZedUpdate(TypedDict):
+    id: NotRequired[Annotated[Optional[int], Field(alias="id")]]
+
+class PublicLoop1(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicLoop2(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicRu(BaseModel):
+    id: int = Field(alias="id")
+    x: str = Field(alias="x")
+
+class PublicTr(BaseModel):
+    id: int = Field(alias="id")
+    x: str = Field(alias="x")
+
+class PublicV1(BaseModel):
+    _y: int = Field(alias=":y")
+    _x_: int = Field(alias="{x}")
+    d: str = Field(alias="d")
+    e: Optional[str] = Field(alias="e")
+    id: int = Field(alias="id")
+    w: int = Field(alias="w")
+    x: str = Field(alias="x")
+    y: Optional[str] = Field(alias="y")
+
+class PublicV10(BaseModel):
+    c: Optional[int] = Field(alias="c")
+    x: Optional[str] = Field(alias="x")
+    y: Optional[str] = Field(alias="y")
+
+class PublicV11(BaseModel):
+    id: int = Field(alias="id")
+    x: str = Field(alias="x")
+
+class PublicV12(BaseModel):
+    id: int = Field(alias="id")
+    n: str = Field(alias="n")
+
+class PublicV14(BaseModel):
+    id: int = Field(alias="id")
+    x: str = Field(alias="x")
+
+class PublicV15(BaseModel):
+    id: int = Field(alias="id")
+    z: str = Field(alias="z")
+
+class PublicV16(BaseModel):
+    noted: str = Field(alias="noted")
+    y: Optional[str] = Field(alias="y")
+
+class PublicV17(BaseModel):
+    n: Optional[int] = Field(alias="n")
+
+class PublicV18(BaseModel):
+    column1: Optional[int] = Field(alias="column1")
+    column2: Optional[str] = Field(alias="column2")
+
+class PublicV19(BaseModel):
+    a_id: int = Field(alias="a_id")
+    id: int = Field(alias="id")
+
+class PublicV2(BaseModel):
+    a_id: Optional[int] = Field(alias="a_id")
+    again: Optional[int] = Field(alias="again")
+    b_id: Optional[int] = Field(alias="b_id")
+    id: int = Field(alias="id")
+    x_y: str = Field(alias="X y")
+    z: Optional[str] = Field(alias="z")
+
+class PublicV20(BaseModel):
+    p: Optional[int] = Field(alias="p")
+    q: Optional[int] = Field(alias="q")
+    qq: Optional[int] = Field(alias="qq")
+
+class PublicV21(BaseModel):
+    p: int = Field(alias="p")
+    q: int = Field(alias="q")
+    r: int = Field(alias="r")
+
+class PublicV22(BaseModel):
+    p: int = Field(alias="p")
+
+class PublicV23(BaseModel):
+    _y: int = Field(alias=":y")
+    _x_: int = Field(alias="{x}")
+    d: str = Field(alias="d")
+    id: int = Field(alias="id")
+    m: Optional[OtherMood] = Field(alias="m")
+    ms: Optional[List[OtherMood]] = Field(alias="ms")
+    we_ird: int = Field(alias="we ird")
+    x: str = Field(alias="x")
+    y: Optional[str] = Field(alias="y")
+
+class PublicV24(BaseModel):
+    id: int = Field(alias="id")
+    x: str = Field(alias="x")
+
+class PublicV25(BaseModel):
+    x: str = Field(alias="x")
+    z: str = Field(alias="z")
+
+class PublicV26(BaseModel):
+    id: Optional[int] = Field(alias="id")
+    x: Optional[str] = Field(alias="x")
+    z: Optional[str] = Field(alias="z")
+
+class PublicV27(BaseModel):
+    x: str = Field(alias="x")
+
+class PublicV3(BaseModel):
+    id: Optional[int] = Field(alias="id")
+    z: str = Field(alias="z")
+
+class PublicV4(BaseModel):
+    id: Optional[int] = Field(alias="id")
+    z: Optional[str] = Field(alias="z")
+
+class PublicV5(BaseModel):
+    id: int = Field(alias="id")
+    z: str = Field(alias="z")
+
+class PublicV6(BaseModel):
+    id: int = Field(alias="id")
+    s: Optional[str] = Field(alias="s")
+    x: str = Field(alias="x")
+
+class PublicV7(BaseModel):
+    n: Optional[int] = Field(alias="n")
+
+class PublicV8(BaseModel):
+    id: Optional[int] = Field(alias="id")
+
+class PublicV9(BaseModel):
+    c: Optional[int] = Field(alias="c")
+    x: str = Field(alias="x")
+
+class PublicW1(BaseModel):
+    id: int = Field(alias="id")
+    id2: int = Field(alias="id2")
+
+class PublicW2(BaseModel):
+    a: Optional[int] = Field(alias="a")
+    a2: Optional[int] = Field(alias="a2")
+    b: Optional[int] = Field(alias="b")
+
+class PublicM1(BaseModel):
+    a_id: int = Field(alias="a_id")
+    id: int = Field(alias="id")
+    z: str = Field(alias="z")
+
+class PublicOddType(BaseModel):
+    a: Optional[int] = Field(alias="a")
+    b_c: Optional[PublicFirm] = Field(alias="b c")

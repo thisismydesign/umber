@@ -1,0 +1,479 @@
+package database
+
+type PublicASelect struct {
+  Y     int32      `json:":y"`
+  X     int32      `json:"{x}"`
+  D     string     `json:"d"`
+  Id    int32      `json:"id"`
+  M     *string    `json:"m"`
+  Ms    []*string  `json:"ms"`
+  WeIrd int32      `json:"we ird"`
+  X     string     `json:"x"`
+  Y     *string    `json:"y"`
+}
+
+type PublicAInsert struct {
+  Y     int32      `json:":y"`
+  X     int32      `json:"{x}"`
+  D     string     `json:"d"`
+  Id    int32      `json:"id"`
+  M     *string    `json:"m"`
+  Ms    []*string  `json:"ms"`
+  WeIrd int32      `json:"we ird"`
+  X     string     `json:"x"`
+  Y     *string    `json:"y"`
+}
+
+type PublicAUpdate struct {
+  Y     *int32     `json:":y"`
+  X     *int32     `json:"{x}"`
+  D     *string    `json:"d"`
+  Id    *int32     `json:"id"`
+  M     *string    `json:"m"`
+  Ms    []*string  `json:"ms"`
+  WeIrd *int32     `json:"we ird"`
+  X     *string    `json:"x"`
+  Y     *string    `json:"y"`
+}
+
+type PublicBSelect struct {
+  AId int32   `json:"a_id"`
+  A2  *int32  `json:"a2"`
+  Ax  *string `json:"ax"`
+  Id  int32   `json:"id"`
+  Z   string  `json:"z"`
+}
+
+type PublicBInsert struct {
+  AId int32   `json:"a_id"`
+  A2  *int32  `json:"a2"`
+  Ax  *string `json:"ax"`
+  Id  int32   `json:"id"`
+  Z   string  `json:"z"`
+}
+
+type PublicBUpdate struct {
+  AId *int32  `json:"a_id"`
+  A2  *int32  `json:"a2"`
+  Ax  *string `json:"ax"`
+  Id  *int32  `json:"id"`
+  Z   *string `json:"z"`
+}
+
+type PublicCompSelect struct {
+  P int32 `json:"p"`
+  Q int32 `json:"q"`
+  R int32 `json:"r"`
+}
+
+type PublicCompInsert struct {
+  P int32 `json:"p"`
+  Q int32 `json:"q"`
+  R int32 `json:"r"`
+}
+
+type PublicCompUpdate struct {
+  P *int32 `json:"p"`
+  Q *int32 `json:"q"`
+  R *int32 `json:"r"`
+}
+
+type PublicPartSelect struct {
+  G  *int32 `json:"g"`
+  Id *int32 `json:"id"`
+  K  int32  `json:"k"`
+}
+
+type PublicPartInsert struct {
+  G  *int32 `json:"g"`
+  Id *int32 `json:"id"`
+  K  *int32 `json:"k"`
+}
+
+type PublicPartUpdate struct {
+  G  *int32 `json:"g"`
+  Id *int32 `json:"id"`
+  K  *int32 `json:"k"`
+}
+
+type PublicPart1Select struct {
+  G  *int32 `json:"g"`
+  Id *int32 `json:"id"`
+  K  int32  `json:"k"`
+}
+
+type PublicPart1Insert struct {
+  G  *int32 `json:"g"`
+  Id *int32 `json:"id"`
+  K  *int32 `json:"k"`
+}
+
+type PublicPart1Update struct {
+  G  *int32 `json:"g"`
+  Id *int32 `json:"id"`
+  K  *int32 `json:"k"`
+}
+
+type PublicRareSelect struct {
+  Id   int32   `json:"id"`
+  Loud *string `json:"loud"`
+  Odd  *string `json:"odd"`
+  V    *string `json:"v"`
+}
+
+type PublicRareInsert struct {
+  Id   int32   `json:"id"`
+  Loud *string `json:"loud"`
+  Odd  *string `json:"odd"`
+  V    *string `json:"v"`
+}
+
+type PublicRareUpdate struct {
+  Id   *int32  `json:"id"`
+  Loud *string `json:"loud"`
+  Odd  *string `json:"odd"`
+  V    *string `json:"v"`
+}
+
+type PublicRefsSelect struct {
+  Id int32  `json:"id"`
+  P  *int32 `json:"p"`
+  Q  *int32 `json:"q"`
+  R  *int32 `json:"r"`
+}
+
+type PublicRefsInsert struct {
+  Id int32  `json:"id"`
+  P  *int32 `json:"p"`
+  Q  *int32 `json:"q"`
+  R  *int32 `json:"r"`
+}
+
+type PublicRefsUpdate struct {
+  Id *int32 `json:"id"`
+  P  *int32 `json:"p"`
+  Q  *int32 `json:"q"`
+  R  *int32 `json:"r"`
+}
+
+type PublicT1Select struct {
+  Id int32 `json:"id"`
+}
+
+type PublicT1Insert struct {
+  Id int32 `json:"id"`
+}
+
+type PublicT1Update struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicU1Select struct {
+  A  *int32 `json:"a"`
+  B  *int32 `json:"b"`
+  C  *int32 `json:"c"`
+  Id int32  `json:"id"`
+}
+
+type PublicU1Insert struct {
+  A  *int32 `json:"a"`
+  B  *int32 `json:"b"`
+  C  *int32 `json:"c"`
+  Id int32  `json:"id"`
+}
+
+type PublicU1Update struct {
+  A  *int32 `json:"a"`
+  B  *int32 `json:"b"`
+  C  *int32 `json:"c"`
+  Id *int32 `json:"id"`
+}
+
+type PublicUsesSelect struct {
+  Id    int32                     `json:"id"`
+  Pair  map[string]interface{}    `json:"pair"`
+  Pairs []map[string]interface{}  `json:"pairs"`
+}
+
+type PublicUsesInsert struct {
+  Id    int32                     `json:"id"`
+  Pair  map[string]interface{}    `json:"pair"`
+  Pairs []map[string]interface{}  `json:"pairs"`
+}
+
+type PublicUsesUpdate struct {
+  Id    *int32                    `json:"id"`
+  Pair  map[string]interface{}    `json:"pair"`
+  Pairs []map[string]interface{}  `json:"pairs"`
+}
+
+type PublicZASelect struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZAInsert struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZAUpdate struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZASelect struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZAInsert struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZAUpdate struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZ1Select struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZ1Insert struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZ1Update struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZaSelect struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZaInsert struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZaUpdate struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZASelect struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZAInsert struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZAUpdate struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZebraSelect struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZebraInsert struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZebraUpdate struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZedSelect struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZedInsert struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicZedUpdate struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicLoop1Select struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicLoop2Select struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicRuSelect struct {
+  Id int32  `json:"id"`
+  X  string `json:"x"`
+}
+
+type PublicTrSelect struct {
+  Id int32  `json:"id"`
+  X  string `json:"x"`
+}
+
+type PublicV1Select struct {
+  Y  int32   `json:":y"`
+  X  int32   `json:"{x}"`
+  D  string  `json:"d"`
+  E  *string `json:"e"`
+  Id int32   `json:"id"`
+  W  int32   `json:"w"`
+  X  string  `json:"x"`
+  Y  *string `json:"y"`
+}
+
+type PublicV10Select struct {
+  C *int64  `json:"c"`
+  X *string `json:"x"`
+  Y *string `json:"y"`
+}
+
+type PublicV11Select struct {
+  Id int32  `json:"id"`
+  X  string `json:"x"`
+}
+
+type PublicV12Select struct {
+  Id int32  `json:"id"`
+  N  string `json:"n"`
+}
+
+type PublicV14Select struct {
+  Id int32  `json:"id"`
+  X  string `json:"x"`
+}
+
+type PublicV15Select struct {
+  Id int32  `json:"id"`
+  Z  string `json:"z"`
+}
+
+type PublicV16Select struct {
+  Noted string  `json:"noted"`
+  Y     *string `json:"y"`
+}
+
+type PublicV17Select struct {
+  N *int32 `json:"n"`
+}
+
+type PublicV18Select struct {
+  Column1 *int32  `json:"column1"`
+  Column2 *string `json:"column2"`
+}
+
+type PublicV19Select struct {
+  AId int32 `json:"a_id"`
+  Id  int32 `json:"id"`
+}
+
+type PublicV2Select struct {
+  AId   *int32  `json:"a_id"`
+  Again *int32  `json:"again"`
+  BId   *int32  `json:"b_id"`
+  Id    int32   `json:"id"`
+  XY    string  `json:"X y"`
+  Z     *string `json:"z"`
+}
+
+type PublicV20Select struct {
+  P  *int32 `json:"p"`
+  Q  *int32 `json:"q"`
+  Qq *int32 `json:"qq"`
+}
+
+type PublicV21Select struct {
+  P int32 `json:"p"`
+  Q int32 `json:"q"`
+  R int32 `json:"r"`
+}
+
+type PublicV22Select struct {
+  P int32 `json:"p"`
+}
+
+type PublicV23Select struct {
+  Y     int32      `json:":y"`
+  X     int32      `json:"{x}"`
+  D     string     `json:"d"`
+  Id    int32      `json:"id"`
+  M     *string    `json:"m"`
+  Ms    []*string  `json:"ms"`
+  WeIrd int32      `json:"we ird"`
+  X     string     `json:"x"`
+  Y     *string    `json:"y"`
+}
+
+type PublicV24Select struct {
+  Id int32  `json:"id"`
+  X  string `json:"x"`
+}
+
+type PublicV25Select struct {
+  X string `json:"x"`
+  Z string `json:"z"`
+}
+
+type PublicV26Select struct {
+  Id *int32  `json:"id"`
+  X  *string `json:"x"`
+  Z  *string `json:"z"`
+}
+
+type PublicV27Select struct {
+  X string `json:"x"`
+}
+
+type PublicV3Select struct {
+  Id *int32 `json:"id"`
+  Z  string `json:"z"`
+}
+
+type PublicV4Select struct {
+  Id *int32  `json:"id"`
+  Z  *string `json:"z"`
+}
+
+type PublicV5Select struct {
+  Id int32  `json:"id"`
+  Z  string `json:"z"`
+}
+
+type PublicV6Select struct {
+  Id int32   `json:"id"`
+  S  *string `json:"s"`
+  X  string  `json:"x"`
+}
+
+type PublicV7Select struct {
+  N *int32 `json:"n"`
+}
+
+type PublicV8Select struct {
+  Id *int32 `json:"id"`
+}
+
+type PublicV9Select struct {
+  C *int64 `json:"c"`
+  X string `json:"x"`
+}
+
+type PublicW1Select struct {
+  Id  int32 `json:"id"`
+  Id2 int32 `json:"id2"`
+}
+
+type PublicW2Select struct {
+  A  *int32 `json:"a"`
+  A2 *int32 `json:"a2"`
+  B  *int32 `json:"b"`
+}
+
+type PublicM1Select struct {
+  AId int32  `json:"a_id"`
+  Id  int32  `json:"id"`
+  Z   string `json:"z"`
+}
+
+type PublicOddType struct {
+  A  interface{} `json:"a"`
+  BC interface{} `json:"b c"`
+}

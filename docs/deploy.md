@@ -335,6 +335,8 @@ grant select, insert, delete on pgmq.meta to app_owner;
 umber gen types typescript --schema public | npx prettier --parser typescript > database.types.ts
 ```
 
+`go`, `python` and `swift` come as they should be kept; `--swift-access-control public` makes Swift's public.
+
 It reads the database `ADMIN_DATABASE_URL` names, and the schemas in `UMBER_SCHEMAS` unless told others.
 
 ## Broadcasts from the database

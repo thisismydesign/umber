@@ -60,6 +60,10 @@ fn says_what_it_is_missing() {
     assert!(failure(&["migrate"], &[]).contains("ADMIN_DATABASE_URL is required"));
     let types = ["gen", "types", "typescript"];
     assert!(failure(&types, &[]).contains("ADMIN_DATABASE_URL is required"));
+    let swift = ["gen", "types", "swift", "--swift-access-control", "open"];
+    assert!(failure(&swift, &[]).contains("expects one of \"internal\""));
+    assert!(failure(&["gen", "types", "dart"], &[]).contains("Usage: "));
+    assert!(failure(&["gen", "types", "go", "--schema"], &[]).contains("Usage: "));
     assert!(failure(&["migrate"], &[url]).contains("DATABASE_URL is required"));
     assert!(failure(&["migrate"], &[url, ("DATABASE_URL", "x")]).contains("DATABASE_URL"));
     let unreachable = [url, ("DATABASE_URL", url.1)];
@@ -112,10 +116,11 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     let without = migrate(&["migrate", more.path().to_str().unwrap()]);
     let expected = "Applied 20270101000000_more\n  without extension pg_graphql, whose work this server does\n";
     assert!(without.ends_with(expected), "{without}");
-    let types =
-        |arguments: &[&str]| migrate(&[&["gen", "types", "typescript"], arguments].concat());
-    assert!(types(&[]).contains("\n  \"public\": {"));
-    let named = types(&["--schema", "storage, auth"]);
+    let types = |arguments: &[&str]| migrate(&[&["gen", "types"], arguments].concat());
+    assert!(types(&["typescript"]).contains("\n  \"public\": {"));
+    let swift = types(&["swift", "--swift-access-control", "public", "-s", "auth"]);
+    assert!(swift.contains("\npublic enum AuthSchema {"));
+    let named = types(&["typescript", "--schema", "storage, auth"]);
     assert!(named.contains("\"storage\": {") && !named.contains("\n  \"public\": {"));
 
     let mut serving = umber(&["serve"]);

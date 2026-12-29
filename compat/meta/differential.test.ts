@@ -83,6 +83,15 @@ const settle = (value: any): any => {
   return Object.fromEntries(own.sort().map((key) => [key, settle(value[key])]));
 };
 
+/** The CLI leaves Swift to a tool for supabase-swift 3; postgres-meta writes what goes with 2. */
+const LANGUAGES: [name: string, options?: string[], asked?: string][] = [
+  ["typescript"],
+  ["go"],
+  ["python"],
+  ["swift"],
+  ["swift", ["--swift-access-control", "public"], "&access_control=public"],
+];
+
 describe("types", () => {
   const databases = {
     fixture: ["compat/supabase/migrations", "public", "public,storage,auth", "nosuch"],
@@ -94,24 +103,39 @@ describe("types", () => {
   for (const [name, [migrations, ...lists]] of Object.entries(databases)) {
     describe(name, () => {
       let side: Side;
-      before(async () => void (side = await ours(migrations)));
-      after(() => side?.stop());
+      let reference: Side;
+      before(async () => {
+        side = await ours(migrations);
+        reference = await theirs(side.stack);
+      });
+      after(async () => {
+        await reference?.stop();
+        await side?.stop();
+      });
+      const wanted = async (language: string, schemas: string, asked: string) => {
+        if (language === "swift")
+          return (
+            await reference.ask("GET", `/generators/swift?included_schemas=${schemas}${asked}`)
+          ).body;
+        const url = `${side.stack.databaseUrl}?sslmode=disable`;
+        const cli = ["gen", "types", "--lang", language, "--db-url", url, "--schema", schemas];
+        return (await run("supabase", cli, { cwd: ROOT })).stdout;
+      };
       for (const schemas of lists) {
-        test(schemas, async () => {
-          const url = side.stack.databaseUrl;
-          const cli = ["gen", "types", "typescript", "--db-url", `${url}?sslmode=disable`];
-          const reference = await run("supabase", [...cli, "--schema", schemas], { cwd: ROOT });
-          const own = ["gen", "types", "typescript", "--schema", schemas];
-          const env = { ...process.env, ADMIN_DATABASE_URL: url };
-          const written = await run(join(ROOT, "target/release/umber"), own, { env });
-          assert.equal(written.stdout, reference.stdout);
-          const query = `included_schemas=${schemas}&detect_one_to_one_relationships=true`;
-          const served = await side.ask("GET", `/generators/typescript?${query}`);
-          assert.equal(served.body, reference.stdout);
-          const kept = join(ROOT, `crates/umber/tests/it/types/${name}.txt`);
-          if (process.env.RECORD && lists[0] === schemas && ["zoo", "awkward"].includes(name))
-            await writeFile(kept, reference.stdout);
-        });
+        for (const [language, options = [], asked = ""] of LANGUAGES)
+          test(`${schemas} in ${[language, ...options].join(" ")}`, async () => {
+            const expected = await wanted(language, schemas, asked);
+            const env = { ...process.env, ADMIN_DATABASE_URL: side.stack.databaseUrl };
+            const own = ["gen", "types", language, "--schema", schemas, ...options];
+            const written = await run(join(ROOT, "target/release/umber"), own, { env });
+            assert.equal(written.stdout, expected);
+            const query = `included_schemas=${schemas}&detect_one_to_one_relationships=true${asked}`;
+            const served = await side.ask("GET", `/generators/${language}?${query}`);
+            assert.equal(served.body, expected);
+            const kept = join(ROOT, `crates/umber/tests/it/types/${name}.${language}.txt`);
+            const keeps = lists[0] === schemas && ["zoo", "awkward"].includes(name) && !asked;
+            if (process.env.RECORD && keeps) await writeFile(kept, expected);
+          });
       }
     });
   }

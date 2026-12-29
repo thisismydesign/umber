@@ -1,136 +1,14 @@
-//! `supabase gen types typescript`: a database described in TypeScript, down to the CLI's own white space.
+//! What `supabase gen types typescript` writes.
 
-use std::cmp::Ordering;
 use std::fmt::Write;
 
-use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
 
-use super::views::{View, Views};
+use super::views::Views;
+use super::{Argument, Catalog, Column, End, Function, Options, PgType, Relation, collate, quote};
 
-const CATALOG: &str = include_str!("types.sql");
 /// `Tables<…>` and the like, which are the same for every database.
 const HELPERS: &str = include_str!("helpers.txt");
-
-/// What to describe, and how.
-#[derive(Default)]
-pub struct Options {
-    /// Every schema but PostgreSQL's own when empty.
-    pub schemas: Vec<String>,
-    pub without: Vec<String>,
-    /// Says of each relationship whether it leads to one row or to several.
-    pub one_to_one: bool,
-    /// Has supabase-js pick the options that go with this version of PostgREST.
-    pub postgrest: Option<String>,
-}
-
-pub async fn typescript(db: &mut PgConnection, options: &Options) -> Result<String, sqlx::Error> {
-    let sqlx::types::Json(catalog): sqlx::types::Json<Catalog> = sqlx::query_scalar(CATALOG)
-        .bind(&options.schemas)
-        .bind(&options.without)
-        .fetch_one(db)
-        .await?;
-    Ok(catalog.typescript(options))
-}
-
-#[derive(Deserialize)]
-struct Catalog {
-    schemas: Vec<String>,
-    relations: Vec<Relation>,
-    types: Vec<PgType>,
-    functions: Vec<Function>,
-    foreign_keys: Vec<ForeignKey>,
-    views: Vec<View>,
-}
-
-#[derive(Deserialize)]
-struct Relation {
-    id: u32,
-    schema: String,
-    name: String,
-    /// As `pg_class.relkind`; a partitioned table counts as a table.
-    kind: char,
-    insertable: bool,
-    updatable: bool,
-    columns: Vec<Column>,
-}
-
-#[derive(Deserialize)]
-struct Column {
-    number: i16,
-    name: String,
-    /// Below any domain.
-    #[serde(rename = "type")]
-    type_: String,
-    type_schema: String,
-    nullable: bool,
-    /// By a default, when a row does not say.
-    filled: bool,
-    /// By nobody but the database.
-    computed: bool,
-    writable: bool,
-}
-
-#[derive(Deserialize)]
-struct PgType {
-    id: u32,
-    schema: String,
-    name: String,
-    format: String,
-    relation: Option<u32>,
-    labels: Vec<String>,
-    attributes: Vec<Attribute>,
-}
-
-#[derive(Deserialize)]
-struct Attribute {
-    name: String,
-    #[serde(rename = "type")]
-    type_: u32,
-}
-
-#[derive(Deserialize)]
-struct Function {
-    id: u32,
-    schema: String,
-    name: String,
-    takes: String,
-    identity: String,
-    returns: String,
-    return_type: u32,
-    relation: Option<u32>,
-    many: bool,
-    rows: f64,
-    arguments: Vec<Argument>,
-}
-
-#[derive(Deserialize)]
-struct Argument {
-    mode: char,
-    name: String,
-    #[serde(rename = "type")]
-    type_: u32,
-    optional: bool,
-}
-
-#[derive(Deserialize)]
-struct ForeignKey {
-    name: String,
-    from: End,
-    to: End,
-    unique: bool,
-}
-
-/// One side of a foreign key.
-#[derive(Clone, Deserialize)]
-struct End {
-    id: u32,
-    schema: String,
-    name: String,
-    columns: Vec<(i16, String)>,
-}
-
 struct Relationship<'a> {
     name: &'a str,
     from: End,
@@ -154,47 +32,9 @@ impl Function {
 
 const JSON: [u32; 2] = [114, 3802];
 const TEXT: u32 = 25;
-
 impl Catalog {
-    /// In the order everything is written in.
-    fn settle(&mut self) {
-        self.schemas.sort_by(|a, b| collate(a, b));
-        self.relations.sort_by(|a, b| {
-            collate(&a.schema, &b.schema).then(collate(&a.name, &b.name)).then(a.id.cmp(&b.id))
-        });
-        for relation in &mut self.relations {
-            relation.columns.sort_by(|a, b| collate(&a.name, &b.name));
-        }
-        self.types.sort_by(|a, b| {
-            collate(&a.schema, &b.schema).then(collate(&a.name, &b.name)).then(a.id.cmp(&b.id))
-        });
-        self.functions.sort_by(|a, b| {
-            collate(&a.name, &b.name).then(collate(&a.identity, &b.identity)).then(a.id.cmp(&b.id))
-        });
-        for function in &mut self.functions {
-            function.arguments.sort_by(|a, b| collate(&a.name, &b.name));
-        }
-    }
-
-    fn type_(&self, id: u32) -> Option<&PgType> {
-        self.types.iter().find(|each| each.id == id)
-    }
-
-    /// The table, view or composite type a type is a row of.
-    fn row_type(&self, id: u32) -> Option<&PgType> {
-        self.type_(id).filter(|each| each.relation.is_some())
-    }
-
-    fn typescript(mut self, options: &Options) -> String {
-        let views = std::mem::take(&mut self.views);
-        let views = Views::new(&views);
-        for relation in &mut self.relations {
-            for column in &mut relation.columns {
-                column.nullable &= !views.is_firm(relation.id, column.number);
-            }
-        }
-        self.settle();
-        let relationships = self.relationships(&views);
+    pub(super) fn typescript(&self, views: &Views, options: &Options) -> String {
+        let relationships = self.relationships(views);
         let internal = options.postgrest.as_ref().map_or_else(String::new, |version| {
             format!(
                 "// Allows to automatically instantiate createClient with right options
@@ -690,10 +530,6 @@ fn entry(schema: &str, kind: &str, name: &str) -> String {
     format!("Database[{}]['{kind}'][{}]", quote(schema), quote(name))
 }
 
-fn quote(text: &str) -> String {
-    Value::from(text).to_string()
-}
-
 fn quoted(texts: &[String], between: &str) -> String {
     texts.iter().map(|each| quote(each)).collect::<Vec<_>>().join(between)
 }
@@ -713,18 +549,4 @@ fn or_null(type_: String, nullable: bool) -> String {
         ("unknown", _) | (_, false) => type_,
         _ => format!("{type_} | null"),
     }
-}
-
-/// The order `Intl.Collator("en")` puts names in, as far as they are ASCII; what is not comes after.
-fn collate(a: &str, b: &str) -> Ordering {
-    const MARKS: &str = "\t\n\u{b}\u{c}\r _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789";
-    let place = |c: char| match MARKS.find(c) {
-        Some(place) => place as u32,
-        None => 100 + u32::from(c.to_ascii_lowercase()),
-    };
-    a.chars().map(place).cmp(b.chars().map(place)).then_with(|| {
-        // Small letters before large ones.
-        let large = |c: char| c.is_ascii_uppercase();
-        a.chars().map(large).cmp(b.chars().map(large))
-    })
 }

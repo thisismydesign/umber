@@ -359,6 +359,20 @@ isOneToOne: true
                   Relationships: [
                     
                   ]
+                },"rare": {
+                  Row: {
+                    "id": number,"loud": Database["public"]['Enums']["Loud"] | null,"odd": (unknown)[] | null,"v": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id": number,"loud"?: Database["public"]['Enums']["Loud"] | null,"odd"?: (unknown)[] | null,"v"?: string | null
+                  }
+                  Update: {
+                    "id"?: number,"loud"?: Database["public"]['Enums']["Loud"] | null,"odd"?: (unknown)[] | null,"v"?: string | null
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"refs": {
                   Row: {
                     "id": number,"p": number | null,"q": number | null,"r": number | null
@@ -1459,7 +1473,7 @@ isOneToOne: false
                            }
           }
           Enums: {
-            [_ in never]: never
+            "_odd": "x","Loud": "say \"hi\""|"a\\b\tc\nd\re"|"\u0001"
           }
           CompositeTypes: {
             "Odd, {type}": {
@@ -1577,7 +1591,7 @@ export type CompositeTypes<
 export const Constants = {
   "public": {
           Enums: {
-            
+            "_odd": ["x"],"Loud": ["say \"hi\"", "a\\b\tc\nd\re", "\u0001"]
           }
         }
 } as const

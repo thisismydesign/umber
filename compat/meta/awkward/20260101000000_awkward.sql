@@ -42,3 +42,4 @@ create table t1 (id int primary key); create table u1 (id int primary key, a int
 create view v25 as select j.x, j.z from (a join b on b.a_id = a.id) as j;
 create type other.pair as (a int, b text); create table uses (id int primary key, pair other.pair, pairs other.pair[]);
 create view v26 as select id, x, z from a full join b using (id); create view v27 as select x from a as t (id, x) join b as s (id) using (id);
+create type "Loud" as enum ('say "hi"', E'a\\b\tc\nd\re', E'\x01'); create domain vector as text; create type _odd as enum ('x'); create table rare (id int primary key, loud "Loud", v vector, odd _odd);

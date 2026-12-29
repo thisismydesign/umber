@@ -292,6 +292,17 @@ test("makes tables, and says who may do what with them", async () => {
   const may = page.getByLabel("anon may select");
   assert.equal(await may.isChecked(), false);
   assert.equal(await page.getByLabel("authenticated may delete").isChecked(), true);
+  // As for a login that does not own the table, of which PostgreSQL only warns.
+  await page.route("**/pg/query", (route) =>
+    route.request().postData()!.includes("grant select")
+      ? route.fulfill({ json: [] })
+      : route.continue(),
+  );
+  await may.click();
+  await page.getByText("Nothing changed: ").waitFor();
+  problems.splice(0);
+  await page.unroute("**/pg/query");
+  await page.reload();
   await may.click();
   await page.locator("[aria-label='anon may select']:checked").waitFor();
   await shot("grants");

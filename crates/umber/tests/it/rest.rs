@@ -330,7 +330,7 @@ async fn heeds_what_the_database_tells_postgrest() {
     refused("pgrst.db_schemas = ").await;
     refused("pgrst.db_max_rows = many").await;
     refused("pgrst.jwt_secret = hush").await;
-    for wrong in ["", "nonsense", "api.example/v2", "ftp://api.example"] {
+    for wrong in ["", "nonsense", "api.example/v2", "https:api.example/v2", "ftp://api.example"] {
         refused(&format!("pgrst.openapi_server_proxy_uri = {wrong}")).await;
     }
 

@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::Uri;
 use postrust_core::config::{OpenApiMode, RoleSettings};
 use postrust_core::{AppConfig, IsolationLevel, SchemaCache};
 use sqlx::PgPool;
 use tokio::sync::{Notify, watch};
 use tokio_util::task::AbortOnDropHandle;
-use url::Url;
 
 use crate::db;
 
@@ -148,7 +148,7 @@ fn configure(config: &mut AppConfig, settings: Vec<(String, String)>) -> Result<
             }
             "openapi_server_proxy_uri" => {
                 config.openapi_server_proxy_uri = Some(value.clone());
-                let is_http = |url: Url| ["http", "https"].contains(&url.scheme());
+                let is_http = |uri: Uri| matches!(uri.scheme_str(), Some("http" | "https"));
                 value.parse().is_ok_and(is_http)
             }
             // Whoever asks for a plan is refused by itself, and the other only makes a difference in speed.

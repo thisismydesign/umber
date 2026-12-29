@@ -214,7 +214,7 @@ export async function grants(subject, again) {
     ...[path(subject), ROLES, RIGHTS],
   );
   const box = ({ role, rights }, right) => {
-    const may = rights?.includes(right);
+    const may = rights?.includes(right) ?? false;
     return h("input", {
       type: "checkbox",
       checked: may,

@@ -17,7 +17,7 @@ const functions = resolve(import.meta.dirname, "supabase/functions");
 const env = { UMBER_SCHEMAS: "public,pgmq_public", UMBER_ENCRYPTION_KEYS: ENCRYPTION_KEYS };
 const stack = backend === "external" ? undefined : await start(backend, { functions, env });
 const files = patterns.length ? patterns : globSync("compat/tests/*.test.ts").sort();
-// Supabase's gateway holds 512 connections, and drops some that are in use when many files ask at once.
+// Supabase's gateway holds 512 connections, and drops some past that, as when many files ask at once.
 const most = Math.min(4, Math.max(1, availableParallelism() - 1));
 const few = backend === "supabase" ? [`--test-concurrency=${most}`] : [];
 const tests = spawn(process.execPath, ["--test", "--test-force-exit", ...few, ...files], {

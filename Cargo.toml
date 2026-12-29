@@ -30,7 +30,7 @@ hmac = "0.13"
 hyper = { version = "1", features = ["http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "rustls-native-certs"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
-image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "tiff"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png"] }
 image-webp = "0.2"
 jpeg-encoder = "0.7"
 jsonwebtoken = "9"

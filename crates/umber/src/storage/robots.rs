@@ -109,6 +109,7 @@ fn is_date(text: &str) -> bool {
     let times = times.iter().chain(&["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%.f"]);
     let zoned = ["%Y-%m-%dT%H:%M:%S%.f%#z", "%Y-%m-%dT%H:%M%#z"];
     zoned.iter().any(|form| DateTime::parse_from_str(text, form).is_ok())
+        || DateTime::parse_from_rfc3339(text).is_ok()
         || times.into_iter().any(|form| NaiveDateTime::parse_from_str(text, form).is_ok())
         || ["%d %b %Y", "%Y-%m-%d"].iter().any(|form| NaiveDate::parse_from_str(text, form).is_ok())
 }
@@ -129,6 +130,7 @@ mod tests {
             "unavailable_after: 2027-01-01",
             "unavailable_after: 2027-01-01T00:00:00.5Z",
             "unavailable_after: 2027-01-01T00:00+02:00",
+            "unavailable_after: 2027-01-01 00:00:00Z",
         ] {
             assert_eq!(check(good), Ok(()), "{good}");
         }

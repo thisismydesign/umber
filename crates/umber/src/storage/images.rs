@@ -15,7 +15,6 @@ use fast_image_resize::{PixelType, ResizeOptions, Resizer};
 use futures_util::StreamExt;
 use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
 use image::codecs::png::PngEncoder;
-use image::codecs::tiff::TiffDecoder;
 use image::metadata::Orientation;
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits,
@@ -477,14 +476,6 @@ fn webp(file: &File) -> Result<WebPDecoder<Bytes<'_>>, StorageError> {
     Ok(decoder)
 }
 
-fn tiff(file: &File) -> Result<TiffDecoder<Bytes<'_>>, StorageError> {
-    let mut decoder = TiffDecoder::new(from_the_start(file)?).map_err(unreadable)?;
-    // Itself, and a strip of it.
-    let twice = 2 * decoder.total_bytes() + BESIDE;
-    decoder.set_limits(at_most(twice)).map_err(unreadable)?;
-    Ok(decoder)
-}
-
 fn at_most(bytes: u64) -> Limits {
     let mut limits = Limits::no_limits();
     limits.max_alloc = Some(bytes);
@@ -519,12 +510,6 @@ fn needed(file: &File, transform: &Transform, to: Format) -> Result<u32, Storage
             };
             ((width, height), each, decoder.has_alpha())
         }
-        Some(ImageFormat::Tiff) => {
-            let decoder = tiff(file)?;
-            let colours = decoder.color_type();
-            let each = 2 * u64::from(colours.bytes_per_pixel()) + 4;
-            (decoder.dimensions(), each, colours.has_alpha())
-        }
         _ => {
             let decoder = reader.into_decoder().map_err(unreadable)?;
             let beside = if format == Some(ImageFormat::Jpeg) { 6 } else { 4 };
@@ -549,7 +534,11 @@ fn needed(file: &File, transform: &Transform, to: Format) -> Result<u32, Storage
         0 => Err(unreadable(())),
         pixels if pixels > MAX_PIXELS || opened > MEMORY => Err(too_large("resolution")),
         pixels if mib(opening * pixels + tables) > MEMORY => Err(too_large("file")),
-        // To write a large one as WebP or AVIF may take more than there is. It is let through on its own.
+        // As AVIF it would keep all others waiting for seconds.
+        _ if to == Format::Avif && written > MEMORY / 2 => {
+            Err(StorageError::image("The image is too large to be written as AVIF"))
+        }
+        // To write a large one as WebP may take more than there is. It is let through on its own.
         _ => Ok(mib(opening * pixels + tables).max(written).min(MEMORY)),
     }
 }
@@ -603,8 +592,7 @@ fn render(file: &File, transform: &Transform, to: Format) -> Result<Rendered, St
             Played::Still(picture) => return encode(picture, format, transform, to),
         },
         Some(ImageFormat::WebP) => Source::webp(file)?,
-        Some(ImageFormat::Tiff) => Source::other(tiff(file)?)?,
-        _ => Source::other(reader.into_decoder().map_err(unreadable)?)?,
+        _ => Source::other(reader)?,
     };
     encode(source.picture(transform)?, format, transform, to)
 }
@@ -621,7 +609,8 @@ struct Picture {
 }
 
 impl Source {
-    fn other(mut decoder: impl ImageDecoder) -> Result<Self, StorageError> {
+    fn other(reader: ImageReader<Bytes<'_>>) -> Result<Self, StorageError> {
+        let mut decoder = reader.into_decoder().map_err(unreadable)?;
         Ok(Self {
             exif: decoder.exif_metadata().ok().flatten(),
             profile: decoder.icc_profile().ok().flatten(),
@@ -937,13 +926,9 @@ mod tests {
                 - (BESIDE >> 20) as u32
         };
         // Bytes to a pixel, and one MiB for what is left over.
-        for (format, bytes) in [
-            (ImageFormat::Png, 7),
-            (ImageFormat::Jpeg, 9),
-            (ImageFormat::Gif, 16),
-            // Not packed, so the file is three of them.
-            (ImageFormat::Tiff, 13),
-        ] {
+        for (format, bytes) in
+            [(ImageFormat::Png, 7), (ImageFormat::Jpeg, 9), (ImageFormat::Gif, 16)]
+        {
             assert_eq!(mib(format), bytes + 1, "{format:?}");
         }
 
@@ -959,8 +944,9 @@ mod tests {
         assert_eq!((to(own, Some(512)), to(webp, Some(512))), (8, 9));
         let mut bytes = Cursor::new(vec![]);
         DynamicImage::new_rgb8(3000, 8000).write_to(&mut bytes, ImageFormat::Png).unwrap();
-        let needed = super::needed(&file(bytes.get_ref()), &Transform::default(), Format::Webp);
-        assert_eq!(needed, Ok(MEMORY));
+        let needed = |to| super::needed(&file(bytes.get_ref()), &Transform::default(), to);
+        assert_eq!(needed(Format::Webp), Ok(MEMORY));
+        assert!(needed(Format::Avif).is_err());
     }
 
     #[test]

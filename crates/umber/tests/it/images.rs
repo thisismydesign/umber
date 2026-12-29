@@ -5,8 +5,8 @@ use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{
-    AnimationDecoder, DynamicImage, ExtendedColorType, Frame, GrayImage, ImageEncoder, ImageFormat,
-    Luma, Rgb, RgbImage, Rgba, RgbaImage,
+    AnimationDecoder, DynamicImage, ExtendedColorType, Frame, ImageEncoder, ImageFormat, Rgb,
+    RgbImage, Rgba, RgbaImage,
 };
 use moxcms::ColorProfile;
 use serde_json::{Value, json};
@@ -80,7 +80,6 @@ async fn renders_each_format_at_the_size_asked_for() {
         ("gif", ImageFormat::Gif, written(flag(), ImageFormat::Gif)),
         ("webp", ImageFormat::WebP, written(flag(), ImageFormat::WebP)),
         ("clear.webp", ImageFormat::WebP, written(clear, ImageFormat::WebP)),
-        ("tiff", ImageFormat::Tiff, written(flag(), ImageFormat::Tiff)),
     ] {
         app.put(name, format.to_mime_type(), bytes).await;
     }
@@ -90,7 +89,6 @@ async fn renders_each_format_at_the_size_asked_for() {
         ("gif", "*/*", "image/gif"),
         ("webp", "*/*", "image/jpeg"),
         ("clear.webp", "*/*", "image/png"),
-        ("tiff", "*/*", "image/jpeg"),
         ("png", "image/avif,image/webp", "image/webp"),
     ] {
         let answer = app.render(&format!("{name}?width=30&height=30"), accept).await;
@@ -190,15 +188,6 @@ fn moving(size: u32, frames: usize, repeat: Option<Repeat>) -> Vec<u8> {
     }
     drop(encoder);
     bytes
-}
-
-#[tokio::test]
-async fn opens_a_large_scan() {
-    let app = App::start().await;
-    let scan = GrayImage::from_pixel(4500, 4500, Luma([90]));
-    app.put("scan", "image/tiff", written(scan, ImageFormat::Tiff)).await;
-    let answer = app.render("scan?width=10&height=10", "*/*").await;
-    assert!(is_near(&opened(&answer).1, (5, 5), Rgb([90; 3])));
 }
 
 #[tokio::test]

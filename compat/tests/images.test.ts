@@ -146,13 +146,9 @@ describe("transforming images", () => {
     }
   });
 
-  test("writes AVIF when asked, and opens TIFF", async () => {
-    const [scan, moving] = [flag().tiff({ compression: "lzw", tile: true }), flag().gif()];
-    await put("flag.tiff", await scan.toBuffer(), "image/tiff");
-    await put("small.gif", await moving.toBuffer(), "image/gif");
-    const expected = ["RED", "GREEN", "BLUE"];
-    assert.deepEqual(await look(await render("flag.tiff")), ["jpeg", "90x30", ...expected]);
-    for (const name of ["flag.png", "flag.tiff", "small.gif"]) {
+  test("writes AVIF when asked", async () => {
+    await put("small.gif", await flag().gif().toBuffer(), "image/gif");
+    for (const name of ["flag.png", "small.gif"]) {
       const answer = await render(`${name}?format=avif&quality=90`);
       assert.equal(answer.headers.get("content-type"), "image/avif");
       const { data, info } = await sharp(await answer.bytes())

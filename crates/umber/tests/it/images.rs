@@ -5,8 +5,8 @@ use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{
-    AnimationDecoder, DynamicImage, ExtendedColorType, Frame, ImageEncoder, ImageFormat, Rgb,
-    RgbImage, Rgba, RgbaImage,
+    AnimationDecoder, DynamicImage, ExtendedColorType, Frame, GrayImage, ImageEncoder, ImageFormat,
+    Luma, Rgb, RgbImage, Rgba, RgbaImage,
 };
 use moxcms::ColorProfile;
 use serde_json::{Value, json};
@@ -80,6 +80,7 @@ async fn renders_each_format_at_the_size_asked_for() {
         ("gif", ImageFormat::Gif, written(flag(), ImageFormat::Gif)),
         ("webp", ImageFormat::WebP, written(flag(), ImageFormat::WebP)),
         ("clear.webp", ImageFormat::WebP, written(clear, ImageFormat::WebP)),
+        ("tiff", ImageFormat::Tiff, written(flag(), ImageFormat::Tiff)),
     ] {
         app.put(name, format.to_mime_type(), bytes).await;
     }
@@ -89,6 +90,7 @@ async fn renders_each_format_at_the_size_asked_for() {
         ("gif", "*/*", "image/gif"),
         ("webp", "*/*", "image/jpeg"),
         ("clear.webp", "*/*", "image/png"),
+        ("tiff", "*/*", "image/jpeg"),
         ("png", "image/avif,image/webp", "image/webp"),
     ] {
         let answer = app.render(&format!("{name}?width=30&height=30"), accept).await;
@@ -119,6 +121,13 @@ async fn renders_each_format_at_the_size_asked_for() {
     );
     let (kind, image) = opened(&forced);
     assert!(kind == "image/webp" && is_near(&image, (2, 2), RED));
+    for name in ["clear.webp", "gif"] {
+        let modern = app.render(&format!("{name}?format=avif&width=30"), "*/*").await;
+        assert_eq!(
+            (modern.header("content-type"), &modern.bytes[4..12]),
+            ("image/avif", &b"ftypavif"[..])
+        );
+    }
     let same = app.render("png", "*/*").await;
     assert_eq!((opened(&same).1.width(), same.header("x-transformations")), (90, ""));
 }
@@ -184,6 +193,15 @@ fn moving(size: u32, frames: usize, repeat: Option<Repeat>) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn opens_a_large_scan() {
+    let app = App::start().await;
+    let scan = GrayImage::from_pixel(4500, 4500, Luma([90]));
+    app.put("scan", "image/tiff", written(scan, ImageFormat::Tiff)).await;
+    let answer = app.render("scan?width=10&height=10", "*/*").await;
+    assert!(is_near(&opened(&answer).1, (5, 5), Rgb([90; 3])));
+}
+
+#[tokio::test]
 async fn keeps_a_moving_picture_moving() {
     let app = App::start().await;
     app.put("moving.gif", "image/gif", moving(20, 70, None)).await;
@@ -194,6 +212,9 @@ async fn keeps_a_moving_picture_moving() {
     assert_eq!(frames.len(), 60);
     assert_eq!(frames[1].buffer()[(5, 5)].0, [0, 0, 255, 255]);
     assert_eq!(frames[1].buffer().dimensions(), (10, 10));
+
+    let still = app.render("moving.gif?format=avif", "*/*").await;
+    assert_eq!(still.header("content-type"), "image/avif");
 
     // Both without the last byte, which marks the end.
     for (name, frames) in [("still", 1), ("cut", 3)] {

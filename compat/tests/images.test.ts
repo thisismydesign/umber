@@ -146,6 +146,25 @@ describe("transforming images", () => {
     }
   });
 
+  test("writes AVIF when asked, and opens TIFF", async () => {
+    const [scan, moving] = [flag().tiff({ compression: "lzw", tile: true }), flag().gif()];
+    await put("flag.tiff", await scan.toBuffer(), "image/tiff");
+    await put("small.gif", await moving.toBuffer(), "image/gif");
+    const expected = ["RED", "GREEN", "BLUE"];
+    assert.deepEqual(await look(await render("flag.tiff")), ["jpeg", "90x30", ...expected]);
+    for (const name of ["flag.png", "flag.tiff", "small.gif"]) {
+      const answer = await render(`${name}?format=avif&quality=90`);
+      assert.equal(answer.headers.get("content-type"), "image/avif");
+      const { data, info } = await sharp(await answer.bytes())
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      assert.deepEqual([info.width, info.height], [90, 30]);
+      const middle = [...data.subarray((15 * 90 + 45) * 3).subarray(0, 3)];
+      assert.ok(middle.every((value, channel) => Math.abs(value - GREEN[channel]) < 24));
+    }
+  });
+
   test("plays a moving picture as often as it was", async () => {
     const frames = [await flag().png().toBuffer(), await flag().negate().png().toBuffer()];
     for (const loop of [0, 1, 3]) {
@@ -249,8 +268,4 @@ test("gives whoever holds a link to a part no more", { skip: onSupabase }, async
     .createSignedUrl(`${folder}/flag.png`, 60, { transform });
   const whole = await fetch(link.data!.signedUrl.replace("/render/image/", "/object/"));
   assert.deepEqual([whole.status, (await whole.json()).code], [400, "InvalidSignature"]);
-});
-
-test("names what it leaves out", { skip: onSupabase }, async () => {
-  assert.equal((await render("flag.png?width=9&format=avif")).status, 501);
 });

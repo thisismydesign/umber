@@ -15,6 +15,7 @@ use fast_image_resize::{PixelType, ResizeOptions, Resizer};
 use futures_util::StreamExt;
 use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
 use image::codecs::png::PngEncoder;
+use image::codecs::tiff::TiffDecoder;
 use image::metadata::Orientation;
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits,
@@ -23,6 +24,7 @@ use image::{
 use image_webp::WebPDecoder;
 use jpeg_encoder::{ColorType, Encoder as JpegEncoder};
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
+use ravif::RGBA8;
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::io::ReaderStream;
@@ -46,7 +48,8 @@ const BESIDE: u64 = 16 << 20;
 /// What a byte of a lossless WebP may come to in code tables, however small the image. Measured at 182.
 const TABLES: u64 = 185;
 /// Bytes to a pixel that goes out, for its encoder and what that has written so far: measured at 32 as WebP with
-/// transparency, 25 without, and 11 in the other formats.
+/// transparency, 25 without, 43 as AVIF, and 11 in the other formats.
+const TO_AVIF: u64 = 48;
 const TO_CLEAR_WEBP: u64 = 36;
 const TO_WEBP: u64 = 28;
 const TO_OTHERS: u64 = 12;
@@ -55,6 +58,10 @@ const HELD: usize = 256 * 1024;
 /// MiB of disk, for all that wait there together.
 const WAITING: usize = 1024;
 const QUALITY: u8 = 80;
+/// Comes to about as many bytes as imgproxy's own usual one.
+const AVIF_QUALITY: u8 = 63;
+/// The fastest there is: somebody waits for it.
+const AVIF_SPEED: u8 = 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Fit {
@@ -71,6 +78,7 @@ enum Format {
     Accepted,
     Origin,
     Webp,
+    Avif,
 }
 
 /// Which part to keep of an image that is cut.
@@ -186,7 +194,7 @@ impl Transform {
             Value::Null => Format::Accepted,
             name if name == "origin" => Format::Origin,
             name if name == "webp" => Format::Webp,
-            name if name == "avif" => return Err(StorageError::unsupported("AVIF")),
+            name if name == "avif" => Format::Avif,
             _ => return Err(one_of("format")),
         };
         let offset = |name| -> Result<_, StorageError> {
@@ -220,6 +228,7 @@ impl Transform {
             Format::Accepted => None,
             Format::Origin => Some("origin"),
             Format::Webp => Some("webp"),
+            Format::Avif => Some("avif"),
         };
         let steps = self.steps(&resize);
         ((!steps.is_empty()).then_some(steps), format)
@@ -264,6 +273,7 @@ impl Transform {
             sized.then(|| resize.to_owned()),
             self.quality.map(|quality| format!("quality:{quality}")),
             (self.format == Format::Webp).then(|| "format:webp".to_owned()),
+            (self.format == Format::Avif).then(|| "format:avif".to_owned()),
             self.gravity.map(Gravity::step),
         ];
         steps.into_iter().flatten().collect::<Vec<_>>().join(",")
@@ -274,7 +284,7 @@ impl Transform {
     }
 
     pub fn keeps_format(&self) -> bool {
-        self.format != Format::Webp
+        matches!(self.format, Format::Accepted | Format::Origin)
     }
 
     /// The part of an image of `width` by `height` to keep, and its size when done. Nothing is ever made larger.
@@ -398,18 +408,17 @@ impl Images {
         transform: Transform,
         takes_webp: bool,
     ) -> Result<(&'static str, Contents), StorageError> {
-        let webp = match transform.format {
-            Format::Accepted => takes_webp,
-            Format::Origin => false,
-            Format::Webp => true,
+        let format = match transform.format {
+            Format::Accepted if takes_webp => Format::Webp,
+            format => format,
         };
         // Even the header of some is only read with all of the file.
         let least = ((MAX_FILE + BESIDE) >> 20) as u32 + 1;
         let (needed, file) =
-            self.work(least, move || Ok((needed(&file, &transform, webp)?, file))).await?;
+            self.work(least, move || Ok((needed(&file, &transform, format)?, file))).await?;
         let (directory, disk) = (self.directory.clone(), self.disk.clone());
         let done = self.work(needed, move || {
-            let Rendered { mime, bytes } = render(&file, &transform, webp)?;
+            let Rendered { mime, bytes } = render(&file, &transform, format)?;
             Ok((mime, Contents::of(bytes, &directory, disk)?))
         });
         done.await
@@ -468,6 +477,14 @@ fn webp(file: &File) -> Result<WebPDecoder<Bytes<'_>>, StorageError> {
     Ok(decoder)
 }
 
+fn tiff(file: &File) -> Result<TiffDecoder<Bytes<'_>>, StorageError> {
+    let mut decoder = TiffDecoder::new(from_the_start(file)?).map_err(unreadable)?;
+    // Itself, and a strip of it.
+    let twice = 2 * decoder.total_bytes() + BESIDE;
+    decoder.set_limits(at_most(twice)).map_err(unreadable)?;
+    Ok(decoder)
+}
+
 fn at_most(bytes: u64) -> Limits {
     let mut limits = Limits::no_limits();
     limits.max_alloc = Some(bytes);
@@ -475,7 +492,7 @@ fn at_most(bytes: u64) -> Limits {
 }
 
 /// MiB that rendering an image takes at most: to open it, or later to write it.
-fn needed(file: &File, transform: &Transform, to_webp: bool) -> Result<u32, StorageError> {
+fn needed(file: &File, transform: &Transform, to: Format) -> Result<u32, StorageError> {
     let size = file.metadata()?.len();
     if size > MAX_FILE {
         return Err(too_large("file"));
@@ -502,6 +519,12 @@ fn needed(file: &File, transform: &Transform, to_webp: bool) -> Result<u32, Stor
             };
             ((width, height), each, decoder.has_alpha())
         }
+        Some(ImageFormat::Tiff) => {
+            let decoder = tiff(file)?;
+            let colours = decoder.color_type();
+            let each = 2 * u64::from(colours.bytes_per_pixel()) + 4;
+            (decoder.dimensions(), each, colours.has_alpha())
+        }
         _ => {
             let decoder = reader.into_decoder().map_err(unreadable)?;
             let beside = if format == Some(ImageFormat::Jpeg) { 6 } else { 4 };
@@ -514,9 +537,10 @@ fn needed(file: &File, transform: &Transform, to_webp: bool) -> Result<u32, Stor
     let mib = |bytes: u64| ((size + BESIDE + bytes) >> 20) as u32 + 1;
     let opened = mib(opening * pixels);
     let out = transform.plan(width.max(1), height.max(1)).size;
-    let each = match (to_webp, clear) {
-        (true, true) => TO_CLEAR_WEBP,
-        (true, false) => TO_WEBP,
+    let each = match (to, clear) {
+        (Format::Avif, _) => TO_AVIF,
+        (Format::Webp, true) => TO_CLEAR_WEBP,
+        (Format::Webp, false) => TO_WEBP,
         _ => TO_OTHERS,
     };
     let written = mib(each * u64::from(out.0) * u64::from(out.1));
@@ -525,7 +549,7 @@ fn needed(file: &File, transform: &Transform, to_webp: bool) -> Result<u32, Stor
         0 => Err(unreadable(())),
         pixels if pixels > MAX_PIXELS || opened > MEMORY => Err(too_large("resolution")),
         pixels if mib(opening * pixels + tables) > MEMORY => Err(too_large("file")),
-        // To write a large one as WebP may take more than there is. It is let through on its own.
+        // To write a large one as WebP or AVIF may take more than there is. It is let through on its own.
         _ => Ok(mib(opening * pixels + tables).max(written).min(MEMORY)),
     }
 }
@@ -570,18 +594,19 @@ fn packed(webp: &[u8], clear: bool) -> u64 {
     long.max().unwrap_or(0)
 }
 
-fn render(file: &File, transform: &Transform, webp: bool) -> Result<Rendered, StorageError> {
+fn render(file: &File, transform: &Transform, to: Format) -> Result<Rendered, StorageError> {
     let reader = reader(file)?;
     let format = reader.format();
     let source = match format {
-        Some(ImageFormat::Gif) => match play(file, transform)? {
+        Some(ImageFormat::Gif) => match play(file, transform, to != Format::Avif)? {
             Played::Moving(rendered) => return Ok(rendered),
-            Played::Still(picture) => return encode(picture, format, transform, webp),
+            Played::Still(picture) => return encode(picture, format, transform, to),
         },
         Some(ImageFormat::WebP) => Source::webp(file)?,
-        _ => Source::other(reader)?,
+        Some(ImageFormat::Tiff) => Source::other(tiff(file)?)?,
+        _ => Source::other(reader.into_decoder().map_err(unreadable)?)?,
     };
-    encode(source.picture(transform)?, format, transform, webp)
+    encode(source.picture(transform)?, format, transform, to)
 }
 
 struct Source {
@@ -596,8 +621,7 @@ struct Picture {
 }
 
 impl Source {
-    fn other(reader: ImageReader<Bytes<'_>>) -> Result<Self, StorageError> {
-        let mut decoder = reader.into_decoder().map_err(unreadable)?;
+    fn other(mut decoder: impl ImageDecoder) -> Result<Self, StorageError> {
         Ok(Self {
             exif: decoder.exif_metadata().ok().flatten(),
             profile: decoder.icc_profile().ok().flatten(),
@@ -709,11 +733,20 @@ fn encode(
     Picture { pixels, alpha }: Picture,
     source: Option<ImageFormat>,
     transform: &Transform,
-    webp: bool,
+    to: Format,
 ) -> Result<Rendered, StorageError> {
     let quality = transform.quality.unwrap_or(QUALITY);
     let (width, height) = (pixels.width(), pixels.height());
-    if webp {
+    if to == Format::Avif {
+        let encoder = ravif::Encoder::new().with_speed(AVIF_SPEED);
+        let encoder = encoder.with_quality(transform.quality.unwrap_or(AVIF_QUALITY).into());
+        let pixels: Vec<RGBA8> =
+            pixels.as_bytes().as_chunks().0.iter().map(|&it| it.into()).collect();
+        let picture = ravif::Img::new(&*pixels, width as usize, height as usize);
+        let encoded = encoder.encode_rgba(picture).map_err(unreadable)?;
+        return Ok(Rendered { mime: "image/avif", bytes: encoded.avif_file });
+    }
+    if to == Format::Webp {
         let encoder = webp::Encoder::from_rgba(pixels.as_bytes(), width, height);
         let encoded = encoder.encode_simple(false, quality.into()).map_err(unreadable)?;
         return Ok(Rendered { mime: "image/webp", bytes: encoded.to_vec() });
@@ -744,7 +777,7 @@ enum Played {
     Moving(Rendered),
 }
 
-fn play(file: &File, transform: &Transform) -> Result<Played, StorageError> {
+fn play(file: &File, transform: &Transform, moves: bool) -> Result<Played, StorageError> {
     // `image` takes one that says nothing, and plays once, for one that never stops.
     let repeat = match ::gif::Decoder::new(from_the_start(file)?).map_err(unreadable)?.repeat() {
         ::gif::Repeat::Finite(0) => None,
@@ -774,7 +807,7 @@ fn play(file: &File, transform: &Transform) -> Result<Played, StorageError> {
         }))
     });
     let first = frames.next().ok_or(()).map_err(unreadable)??;
-    let Some(second) = frames.next() else {
+    let Some(second) = frames.next().filter(|_| moves) else {
         return Ok(Played::Still(Picture { pixels: first.into_buffer().into(), alpha: true }));
     };
     let mut bytes = vec![];
@@ -817,7 +850,7 @@ mod tests {
     }
 
     fn needed(contents: &[u8]) -> Result<u32, StorageError> {
-        super::needed(&file(contents), &Transform::default(), false)
+        super::needed(&file(contents), &Transform::default(), Format::Origin)
     }
 
     fn put(contents: &mut [u8], after: &[u8], offset: usize, bytes: &[u8]) {
@@ -900,27 +933,33 @@ mod tests {
             DynamicImage::new_rgb8(1024, 1024).write_to(&mut bytes, format).unwrap();
             // For a small answer, so that opening is what counts.
             let small = Transform { width: Some(1), height: Some(1), ..Transform::default() };
-            super::needed(&file(bytes.get_ref()), &small, false).unwrap() - (BESIDE >> 20) as u32
+            super::needed(&file(bytes.get_ref()), &small, Format::Origin).unwrap()
+                - (BESIDE >> 20) as u32
         };
         // Bytes to a pixel, and one MiB for what is left over.
-        for (format, bytes) in
-            [(ImageFormat::Png, 7), (ImageFormat::Jpeg, 9), (ImageFormat::Gif, 16)]
-        {
+        for (format, bytes) in [
+            (ImageFormat::Png, 7),
+            (ImageFormat::Jpeg, 9),
+            (ImageFormat::Gif, 16),
+            // Not packed, so the file is three of them.
+            (ImageFormat::Tiff, 13),
+        ] {
             assert_eq!(mib(format), bytes + 1, "{format:?}");
         }
 
         // Written out it may take more than opened: the same picture, for one who takes WebP.
         let mut bytes = Cursor::new(vec![]);
         DynamicImage::new_rgba8(1024, 1024).write_to(&mut bytes, ImageFormat::Png).unwrap();
-        let to = |webp, side| {
+        let to = |format, side| {
             let transform = Transform { width: side, height: side, ..Transform::default() };
-            super::needed(&file(bytes.get_ref()), &transform, webp).unwrap() - 17
+            super::needed(&file(bytes.get_ref()), &transform, format).unwrap() - 17
         };
-        assert_eq!((to(false, None), to(true, None)), (12, 36));
-        assert_eq!((to(false, Some(512)), to(true, Some(512))), (8, 9));
+        let (own, webp, avif) = (Format::Origin, Format::Webp, Format::Avif);
+        assert_eq!((to(own, None), to(webp, None), to(avif, None)), (12, 36, 48));
+        assert_eq!((to(own, Some(512)), to(webp, Some(512))), (8, 9));
         let mut bytes = Cursor::new(vec![]);
         DynamicImage::new_rgb8(3000, 8000).write_to(&mut bytes, ImageFormat::Png).unwrap();
-        let needed = super::needed(&file(bytes.get_ref()), &Transform::default(), true);
+        let needed = super::needed(&file(bytes.get_ref()), &Transform::default(), Format::Webp);
         assert_eq!(needed, Ok(MEMORY));
     }
 
@@ -1085,6 +1124,7 @@ mod tests {
                 Some("origin"),
             ),
             (json!({ "format": "webp" }), Some("format:webp"), Some("webp")),
+            (json!({ "format": "avif" }), Some("format:avif"), Some("avif")),
             (json!({ "gravity": "so", "y_offset": "2" }), Some("gravity:so:0:2"), None),
             (json!({ "gravity": "sm", "y_offset": 2 }), Some("gravity:sm"), None),
             (
@@ -1111,7 +1151,6 @@ mod tests {
             (json!({ "quality": 101 }), "body/quality must be <= 100"),
             (json!({ "resize": 7 }), "body/resize must be equal to one of the allowed values"),
             (json!({ "format": "bmp" }), "body/format must be equal to one of the allowed values"),
-            (json!({ "format": "avif" }), "AVIF is not supported by Umber"),
             (json!({ "gravity": 7 }), "body/gravity must be equal to one of the allowed values"),
             (json!({ "gravity": "we", "x_offset": true }), "body/x_offset must be number"),
             (json!({ "gravity": "fp" }), "body must have required property 'x_offset'"),

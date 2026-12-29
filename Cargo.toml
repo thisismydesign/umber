@@ -30,7 +30,7 @@ hmac = "0.13"
 hyper = { version = "1", features = ["http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "rustls-native-certs"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
-image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "tiff"] }
 image-webp = "0.2"
 jpeg-encoder = "0.7"
 jsonwebtoken = "9"
@@ -47,6 +47,7 @@ postrust-core = { version = "=5.1.0", features = ["compat-key-order"] }
 postrust-engine = "=5.1.0"
 qrcodegen = "1"
 rand = "0.10"
+ravif = { version = "0.13", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

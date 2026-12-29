@@ -116,14 +116,14 @@ A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead o
 | Signed links, one and several; signed uploads | yes |
 | List with folders, search, sort and pages; info; copy; move; remove | yes |
 | MIME types and size limits, per bucket and server | yes |
-| Image transformation of JPEG, PNG, WebP and GIF: size, `resize`, `quality`, `format`, `gravity` with its offsets, WebP by `Accept`, signed | yes |
+| Image transformation of JPEG, PNG, WebP, GIF and TIFF: size, `resize`, `quality`, `format`, AVIF among them, `gravity` with its offsets, WebP by `Accept`, signed | yes |
 | Resumable uploads, as `tus-js-client` and Uppy send them, with a session, a key or a signed upload link | yes |
 | `listV2`: pages by cursor, folders, order; `exactMatch` in both listings | yes |
 | `X-Robots-Tag`, kept with a file and sent back | yes |
 | `purgeCache`, `purgeBucketCache` | with `UMBER_CDN_PURGE_URL` |
 | S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts | yes |
 | S3's versions, tags, ACLs, encryption, lifecycles, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts, checksums other than MD5 in `Content-MD5`, CRC32, CRC32C, CRC64NVME, SHA1 and SHA256 | `501` |
-| AVIF output, resumable uploads of unknown length or put together from parts, versions (`versionId`, `versioningStatus`, `noncurrentVersions`), lifecycles, analytics and vector buckets | `501` |
+| Resumable uploads of unknown length or put together from parts, versions (`versionId`, `versioningStatus`, `noncurrentVersions`), lifecycles, analytics and vector buckets | `501` |
 
 ## Realtime
 
@@ -190,7 +190,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - An unfinished upload in parts lasts as long as a resumable one, and is seen in a listing by whoever began it or by a secret key.
 - Without a content type, a resumable upload to a bucket with `allowed_mime_types` is refused. Supabase takes it.
 - Before a file has come, policies see its MIME type, its length if the client says it, and its own metadata, as on Supabase; when an upload link is signed, nothing. Of a form the length is that of the whole form.
-- A date in `X-Robots-Tag` is one of the three kinds search engines name: ISO 8601, RFC 822 and RFC 850. The header is kept of a resumable upload and through a move too; Supabase loses it.
+- `X-Robots-Tag` may come to 1 KiB. A date in it is one of the three kinds search engines name: ISO 8601, RFC 822 and RFC 850. The header is kept of a resumable upload and through a move too; Supabase loses it.
 - HTML, SVG and XML objects are served with `Content-Security-Policy: sandbox`.
 - Emptying a bucket finishes before it answers.
 - A copy has to be of a type and size its bucket allows. Supabase looks at neither.
@@ -198,7 +198,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - On a database that storage-api made, `storage.search`, `search_v2`, `get_size_by_bucket` and whether rows may be deleted in SQL stay as its version left them.
 - `storage.search` and `search_v2` take `%` and `_` in a prefix for what they are; there are no versions to include.
 - The roles `supabase_read_only_user`, `supabase_etl_admin`, `supabase_privileged_role` and `pgbouncer` are there to be named in migrations. They cannot log in and have no rights of their own.
-- AVIF, TIFF and HEIC images cannot be transformed. SVG goes out as it is; Supabase draws it when asked for WebP.
+- AVIF and HEIC images cannot be transformed, though `format=avif` makes AVIF of others, of a moving GIF its first frame. SVG goes out as it is; Supabase draws it when asked for WebP.
 - A transformed GIF that moves stays a GIF for callers that take WebP, up to its 60th frame. Of a moving WebP or PNG the first frame is left.
 - `resize=fill` with one side keeps the other as it is. The local stack makes it a sliver, `1x99` for `width=60` of 301 by 99.
 - Transformed images are answered with `Vary: Accept`.

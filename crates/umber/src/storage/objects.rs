@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::Json;
 use axum::body::Body as HttpBody;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
@@ -13,9 +15,11 @@ use uuid::Uuid;
 
 use super::buckets::Rules;
 use super::error::StorageError;
-use super::files::{Draft, check_bucket_name, check_name};
+use super::files::{Draft, Sent, check_bucket_name, check_name};
 use super::images::Transform;
 use super::listing::Rows;
+use super::resumable::apart;
+use super::uploads::{Info, Upload};
 use super::versions::{self, Contents, Doomed, Gone, Place, Standing, Versioning};
 use super::{Body, Shared, Storage, json_body, located, message, required, robots};
 use crate::db::{Caller, become_caller};
@@ -388,7 +392,7 @@ pub async fn relocate(
     let limit = rules.size_limit(storage.file_size_limit);
     let draft = storage.files.draft(contents, limit).await?;
     let new = Uuid::new_v4().to_string();
-    let sent = storage.files.send(&draft, to.0, to.1, &new).await?;
+    let mut sent = storage.files.send(&draft, to.0, to.1, &new).await?;
     let mut tx = storage.begin(&Caller::service(), "storage.object.move").await?;
     versions::lock(&mut tx, &[from, to]).await?;
     let kept = versions::versioning(&mut tx, from.0).await?;
@@ -415,9 +419,9 @@ pub async fn relocate(
         if there.rows_affected() == 0 {
             return Err(StorageError::no_object());
         }
-        storage.files.keep(sent).await?;
+        storage.files.keep(&mut sent).await?;
         tx.commit().await?;
-        storage.files.remove(from.0, from.1, object.version()).await;
+        storage.discard(from, Some(object.version().to_owned())).await;
         return moved;
     }
     let metadata = object.metadata.clone().unwrap_or_default();
@@ -450,7 +454,7 @@ pub async fn relocate(
     let one = [(from.1, object.version())];
     let doomed: (&[&str], &[_]) = if version.is_some() { (&[], &one) } else { (&[from.1], &[]) };
     let gone = versions::take(&mut tx, kept, from.0, target.owner, doomed).await?;
-    storage.files.keep(sent).await?;
+    storage.files.keep(&mut sent).await?;
     tx.commit().await?;
     storage.discard(to, replaced).await;
     storage.clear(from.0, gone).await;
@@ -1023,7 +1027,25 @@ impl Storage {
     ) -> Result<Uuid, StorageError> {
         let (bucket, name) = (target.bucket, target.name);
 
-        let sent = self.files.send(draft, bucket, name, version).await?;
+        let mut sent = self.files.send(draft, bucket, name, version).await?;
+        let published = self.publish_sent(target, &mut sent, version, metadata, user_metadata);
+        let published = published.await;
+        sent.take_back().await;
+        let (id, replaced) = published?;
+        self.discard((bucket, name), replaced).await;
+        Ok(id)
+    }
+
+    /// Says what the target's contents were until now, too.
+    async fn publish_sent(
+        &self,
+        target: &Target<'_>,
+        sent: &mut Sent<'_>,
+        version: &str,
+        metadata: &Value,
+        user_metadata: Option<&Value>,
+    ) -> Result<(Uuid, Option<String>), StorageError> {
+        let (bucket, name) = (target.bucket, target.name);
         let mut tx = self.begin(&Caller::service(), target.operation).await?;
         versions::lock(&mut tx, &[(bucket, name)]).await?;
         let standing = Standing::of(&mut tx, (bucket, name)).await?;
@@ -1041,13 +1063,13 @@ impl Storage {
                 Err(_) => return Err(error.into()),
             }
         }
-        self.discard((bucket, name), replaced).await;
-        Ok(id)
+        Ok((id, replaced))
     }
 
     async fn discard(&self, (bucket, name): Place<'_>, version: Option<String>) {
         if let Some(version) = version {
-            self.files.remove(bucket, name, &version).await;
+            self.clear(bucket, Gone { files: vec![(name.into(), version)], ..Gone::default() })
+                .await;
         }
     }
 
@@ -1070,6 +1092,16 @@ impl Storage {
         .await
     }
 
+    /// Removes files of uploads that ended when these had been sent, but no object had them yet.
+    pub async fn take_back(&self, ended: &[Arc<Upload>]) {
+        for upload in ended.iter().filter(|_| self.files.are_elsewhere()) {
+            let (Info { bucket, name, .. }, version) = (&upload.info, upload.id.to_string());
+            if let Ok(None) = self.object_of(bucket, name, &version).await {
+                self.files.remove(bucket, name, &version).await;
+            }
+        }
+    }
+
     /// Removes what the caller may remove, and says what that was.
     pub async fn delete(
         &self,
@@ -1086,12 +1118,17 @@ impl Storage {
         Ok(rows)
     }
 
-    /// Once the rows are gone.
+    /// Once the rows are gone. Nothing names the files any more, so it goes on also if the caller leaves.
     pub async fn clear(&self, bucket: &str, gone: Gone) {
-        let remove = async |(name, version): (String, String)| {
-            self.files.remove(bucket, &name, &version).await;
-        };
-        futures_util::stream::iter(gone.files).for_each_concurrent(REMOVED_TOGETHER, remove).await;
+        let (files, bucket) = (self.files.clone(), bucket.to_owned());
+        apart(async move {
+            let remove = async |(name, version): (String, String)| {
+                files.remove(&bucket, &name, &version).await;
+            };
+            let gone = futures_util::stream::iter(gone.files);
+            gone.for_each_concurrent(REMOVED_TOGETHER, remove).await;
+        })
+        .await;
     }
 }
 

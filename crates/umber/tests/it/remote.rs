@@ -228,6 +228,51 @@ async fn sends_large_files_in_parts() {
 }
 
 #[tokio::test]
+async fn leaves_nothing_of_what_was_given_up() {
+    let elsewhere = Elsewhere::start().await;
+    let app = elsewhere.used().await;
+    let client = Client::new(&app);
+    let upload = begin(&client, "/open/a").await;
+    let id = upload.split_once('=').unwrap().1;
+    let left = |id: &str| format!("/storage/v1/object/files/a%20place/open/a/{id}");
+    let leave = elsewhere.app.call("POST", &left(id)).key(SECRET_KEY).body("sent, and then?");
+    assert_eq!(leave.send().await.status, StatusCode::OK);
+    let upload = begin(&client, "/open/b").await;
+    let etag = part(&client, &upload, 1, "in time").await;
+    let done = client.ask("POST", &upload, &[], whole(&[(1, &etag)])).await;
+    assert_eq!((done.status, elsewhere.kept().await), (StatusCode::OK, 2));
+
+    // As if they had been begun long ago, by a server that did not live to note what became of them.
+    let uploads = app.storage.path().join(".uploads");
+    let note = |id: &str| uploads.join(id).with_extension("json");
+    for id in [id, upload.split_once('=').unwrap().1] {
+        let said = std::fs::read(note(id)).unwrap();
+        let mut said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+        said["since"] = json!(0);
+        said["object"] = json!(null);
+        std::fs::write(note(id), said.to_string()).unwrap();
+    }
+    let mut config = config(app.database.service_url.as_str());
+    config.storage_dir = app.storage.path().into();
+    config.storage_remote = elsewhere.remote();
+    let _next = Umber::new(config).unwrap();
+    until(async || elsewhere.kept().await == 1).await;
+    assert!(!note(id).exists());
+    assert_eq!(get(&app, "GET", "b", "").await.bytes, b"in time");
+
+    // Whoever leaves before there is an object leaves no file either.
+    let slow = "create function public.slow() returns trigger language plpgsql as $$
+                begin if new.metadata ? 'eTag' then perform pg_sleep(1); end if; return new; end $$;
+                create trigger slow before insert on storage.objects for each row execute function public.slow()";
+    app.database.run(slow).await;
+    tokio::select! {
+        _ = put(&app, "c", "x") => panic!("not that soon"),
+        () = until(async || elsewhere.kept().await == 2) => {}
+    }
+    until(async || elsewhere.kept().await == 1).await;
+}
+
+#[tokio::test]
 async fn goes_on_after_trouble_elsewhere() {
     let elsewhere = Elsewhere::start().await;
     let app = elsewhere.used().await;
@@ -283,6 +328,9 @@ async fn needs_to_be_told_where() {
     let missing = |id, secret| read("https://a.test/b", id, secret).err().unwrap().to_string();
     assert_eq!(missing("", "x"), "UMBER_STORAGE_S3_ACCESS_KEY_ID is required");
     assert_eq!(missing("x", ""), "UMBER_STORAGE_S3_SECRET_ACCESS_KEY is required");
+    let broken = read("https://a.test/b", "two words", "x").err().unwrap().to_string();
+    assert_eq!(broken, "UMBER_STORAGE_S3_ACCESS_KEY_ID: want letters, digits and signs");
+    assert!(read("https://a.test/b\n", "x\n", " x").unwrap().is_some());
     for wrong in ["a.test", "s3://bucket", "https://a.test/?b", "https://me@a.test/b"] {
         let problem = read(wrong, "x", "x").err().unwrap().to_string();
         let want = "want an http or https URL of a bucket, without a query";

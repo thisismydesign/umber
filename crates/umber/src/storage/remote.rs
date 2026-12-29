@@ -60,14 +60,23 @@ impl Remote {
     /// Reads `UMBER_STORAGE_S3_…`, over any lookup.
     pub fn from_vars(lookup: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, ConfigError> {
         const URL: &str = "UMBER_STORAGE_S3_URL";
-        let var = |name: &str| lookup(name).filter(|value| !value.is_empty());
-        let required = |name| var(name).ok_or(ConfigError::Missing(name));
+        const REGION: &str = "UMBER_STORAGE_S3_REGION";
+        // A secret from a file may bring the end of its line.
+        let var =
+            |name: &str| lookup(name).map(|it| it.trim().to_owned()).filter(|it| !it.is_empty());
         let Some(url) = var(URL) else { return Ok(None) };
+        // It goes into a header.
+        let plain = |name, value: String| match value.chars().all(|c| c.is_ascii_graphic()) {
+            true => Ok(value),
+            false => Err(ConfigError::Invalid(name, "want letters, digits and signs".into())),
+        };
+        let required = |name| var(name).ok_or(ConfigError::Missing(name));
+        const ID: &str = "UMBER_STORAGE_S3_ACCESS_KEY_ID";
         let key = S3Key {
-            id: required("UMBER_STORAGE_S3_ACCESS_KEY_ID")?,
+            id: plain(ID, required(ID)?)?,
             secret: required("UMBER_STORAGE_S3_SECRET_ACCESS_KEY")?,
         };
-        let region = var("UMBER_STORAGE_S3_REGION").unwrap_or_else(|| "us-east-1".into());
+        let region = plain(REGION, var(REGION).unwrap_or_else(|| "us-east-1".into()))?;
         let url = Url::parse(&url).ok().filter(|url| {
             let bare = url.query().or(url.fragment()).is_none() && url.username().is_empty();
             matches!(url.scheme(), "http" | "https") && bare
@@ -102,13 +111,11 @@ impl Remote {
         let begun = self.ask(Method::POST, name, "uploads=", Contents::Text("")).await?;
         let begun = read(begun, "InitiateMultipartUploadResult").await?;
         let id = begun.within.into_iter().find(|it| it.name == "UploadId").unwrap_or_default().text;
-        let id = signature::encoded(&id);
-        let sent = self.put_parts(name, path, size, &id).await;
-        if sent.is_err() {
-            let query = format!("uploadId={id}");
-            let _ = self.ask(Method::DELETE, name, &query, Contents::Text("")).await;
-        }
-        sent
+        let query = format!("uploadId={}", signature::encoded(&id));
+        let mut upload = Upload { remote: self, name, query, is_whole: false };
+        self.put_parts(name, path, size, &upload.query).await?;
+        upload.is_whole = true;
+        Ok(())
     }
 
     async fn put_parts(
@@ -116,11 +123,11 @@ impl Remote {
         name: &str,
         path: &Path,
         size: u64,
-        id: &str,
+        upload: &str,
     ) -> Result<(), StorageError> {
         let length = PART.max(size.div_ceil(MAX_PARTS));
         let parts = stream::iter(0..size.div_ceil(length)).map(|index| async move {
-            let query = format!("partNumber={}&uploadId={id}", index + 1);
+            let query = format!("partNumber={}&{upload}", index + 1);
             let start = index * length;
             let contents = Contents::File { path, start, size: length.min(size - start) };
             let done = self.ask(Method::PUT, name, &query, contents).await?;
@@ -133,8 +140,7 @@ impl Remote {
             whole.open("Part").tag("PartNumber", index + 1).tag("ETag", etag).close("Part");
         }
         let whole = whole.end("CompleteMultipartUpload");
-        let query = format!("uploadId={id}");
-        let done = self.ask(Method::POST, name, &query, Contents::Text(&whole)).await?;
+        let done = self.ask(Method::POST, name, upload, Contents::Text(&whole)).await?;
         // It may have said yes before it had tried.
         read(done, "CompleteMultipartUploadResult").await.map(drop)
     }
@@ -224,6 +230,27 @@ impl Remote {
             request = request.header(header::RANGE, range);
         }
         request.body(body).expect("names are encoded, and keys were looked at")
+    }
+}
+
+/// Parts, which cost money and are in no listing until they are a file.
+struct Upload<'a> {
+    remote: &'a Remote,
+    name: &'a str,
+    query: String,
+    is_whole: bool,
+}
+
+impl Drop for Upload<'_> {
+    fn drop(&mut self) {
+        if !self.is_whole {
+            let (remote, name) = (self.remote.clone(), self.name.to_owned());
+            let query = std::mem::take(&mut self.query);
+            let end = async move {
+                let _ = remote.ask(Method::DELETE, &name, &query, Contents::Text("")).await;
+            };
+            tokio::spawn(end);
+        }
     }
 }
 

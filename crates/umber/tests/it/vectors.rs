@@ -382,8 +382,7 @@ async fn admits_secret_keys_and_the_s3_key() {
             continue;
         };
         let call = call.header("x-amz-security-token", token);
-        let whole = if token == ada { body.into() } else { endless };
-        assert_eq!(call.body(whole).send().await.status, 403);
+        assert_eq!(call.body(endless).send().await.status, 403);
     }
     tokio::time::resume();
     // What the head says of the contents is held against them.

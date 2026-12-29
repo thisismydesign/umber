@@ -199,7 +199,8 @@ impl FromRequestParts<Arc<Storage>> for Caller {
 /// Uploads nobody came back for, now and then for as long as the service is there.
 async fn clear_up(storage: Weak<Storage>) {
     while let Some(storage) = storage.upgrade() {
-        storage.uploads.sweep().await;
+        let ended = storage.uploads.sweep().await;
+        storage.take_back(&ended).await;
         drop(storage);
         tokio::time::sleep(CLEAR_UP).await;
     }

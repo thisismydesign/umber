@@ -310,16 +310,17 @@ aws --endpoint-url https://api.example/storage/v1/s3 s3 sync s3://photos backup/
 With `UMBER_STORAGE_S3_URL` set, object contents are kept in a bucket of Amazon S3, or of anything else that speaks its protocol. The URL is that of the bucket, and may go on to a folder in it:
 
 ```bash
-UMBER_STORAGE_S3_URL=https://photos.s3.eu-central-1.amazonaws.com        # Amazon
+UMBER_STORAGE_S3_URL=https://photos.s3.eu-central-1.amazonaws.com        # Amazon, with the region `eu-central-1`
 UMBER_STORAGE_S3_URL=https://<account>.r2.cloudflarestorage.com/photos   # Cloudflare R2, with the region `auto`
 UMBER_STORAGE_S3_URL=http://minio.internal:9000/photos/stub              # one that Supabase's storage-api has filled
 ```
 
 - Files are named `<bucket>/<name>/<version>` there, as storage-api names them below its tenant, `stub` where it serves one project. To take such a bucket over, name the tenant as the folder.
-- The key pair needs `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on the folder, and the bucket SHOULD be closed to everybody else: policies are asked here, not there.
+- The key pair needs `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on the folder and `s3:ListBucket` on the bucket, without which Amazon does not say that a file is missing, and the bucket SHOULD be closed to everybody else: policies are asked here, not there.
 - Files come and go through this server, which clients see no more of the bucket than that. A file is in `UMBER_STORAGE_DIR` until it is whole, and answered for once it is in the bucket. That directory needs room for uploads under way, and unfinished resumable ones still belong to one server.
 - Files that are there already are not moved: copy the directory before setting the variable, all but its folders that begin with a dot, with `aws s3 sync "$UMBER_STORAGE_DIR" s3://photos --exclude ".*"`.
 - A server that stops at the wrong moment may leave a file in the bucket that no object has, or half of one. The bucket SHOULD have a rule that ends unfinished uploads after a day.
+- What a file is, such as its type, is in the database only. A storage-api that takes the bucket over again serves what was written here meanwhile as `binary/octet-stream`.
 - An address with `https` needs the system's CA certificates.
 
 ## Schema over HTTP

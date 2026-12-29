@@ -278,12 +278,16 @@ impl Storage {
         caller.zip(signer).ok_or_else(signature::mismatch)
     }
 
-    /// Refuses a request that nobody known here can have signed, before what it holds has come to say who did.
+    /// Refuses a request that nobody with a secret key's rights can have signed, before what it holds has come to say
+    /// who did.
     pub fn check_signer(&self, parts: &Parts, service: &str) -> Result<(), StorageError> {
         let key = self.s3_key()?;
         let claim = Claim::read(parts, &[], service, Some(""))?;
         let known = match &claim.session {
-            Some(token) => self.jwt.verify::<Value>(token).is_ok(),
+            Some(token) => {
+                let claims = self.jwt.verify::<Value>(token);
+                claims.is_ok_and(|claims| claims["role"] == "service_role")
+            }
             None => key.id == claim.access_key,
         };
         if known { Ok(()) } else { Err(signature::mismatch()) }

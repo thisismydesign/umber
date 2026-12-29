@@ -48,11 +48,21 @@ pub struct Sent<'a> {
     remote: Option<Remote>,
 }
 
+impl Sent<'_> {
+    /// Takes the file away again, unless it was kept, before anybody tries again.
+    pub async fn take_back(mut self) {
+        if let Some(remote) = self.remote.take() {
+            remove_from(&remote, &self.at).await;
+        }
+    }
+}
+
+/// For whoever left meanwhile.
 impl Drop for Sent<'_> {
     fn drop(&mut self) {
         if let Some(remote) = self.remote.take().filter(|_| !self.draft.again) {
             let at = std::mem::take(&mut self.at);
-            tokio::spawn(async move { remote.remove(&at).await });
+            tokio::spawn(async move { remove_from(&remote, &at).await });
         }
     }
 }
@@ -70,6 +80,10 @@ pub const DRAFTS: &str = ".drafts/";
 impl Files {
     pub fn new(root: PathBuf, remote: Option<Remote>) -> Self {
         Self { root, remote }
+    }
+
+    pub fn are_elsewhere(&self) -> bool {
+        self.remote.is_some()
     }
 
     /// Writes `contents`, refusing them once they pass `limit` bytes.
@@ -137,13 +151,18 @@ impl Files {
     ) -> Result<Sent<'a>, StorageError> {
         let sent = Sent { draft, at: at(bucket, name, version)?, remote: self.remote.clone() };
         if let Some(remote) = &self.remote {
-            remote.put(&sent.at, &draft.path, fs::metadata(&draft.path).await?.len()).await?;
+            let size = fs::metadata(&draft.path).await?.len();
+            if let Err(error) = remote.put(&sent.at, &draft.path, size).await {
+                // Its answer may be all that is missing.
+                sent.take_back().await;
+                return Err(error);
+            }
         }
         Ok(sent)
     }
 
     /// Leaves what was sent where it is, for the object that has it from now on.
-    pub async fn keep(&self, mut sent: Sent<'_>) -> Result<(), StorageError> {
+    pub async fn keep(&self, sent: &mut Sent<'_>) -> Result<(), StorageError> {
         if sent.remote.take().is_some() {
             return Ok(());
         }
@@ -256,10 +275,7 @@ impl Files {
             return;
         };
         if let Some(remote) = &self.remote {
-            if remote.remove(&at).await.is_err() {
-                tracing::warn!(at, "contents not removed");
-            }
-            return;
+            return remove_from(remote, &at).await;
         }
         let path = self.root.join(at);
         if let Err(error) = fs::remove_file(&path).await {
@@ -272,6 +288,12 @@ impl Files {
                 break;
             }
         }
+    }
+}
+
+async fn remove_from(remote: &Remote, at: &str) {
+    if remote.remove(at).await.is_err() {
+        tracing::warn!(at, "contents not removed");
     }
 }
 
@@ -366,9 +388,9 @@ mod tests {
         let files = Files::new(directory.path().into(), None);
         let contents = futures_util::stream::iter([Ok(Bytes::from_static(b"x"))]);
         let draft = files.draft(contents, 10).await.unwrap();
-        let sent = files.send(&draft, "bucket", "name", "version").await.unwrap();
+        let mut sent = files.send(&draft, "bucket", "name", "version").await.unwrap();
         fs::remove_file(&draft.path).await.unwrap();
-        let kept = files.keep(sent).await;
+        let kept = files.keep(&mut sent).await;
         assert_eq!(kept.unwrap_err().status, 500);
     }
 

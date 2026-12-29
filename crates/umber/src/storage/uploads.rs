@@ -219,6 +219,14 @@ struct Known {
     under_way: HashMap<Uuid, Arc<Upload>>,
     /// Oldest first.
     noted: VecDeque<(Uuid, Arc<Info>)>,
+    /// Those that came to nothing since the last [`Uploads::sweep`].
+    ended: Vec<Arc<Upload>>,
+}
+
+impl Known {
+    fn end(&mut self, id: Uuid) {
+        self.ended.extend(self.under_way.remove(&id));
+    }
 }
 
 /// What an id stands for.
@@ -504,7 +512,7 @@ impl Uploads {
     }
 
     pub async fn remove(&self, upload: &Upload) {
-        self.known().under_way.remove(&upload.id);
+        self.known().end(upload.id);
         upload.gone.store(true, Relaxed);
         self.discard(upload.id).await;
     }
@@ -522,25 +530,27 @@ impl Uploads {
         let _ = fs::remove_dir_all(self.path(id)).await;
     }
 
-    /// Forgets what nobody finished in time, and notes that are old.
-    pub async fn sweep(&self) {
-        let over: Vec<Uuid> = {
+    /// Forgets what nobody finished in time, and notes that are old. Says which uploads came to nothing lately.
+    pub async fn sweep(&self) -> Vec<Arc<Upload>> {
+        let (over, ended): (Vec<Uuid>, _) = {
             let mut known = self.known();
             let over = known.under_way.values().filter(|it| self.is_over(&it.info));
             let idle =
                 |it: &Arc<Upload>| Some((it.clone(), it.turn.clone().try_write_owned().ok()?));
             let uploads: Vec<_> = over.filter_map(idle).collect();
             for (upload, _) in &uploads {
-                known.under_way.remove(&upload.id);
+                known.end(upload.id);
                 upload.gone.store(true, Relaxed);
             }
             let old = known.noted.iter().take_while(|(_, info)| self.is_over(info)).count();
             let notes = known.noted.drain(..old).map(|(id, _)| id);
-            uploads.iter().map(|(upload, _)| upload.id).chain(notes).collect()
+            let over = uploads.iter().map(|(upload, _)| upload.id).chain(notes).collect();
+            (over, std::mem::take(&mut known.ended))
         };
         for id in over {
             self.discard(id).await;
         }
+        ended
     }
 
     /// What was said of an upload's file.
@@ -582,7 +592,7 @@ fn idlest(
 fn forget(known: &mut Known, upload: &Upload) -> Option<Uuid> {
     // Held until it is gone, so that nobody takes it up in between.
     let _held = upload.turn.try_write().ok()?;
-    known.under_way.remove(&upload.id);
+    known.end(upload.id);
     upload.gone.store(true, Relaxed);
     Some(upload.id)
 }

@@ -67,7 +67,7 @@ The larger gaps; the tables below have the smaller ones.
 | OpenAPI 2 description, as PostgREST's | yes |
 | Schema reload when the schema changes, or on `notify pgrst` | yes |
 | Aggregates | refused, as Supabase's default has it, unless `pgrst.db_aggregates_enabled` is on |
-| `alter role authenticator set pgrst.…`: `db_schemas`, `db_pre_request`, `db_max_rows`, `db_aggregates_enabled`, `db_extra_search_path`, `openapi_mode`, `openapi_security_active`, `openapi_server_proxy_uri`, `app.settings.…` | yes; `db_schemas` in place of `UMBER_SCHEMAS`, for REST alone; `db_pre_request` goes before GraphQL and the description too. With any other REST answers `501`, naming it |
+| `alter role authenticator set pgrst.…`: `db_schemas`, `db_pre_request`, `db_max_rows`, `db_aggregates_enabled`, `db_extra_search_path`, `openapi_mode`, `openapi_security_active`, `openapi_server_proxy_uri` | yes; `db_schemas` in place of `UMBER_SCHEMAS`, for REST alone; `db_pre_request` goes before GraphQL and the description too. With any other REST answers `501`, naming it |
 | What a role has set (`alter role … set`) | `statement_timeout` and `default_transaction_isolation` |
 
 ## GraphQL

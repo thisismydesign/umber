@@ -161,8 +161,9 @@ async function policies(subject, again) {
     ),
     canChange(subject) && [
       h("h2", {}, "Granted"),
-      h("p", {}, "What a role may do at all. A new table is granted to nobody by itself."),
-      await grants(subject, again),
+      h("p", {}, "What a role may do at all."),
+      // Its login may not get as far as the policies are told.
+      await grants(subject, again).catch(({ message }) => h("p", { className: "bad" }, message)),
     ],
   ];
 }

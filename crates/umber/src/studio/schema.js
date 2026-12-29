@@ -15,6 +15,14 @@ const ROLES = ["anon", "authenticated", "service_role"];
 const RIGHTS = ["select", "insert", "update", "delete"];
 const EVENTS = ["insert", "update", "delete"];
 
+const isJson = (text) => {
+  try {
+    return (JSON.parse(text), true);
+  } catch {
+    return false;
+  }
+};
+
 const check = (name, text, checked = false) =>
   h("label", { className: "check" }, h("input", { type: "checkbox", name, checked }), text);
 
@@ -98,7 +106,7 @@ export const newTable = (schema, go) =>
       ["anon, authenticated, service_role", "everybody"],
     ];
     const content = [
-      field("Name", h("input", { name: "name", required: true })),
+      field("Name", h("input", { name: "name", required: true, maxLength: 63 })),
       h("p", {}, "Columns. The default is SQL, such as now() or 'new', or identity to count."),
       ...[types(), list, more],
       field("Who may use it", select("reach", reach, "authenticated, service_role")),
@@ -116,6 +124,8 @@ export const newTable = (schema, go) =>
         [
           `create table ${table} (${parts.join(", ")})`,
           form.has("secured") && `alter table ${table} enable row level security`,
+          // The database may grant new ones by itself.
+          `revoke all on ${table} from public, ${ROLES.join(", ")}`,
           reach && `grant ${RIGHTS.join(", ")} on ${table} to ${reach}`,
         ]
           .filter(Boolean)
@@ -153,6 +163,8 @@ export const secure = (subject, again) =>
     `Switch row security ${subject.rls_enabled ? "off" : "on"}`,
     async () => {
       const change = subject.rls_enabled ? "disable" : "enable";
+      const all = `Whoever is granted ${subject.name} then sees and changes all of it. Go on?`;
+      if (subject.rls_enabled && !confirm(all)) return;
       await run(`alter table ${path(subject)} ${change} row level security`);
       await again();
     },
@@ -209,6 +221,15 @@ export async function grants(subject, again) {
       onclick: act(async () => {
         const change = may ? ["revoke", "from"] : ["grant", "to"];
         await run(`${change[0]} ${right} on ${path(subject)} ${change[1]} ${role}`);
+        // PostgreSQL only warns, and nobody hears of it.
+        const [{ still }] = await run(
+          "select has_table_privilege($1, $2::regclass, $3) = $4::boolean as still",
+          ...[role, path(subject), right, may],
+        );
+        if (still)
+          throw new Error(
+            `Nothing changed: the table is not this login's, or ${role} has the right by way of public or another role.`,
+          );
         await again();
       }),
       at: { "aria-label": `${role} may ${right}` },
@@ -251,11 +272,8 @@ export const newWebhook = (tables, again) =>
       const events = EVENTS.filter((event) => form.has(event));
       if (!events.length) throw new Error("Choose what it is to be told of.");
       const headers = form.get("headers").trim() || "{}";
-      try {
-        JSON.parse(headers);
-      } catch {
-        throw new Error("The headers are not JSON.");
-      }
+      if (!/^\{.*\}$/s.test(headers) || !isJson(headers))
+        throw new Error("The headers are not a JSON object.");
       const given = [form.get("url"), form.get("method"), headers, "{}", form.get("patience")];
       await run(
         `create trigger ${quoted(form.get("name"))} after ${events.join(" or ")} on ${form.get("table")}

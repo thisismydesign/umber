@@ -349,6 +349,8 @@ grant create on schema pgmq to app_owner;
 grant select, insert, delete on pgmq.meta to app_owner;
 ```
 
+- It makes tables where that login may, after `grant create on schema public to app_owner` for instance, and changes those that are its own.
+- It shows the rows of the schemas in `UMBER_SCHEMAS`, whatever `pgrst.db_schemas` says.
 - For a queue that somebody else made, `orders` for instance, it needs `select` on the table `pgmq.q_orders` and on the sequence `pgmq.q_orders_msg_id_seq` to look into it. Without either the queue is listed by its name alone.
 
 ## Types

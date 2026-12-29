@@ -9,6 +9,7 @@ use postrust_core::{AppConfig, IsolationLevel, SchemaCache};
 use sqlx::PgPool;
 use tokio::sync::{Notify, watch};
 use tokio_util::task::AbortOnDropHandle;
+use url::Url;
 
 use crate::db;
 
@@ -147,19 +148,16 @@ fn configure(config: &mut AppConfig, settings: Vec<(String, String)>) -> Result<
             }
             "openapi_server_proxy_uri" => {
                 config.openapi_server_proxy_uri = Some(value.clone());
-                true
-            }
-            name if name.starts_with("app.settings.") => {
-                let name = name.trim_start_matches("app.settings.");
-                config.app_settings.insert(name.into(), value.clone());
-                true
+                let is_http = |url: Url| ["http", "https"].contains(&url.scheme());
+                value.parse().is_ok_and(is_http)
             }
             // Whoever asks for a plan is refused by itself, and the other only makes a difference in speed.
             "db_plan_enabled" | "db_prepared_statements" => true,
             _ => false,
         };
         if !taken {
-            return Err(format!("pgrst.{name} = '{value}' is not supported by Umber"));
+            // Anybody is told, so not what it is set to: it may be a secret.
+            return Err(format!("what pgrst.{name} is set to is not supported by Umber"));
         }
     }
     Ok(())

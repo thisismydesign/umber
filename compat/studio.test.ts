@@ -243,6 +243,9 @@ test("shows what a table is made of", async () => {
 });
 
 test("makes tables, and says who may do what with them", async () => {
+  // As a database that comes from Supabase may have it.
+  const byItself = "alter default privileges in schema public";
+  await query(`${byItself} grant all on tables to anon, authenticated, service_role`);
   await page.goto(`${stack.url}/studio/#/tables/public`);
   await page.getByRole("button", { name: "New table" }).click();
   await dialog().getByLabel("Name", { exact: true }).fill('my "own" list');
@@ -296,6 +299,11 @@ test("makes tables, and says who may do what with them", async () => {
   const read = async () => (await db.from('my "own" list').select("done")).data;
   while (!(await read())) await new Promise((done) => setTimeout(done, 100));
   assert.deepEqual(await read(), [{ done: false }]);
+  await query(`grant select on ${list} to public`);
+  await may.click();
+  await page.getByText("Nothing changed: ").waitFor();
+  problems.splice(0);
+  await query(`revoke select on ${list} from public; grant select on ${list} to anon`);
   await may.click();
   await page.locator("[aria-label='anon may select']:not(:checked)").waitFor();
 
@@ -303,6 +311,7 @@ test("makes tables, and says who may do what with them", async () => {
   await page.getByText("No policies.").waitFor();
   await page.getByRole("button", { name: "Switch row security off" }).click();
   await page.getByText("Row security is off").waitFor();
+  assert.match(asked.pop()!, /then sees and changes all of it/);
   await shot("made");
   await page.getByRole("link", { name: "Columns" }).click();
   await page.getByRole("button", { name: "Drop the table" }).click();
@@ -314,6 +323,7 @@ test("makes tables, and says who may do what with them", async () => {
   await row("one").waitFor();
   assert.equal(await page.getByRole("button", { name: "Drop the table" }).count(), 0);
   await query("drop view public.looks");
+  await query(`${byItself} revoke all on tables from anon, authenticated, service_role`);
 });
 
 const open = async (name: string) => {
@@ -785,9 +795,11 @@ test("shows webhooks, and what was answered", async () => {
     await dialog().getByLabel("Table").selectOption("public.points");
     await dialog().getByLabel("delete").check();
     await dialog().getByLabel("URL").fill("http://127.0.0.1:1/it's");
-    await dialog().getByLabel("Headers").fill("nope");
-    await dialog().getByRole("button", { name: "Make it" }).click();
-    await said("The headers are not JSON.").waitFor();
+    for (const wrong of ["nope", "[]", "{x}"]) {
+      await dialog().getByLabel("Headers").fill(wrong);
+      await dialog().getByRole("button", { name: "Make it" }).click();
+      await said("The headers are not a JSON object.").waitFor();
+    }
     await dialog().getByLabel("Headers").fill('{"X-By": "studio"}');
     await shot("new-webhook");
     await dialog().getByRole("button", { name: "Make it" }).click();

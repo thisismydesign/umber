@@ -353,7 +353,8 @@ onBoth(
       assert.equal(error_description, "Identity is already linked to another user");
 
       // Their address becomes the one that is left.
-      const [first, second] = data!.identities;
+      const of = (provider: string) => data!.identities.find((it) => it.provider === provider)!;
+      const [first, second] = [of("email"), of("github")];
       assert.equal((await db.auth.unlinkIdentity(first)).error, null);
       const left = (await db.auth.getUser()).data.user!;
       assert.equal(left.email, person.email);

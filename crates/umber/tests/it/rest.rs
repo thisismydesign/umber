@@ -326,9 +326,36 @@ async fn heeds_what_the_database_tells_postgrest() {
         set(&format!("reset {name}")).await;
         once_changed(&app, "/keepers", StatusCode::NOT_IMPLEMENTED).await;
     };
-    refused("pgrst.openapi_mode = disabled").await;
-    refused("pgrst.db_schemas = public, offstage").await;
+    refused("pgrst.server_timing_enabled = true").await;
+    refused("pgrst.db_schemas = ").await;
     refused("pgrst.db_max_rows = many").await;
+
+    app.database
+        .run(
+            "create schema flies; grant usage on schema flies to service_role;
+             create table flies.ropes (id int); grant select on flies.ropes to service_role;
+             create function flies.said() returns text language sql
+               as $$ select current_setting('app.settings.motto') $$;
+             grant execute on function flies.said to service_role",
+        )
+        .await;
+    set(
+        r#"set pgrst.db_schemas = 'flies, public'; set pgrst.db_anon_role = 'anon';
+        set "pgrst.app.settings.motto" = 'break a leg'; set pgrst.db_tx_end = 'commit';
+        set pgrst.openapi_server_proxy_uri = 'https://api.example/v2'; set pgrst.openapi_security_active = 'true'"#,
+    )
+    .await;
+    umber_testing::until(async || get(&app, "/ropes").await.status == StatusCode::OK).await;
+    assert_eq!(get(&app, "/rpc/said").await.json(), "break a leg");
+    let public = app.call("GET", "/rest/v1/keepers").key(SECRET_KEY);
+    let public = public.header("accept-profile", "public").send().await;
+    assert_eq!(public.status, StatusCode::OK);
+    let described = get(&app, "/").await.json();
+    assert_eq!(described["host"], "api.example:443");
+    assert_eq!(described["security"], json!([{ "JWT": [] }]));
+    assert!(described["paths"]["/ropes"].is_object());
+    set("set pgrst.openapi_mode = 'disabled'").await;
+    umber_testing::until(async || get(&app, "/").await.status == StatusCode::NOT_FOUND).await;
 }
 
 #[tokio::test]

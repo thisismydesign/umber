@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use postrust_core::config::RoleSettings;
+use postrust_core::config::{OpenApiMode, RoleSettings};
 use postrust_core::{AppConfig, IsolationLevel, SchemaCache};
 use sqlx::PgPool;
 use tokio::sync::{Notify, watch};
@@ -64,7 +64,7 @@ async fn read(
 ) -> Result<Schema, Box<dyn std::error::Error + Send + Sync>> {
     let mut config = config.clone();
     config.role_settings = of_roles(pool).await?;
-    let settings = db::postgrest_settings(pool).await?;
+    let refused = configure(&mut config, db::postgrest_settings(pool).await?).err();
     let schemas = (&config.db_schemas, &config.db_extra_search_path);
     let mut cache = SchemaCache::load_with_search_path(pool, schemas.0, schemas.1).await?;
     // Only a trigger can call these, so they are not there to be called.
@@ -72,7 +72,6 @@ async fn read(
         overloads.retain(|routine| routine.return_type.type_name() != Some("trigger"));
         !overloads.is_empty()
     });
-    let refused = configure(&mut config, settings).err();
     if let Some(refused) = &refused {
         tracing::error!("REST answers nothing: {refused}");
     }
@@ -134,7 +133,27 @@ fn configure(config: &mut AppConfig, settings: Vec<(String, String)>) -> Result<
                 config.db_extra_search_path = names(&value);
                 true
             }
-            "db_schemas" => names(&value) == config.db_schemas,
+            "db_schemas" => {
+                config.db_schemas = names(&value);
+                !value.is_empty()
+            }
+            "db_anon_role" => value == "anon",
+            "db_tx_end" => value == "commit",
+            "openapi_mode" => {
+                OpenApiMode::parse_config(&value).map(|mode| config.openapi_mode = mode).is_some()
+            }
+            "openapi_security_active" => {
+                value.parse().map(|on| config.openapi_security_active = on).is_ok()
+            }
+            "openapi_server_proxy_uri" => {
+                config.openapi_server_proxy_uri = Some(value.clone());
+                true
+            }
+            name if name.starts_with("app.settings.") => {
+                let name = name.trim_start_matches("app.settings.");
+                config.app_settings.insert(name.into(), value.clone());
+                true
+            }
             // Whoever asks for a plan is refused by itself, and the other only makes a difference in speed.
             "db_plan_enabled" | "db_prepared_statements" => true,
             _ => false,

@@ -349,7 +349,8 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
   - As in the reference: policies are asked about the row as it is by then, so a row that is gone again is told to nobody, and an earlier state of one that has become visible is told. Every subscriber hears the key of a deleted row; a filter is applied to all that was known of it, so with `replica identity full` somebody can find out by filters what a deleted row held. `truncate` is not told.
 - Policies see `request.headers` empty.
 - Broadcasts over HTTP are kept in `realtime.messages` where that is asked for and allowed. Those over a socket are not, though the reference would where a policy allows it: both take a setting of its project, off by default. One is measured again as PostgreSQL writes it, with a space after each comma, and past `UMBER_REALTIME_MAX_MESSAGE_SIZE` not replayed. A policy that fails is a no; the reference answers `422` over HTTP. `log_level` on the socket's address changes nothing.
-- An Edge Function has a process, not an isolate: requests share its memory while it runs, and 256 MB of heap.
+- An Edge Function has a process, not an isolate: requests share its memory while it runs, but for `oneshot`, and 256 MB of heap.
+- dotenvx's keys are read from `DOTENV_PRIVATE_KEY` alone, not from one with a suffix such as `DOTENV_PRIVATE_KEY_PRODUCTION`.
 - Its files are real. It reads the functions' directory and writes only where `Deno.makeTempFile` does; `/tmp/name` is refused.
 - It may not run programs or load libraries. Supabase words that refusal differently, and stops `Deno.env.set`, which works here.
 - One that fails before it serves answers `503`, `BOOT_ERROR`; Supabase says `500`, `WORKER_ERROR` when it threw. One that crashes while it answers gives `500`, `WORKER_ERROR`; Supabase an empty `503`.

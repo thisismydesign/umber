@@ -225,7 +225,11 @@ impl Cron {
 /// it should be, as after a clock that was ahead.
 fn next(same: Option<&Job>, times: &Times, said: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let fresh = times.first(said);
-    same.map_or(fresh, |job| job.next.min(fresh))
+    match (same, times) {
+        // What is to run once is there for as long as nobody has begun to run it.
+        (None, _) | (_, Times::Once { .. }) => fresh,
+        (Some(job), _) => job.next.min(fresh),
+    }
 }
 
 /// A run this server has, how long it may take, and how its command begins, for summing it up.
@@ -264,12 +268,19 @@ async fn run(
     }
     let pid: i32 =
         sqlx::query_scalar("select pg_catalog.pg_backend_pid()").fetch_one(&mut connection).await?;
-    let claimed: Option<Claimed> = sqlx::query_as("select * from umber.cron_claim($1, $2, $3)")
-        .bind(job)
-        .bind(due)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await?;
+    let since = Instant::now();
+    let claimed: Option<Claimed> = loop {
+        let claimed = sqlx::query_as("select * from umber.cron_claim($1, $2, $3)")
+            .bind(job)
+            .bind(due)
+            .bind(pid)
+            .fetch_optional(pool)
+            .await;
+        match claimed {
+            Err(_) if connecting(since.elapsed()) => tokio::time::sleep(RETRY).await,
+            claimed => break claimed?,
+        }
+    };
     let Some(claimed) = claimed else { return connection.close().await };
     let (status, message) = match perform(&mut connection, &claimed).await {
         Ok(rows) => ("succeeded", outcome(&claimed.word, claimed.several, rows)),
@@ -432,6 +443,31 @@ mod tests {
         assert!(written.contains("no connection: "), "{written}");
     }
 
+    #[tokio::test]
+    async fn takes_its_run_once_it_can() {
+        let database = umber_testing::Database::ready().await;
+        database
+            .run(
+                "select cron.schedule('a', '@reboot', 'select 1');
+                 revoke execute on function umber.cron_claim from service_role, authenticator;",
+            )
+            .await;
+        let id = database.scalar("select jobid from cron.job").await.as_i64().unwrap();
+        let pool = crate::db::pool(database.service_url.as_str(), 1, &Default::default()).unwrap();
+        let mut own = database.service_url.clone();
+        own.set_username(crate::bootstrap::CRON_ROLE).unwrap();
+        let cron = Cron::new(pool, login(own.as_str()));
+        let mut runs = Runs::default();
+        cron.start(&mut runs, id, at("2026-12-25T00:00:00Z"));
+        let refused = tokio::time::timeout(RETRY / 2, runs.tasks.join_next()).await;
+        assert!(refused.is_err());
+        let grant = "grant execute on function umber.cron_claim to service_role, authenticator";
+        database.run(grant).await;
+        assert_eq!(runs.tasks.join_next().await.unwrap().unwrap(), id);
+        let written = "select jsonb_agg(status) from cron.job_run_details";
+        assert_eq!(database.scalar(written).await, serde_json::json!(["succeeded"]));
+    }
+
     /// Whatever became of the job, the server says so, and goes on trying to.
     #[tokio::test]
     async fn writes_down_a_run_whose_connection_was_cut() {
@@ -507,6 +543,9 @@ mod tests {
         assert_eq!(next(calendar(&[31], &[2], &every, true)), "");
         let last = Calendar { last_day: true, ..calendar(&[], &[2, 4], &every, true) };
         assert_eq!(next(last), "2027-02-28");
+        let once = Times::Once { once: now };
+        let tried = Job { id: 1, next: None, times: once.clone() };
+        assert_eq!(super::next(Some(&tried), &once, now), Some(now));
         let seconds = Times::Seconds { every: 25 };
         assert_eq!(seconds.after(at("1970-01-01T00:00:50Z")), Some(at("1970-01-01T00:01:15Z")));
     }

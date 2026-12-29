@@ -607,26 +607,42 @@ async fn resolves_imports_as_configured() {
         ("functions/shared/index.ts", uses),
         ("functions/import_map.json", map),
         ("elsewhere/main.ts", uses),
-        (
-            "functions/packed/index.ts",
-            "import { it } from '#it'; Deno.serve(() => new Response(it));",
-        ),
-        ("functions/packed/it.ts", "export const it = 'found';"),
-        ("functions/filled/index.ts", uses),
-        ("functions/filled/package.json", r#"{ "dependencies": { "it": "1.0.0" } }"#),
-        (
-            "functions/filled/node_modules/it/package.json",
-            r#"{ "name": "it", "version": "1.0.0", "main": "it.js" }"#,
-        ),
-        ("functions/filled/node_modules/it/it.js", "exports.it = 'found';"),
-        ("functions/packed/package.json", r##"{ "imports": { "#it": "./it.ts" } }"##),
+        // For an editor alone, since the one for all goes before it.
+        ("functions/shared/package.json", "{}"),
         (
             "config.toml",
             "[functions.away]\nentrypoint = './elsewhere/main.ts'\nimport_map = './functions/import_map.json'",
         ),
     ]);
     let app = app(&project, |_| {}).await;
-    for name in ["own", "shared", "away", "packed", "filled"] {
+    for name in ["own", "shared", "away"] {
+        assert_eq!(text(&call(&app, name).await), "found", "{name}");
+    }
+}
+
+#[tokio::test]
+async fn resolves_packages_of_its_own() {
+    let uses = "import { it } from 'it'; Deno.serve(() => new Response(it));";
+    let needs = r#"{ "dependencies": { "it": "1.0.0" } }"#;
+    let package = r#"{ "name": "it", "version": "1.0.0", "main": "it.js" }"#;
+    let reads =
+        "exports.it = require('node:fs').readFileSync(require.resolve('./it.txt'), 'utf8');";
+    let project = project(&[
+        (
+            "functions/packed/index.ts",
+            "import { it } from '#it'; Deno.serve(() => new Response(it));",
+        ),
+        ("functions/packed/it.ts", "export const it = 'found';"),
+        ("functions/packed/package.json", r##"{ "imports": { "#it": "./it.ts" } }"##),
+        ("elsewhere/main.ts", uses),
+        ("elsewhere/package.json", needs),
+        ("elsewhere/node_modules/it/package.json", package),
+        ("elsewhere/node_modules/it/it.js", reads),
+        ("elsewhere/node_modules/it/it.txt", "found"),
+        ("config.toml", "[functions.away]\nentrypoint = './elsewhere/main.ts'"),
+    ]);
+    let app = app(&project, |_| {}).await;
+    for name in ["packed", "away"] {
         assert_eq!(text(&call(&app, name).await), "found", "{name}");
     }
 }
@@ -690,9 +706,14 @@ fn reads_the_configuration() {
     let own = ("functions/a/import_map.json", "{}");
     let error = read(&[function, own], &deno, None).unwrap_err();
     assert!(error.contains("functions.a: import_map.json of its own"), "{error}");
-    for other in ["functions/a/deno.json", "functions/a/package.json"] {
-        assert_eq!(read(&[function, own, (other, "{}")], &deno, None), Ok(()), "{other}");
-    }
+    let for_editors = ("functions/a/package.json", "{}");
+    let error = read(&[function, own, for_editors], &deno, None).unwrap_err();
+    assert!(error.contains("functions.a: import_map.json of its own"), "{error}");
+    let other = ("functions/a/deno.json", "{}");
+    assert_eq!(read(&[function, own, other], &deno, None), Ok(()));
+    let named = ("config.toml", "[functions.a]\nimport_map = './b/package.json'");
+    let error = read(&[function, named, ("b/package.json", "{}")], &deno, None).unwrap_err();
+    assert!(error.contains("package.json is not above the function's code"), "{error}");
     let error = read(&[function, ("config.toml/x", "")], &deno, None).unwrap_err();
     assert!(error.contains("config.toml: "), "{error}");
     let error = read(&[function], "false", None).unwrap_err();

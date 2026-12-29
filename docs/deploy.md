@@ -93,7 +93,7 @@ An `UMBER_…` variable that the server does not know, or that does nothing with
 | `UMBER_FUNCTIONS_DIR` | | A `supabase/functions` directory for Deno to run |
 | `UMBER_FUNCTIONS_ENV_FILE` | the directory's `.env` | Secrets for those functions and for [those in Rust](functions-in-rust.md), `NAME=value`, in place of the `.env` files there: one for all, and in a function's own directory one for it alone, which those in Rust do not get |
 | `UMBER_DENO` | `deno` | The program itself, not a version manager's stand-in |
-| `DOTENV_PRIVATE_KEY` | | Opens the secrets in `config.toml` that dotenvx has sealed, `encrypted:…`; several keys have commas between them |
+| `DOTENV_PRIVATE_KEY` | | Opens the secrets in `config.toml` that dotenvx has sealed, `encrypted:…`, whatever suffix dotenvx gives the variable; several keys have commas between them |
 | `UMBER_FUNCTIONS_TIMEOUT` | `150` | Seconds a function may take to begin its answer |
 | `UMBER_FUNCTIONS_IDLE` | `60` | Seconds a function nobody calls keeps its process |
 | `UMBER_FUNCTIONS_PROCESSES` | `20` | How many function processes may run at once. One nobody calls makes room; when all are busy, others get `503` |
@@ -269,7 +269,7 @@ What they are told and answer is [Supabase's](https://supabase.com/docs/guides/a
 
 They run on Deno, as here, or are [written in Rust](functions-in-rust.md) and part of the server.
 
-Set `UMBER_FUNCTIONS_DIR`; `config.toml` is read from beside it. A function's process starts with the first request for it, which waits for its imports to be fetched when Deno has none of them yet; `deno cache` warms it up. Restart the server after changing a function, or while you work on them set `policy = "oneshot"` under `[edge_runtime]`: each request then starts a process of its own, which takes some tenths of a second and one of `UMBER_FUNCTIONS_PROCESSES`.
+Set `UMBER_FUNCTIONS_DIR`; `config.toml` is read from beside it. A function's process starts with the first request for it, which waits for its imports to be fetched when Deno has none of them yet; `deno cache` warms it up. Restart the server after changing a function, or while you work on them set `policy = "oneshot"` under `[edge_runtime]`: each request then starts a process of its own, which takes some tenths of a second and one of `UMBER_FUNCTIONS_PROCESSES`. A new function, and a changed `config.toml` or `.env`, still take a restart.
 
 - Functions share one trust: each gets the secret key and every secret in the env file, and may reach any address, this machine's too.
 - Each process may use 256 MiB of heap, and a function that is being replaced may have three.

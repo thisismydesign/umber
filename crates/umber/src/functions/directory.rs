@@ -226,16 +226,16 @@ impl Settings {
             }
         }
         let beside = entrypoint.parent().unwrap_or(directory);
-        // The last is what the CLI used before functions had their own.
+        // As the CLI has them. The one for all is from before functions had their own.
         let found = [
             beside.join("deno.json"),
             beside.join("deno.jsonc"),
             own.join("deno.json"),
             own.join("deno.jsonc"),
-            beside.join("package.json"),
             directory.join("import_map.json"),
+            beside.join("package.json"),
         ];
-        let is_plain = !found[..5].iter().any(|path| path.exists());
+        let is_plain = !found[..4].iter().any(|path| path.exists());
         if self.import_map == Path::new("") && is_plain && own.join("import_map.json").exists() {
             return Err("import_map.json of its own has to be named by import_map".into());
         }
@@ -246,10 +246,18 @@ impl Settings {
             Some(path) => Some(path),
             None => found.into_iter().find(|path| path.exists()),
         };
+        let is_away = |path: &Path| {
+            let place = path.canonicalize().ok();
+            !place.is_some_and(|path| path.parent().is_some_and(|at| entrypoint.starts_with(at)))
+        };
         let imports = match imports {
             None => Imports::None,
             Some(path) => match path.file_stem().and_then(|stem| stem.to_str()) {
                 Some("deno") => Imports::Config(path),
+                // Deno finds it by itself, or not.
+                Some("package") if is_away(&path) => {
+                    return Err(format!("{} is not above the function's code", path.display()));
+                }
                 Some("package") => Imports::Package(path),
                 _ => Imports::Map(path),
             },

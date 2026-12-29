@@ -403,17 +403,20 @@ impl Worker {
     fn command(&self, scratch: &Scratch) -> Command {
         let EdgeFunction { entrypoint, imports, .. } = &self.function;
         let EdgeFunctions { directory, npm_cache, .. } = &self.shared.settings;
+        let bootstrap = format!("data:text/javascript;base64,{}", STANDARD.encode(BOOTSTRAP));
+        let own_packages = match imports {
+            Imports::Package(path) => Some(path.with_file_name("node_modules")),
+            _ => None,
+        };
+        let own_packages = own_packages.filter(|path| path.is_dir());
         // Packages read what lies beside their code.
-        let readable = [&scratch.0, directory, entrypoint, npm_cache].map(|path| {
+        let readable = [&scratch.0, directory, entrypoint, npm_cache];
+        let readable = readable.into_iter().chain(&own_packages).map(|path| {
             // Commas separate, and are written double inside one.
             path.to_string_lossy().replace(',', ",,")
         });
-        let bootstrap = format!("data:text/javascript;base64,{}", STANDARD.encode(BOOTSTRAP));
-        let own_packages = match imports {
-            Imports::Package(path) => path.with_file_name("node_modules").is_dir(),
-            _ => false,
-        };
-        let packages = if own_packages { "manual" } else { "none" };
+        let readable: Vec<_> = readable.collect();
+        let packages = if own_packages.is_some() { "manual" } else { "none" };
         let packages = format!("--node-modules-dir={packages}");
         let mut command = Command::new(&self.shared.settings.deno);
         command.args(["run", "--quiet", "--no-prompt", &packages]);
@@ -503,8 +506,12 @@ async fn retire(shared: &Shared, process: &Process, stdin: &Mutex<ChildStdin>) {
         false => shared.settings.idle_timeout,
     };
     tokio::select! {
-        // What it does in the background has had its time.
-        () = until_idle(process, kept) => process.unwanted.cancel(),
+        // What it does in the background has had its time, but where it has only answered and may yet tell of some.
+        () = until_idle(process, kept) => {
+            if !shared.settings.oneshot || process.visitors.borrow().works {
+                process.unwanted.cancel();
+            }
+        }
         _ = visitors.wait_for(|visitors| visitors.closed) => {}
         () = process.unwanted.cancelled() => {}
         () = shared.stopping.cancelled() => {}

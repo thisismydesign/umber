@@ -271,6 +271,9 @@ impl Graphql {
         preset: &Preset,
     ) -> Result<String, Refusal> {
         let mut tx = self.pool.begin().await?;
+        if seen.is_reading() {
+            sqlx::query("set transaction read only").execute(&mut *tx).await?;
+        }
         let started = Instant::now();
         let limit = seen.prepare(&mut tx, caller, &self.schemas, preset).await?;
         preset.ask_gate(&mut tx).await?;
@@ -483,11 +486,18 @@ async fn answer(
 }
 
 /// `supabase.schema("graphql_public").rpc("graphql", …)` is another way to ask.
-pub async fn over_rpc(State(graphql): Shared, request: Request, next: Next) -> Response {
-    let profile = request.headers().get("content-profile").map(HeaderValue::as_bytes);
-    let here = request.uri().path() == "/rpc/graphql"
-        && request.method() == Method::POST
+pub async fn over_rpc(State(graphql): Shared, mut request: Request, next: Next) -> Response {
+    let is_reading = request.method() == Method::GET;
+    let profile = if is_reading { "accept-profile" } else { "content-profile" };
+    let profile = request.headers().get(profile).map(HeaderValue::as_bytes);
+    let mut here = request.uri().path() == "/rpc/graphql"
+        && (is_reading || request.method() == Method::POST)
         && profile == Some(b"graphql_public");
+    if here && is_reading {
+        let asked = asked_in(request.uri().query().unwrap_or_default());
+        here = asked.is_some();
+        *request.body_mut() = asked.unwrap_or_default().into();
+    }
     if !here {
         return next.run(request).await;
     }
@@ -496,6 +506,22 @@ pub async fn over_rpc(State(graphql): Shared, request: Request, next: Next) -> R
         Ok(body) => answer(State(graphql), parts.method, parts.uri, parts.headers, body).await,
         Err(_) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
     }
+}
+
+/// The body that an address stands for, unless it has what the function does not take.
+fn asked_in(query: &str) -> Option<String> {
+    let mut asked = Map::new();
+    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        let value = match &*name {
+            "query" | "operationName" => value.into(),
+            "variables" | "extensions" => {
+                serde_json::from_str(&value).unwrap_or_else(|_| value.into())
+            }
+            _ => return None,
+        };
+        asked.insert(name.into(), value);
+    }
+    Some(Value::Object(asked).to_string())
 }
 
 /// As much as axum takes elsewhere.

@@ -248,7 +248,6 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - GraphQL shows the schemas in `UMBER_SCHEMAS`, not those on a search path.
 - A GraphQL request is refused when it asks for too much: 10,000 fields, 500 collections and records, 1.6 MB of SQL, or so much of each as adds up to that, also by repeating fragments and variables. So is one with a query of more than 200 kB, more than 100,000 values, or 65,535 in one change, fragments that lead to others 100 times over, or an answer of more than 32 MB. Depth ends at 32 on both.
 - Where a role may not read a table's primary key, GraphQL offers no `nodeId`, and refuses cursors. pg_graphql fails.
-- `rpc("graphql", …, { get: true })` is refused; Supabase answers it.
 - `__typename` within `__schema` and `__type` names the introspection type, such as `__Field`; pg_graphql names the type described.
 - A GraphQL mutation that calls a function returning rows runs it once; pg_graphql runs it twice.
 - GraphQL also answers for a table without columns and for `or: [{}]`, where pg_graphql fails. A column that holds a row of another table is left out.

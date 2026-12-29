@@ -289,6 +289,20 @@ async fn refuses_who_it_does_not_know_and_what_it_cannot_read() {
     assert_eq!(over(path, "public", hello).await.status, StatusCode::NOT_FOUND);
     let endless = over(path, "graphql_public", " ".repeat(3 * 1024 * 1024)).await;
     assert_eq!(endless.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let read = async |rest: &str| {
+        let call = app.call("GET", &format!("{path}?query={rest}")).key(SECRET_KEY);
+        call.header("accept-profile", "graphql_public").send().await
+    };
+    let named = "query%20A%7Ba:__typename%7Dquery%20B%7Bb:__typename%7D&operationName=B";
+    let answer = read(&format!("{named}&variables=%7B%7D&extensions=%7B%7D")).await;
+    assert_eq!(answer.json(), json!({ "data": { "b": "Query" } }));
+    let answer = read("%7B__typename%7D&variables=x").await.json();
+    assert_eq!(answer["errors"][0]["message"], "variables must be an object");
+    let answer = read("mutation%7BlogAll(word:%22?%22)%7BtotalCount:__typename%7D%7D").await.json();
+    let refused = answer["errors"][0]["message"].as_str().unwrap();
+    assert!(refused.contains("in a read-only transaction"), "{answer}");
+    assert_eq!(read("%7B__typename%7D&more=1").await.status, StatusCode::NOT_ACCEPTABLE);
 }
 
 #[tokio::test]

@@ -62,6 +62,11 @@ impl Seen {
         }
     }
 
+    /// Whether it was asked in a way that changes nothing.
+    pub fn is_reading(&self) -> bool {
+        self.method == "GET"
+    }
+
     /// Makes the transaction the caller's, with names settled on the exposed schemas, and says what time it has. One
     /// statement, since each is a wait for the database.
     pub async fn prepare(

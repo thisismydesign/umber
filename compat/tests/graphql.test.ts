@@ -84,6 +84,14 @@ test("is a function of the database too", async () => {
     json: { query: `query A { a: __typename } query B { b: __typename }`, operationName: "B" },
   });
   assert.deepEqual(named.body, { data: { b: "Query" } });
+  const read = async (query: string, more = {}) =>
+    await (db as any).schema("graphql_public").rpc("graphql", { query, ...more }, { get: true });
+  const reads = `query A($a: Int) { a: __typename } query B($a: Int) { b: __typename }`;
+  const answer = await read(reads, { operationName: "B", variables: '{"a":1}' });
+  assert.deepEqual(answer.data, { data: { b: "Query" } });
+  const change = `mutation { insertIntolistsCollection(objects: [{ title: "x" }]) { affectedCount } }`;
+  assert.match((await read(change)).data.errors[0].message, /in a read-only transaction$/);
+  assert.ok((await read(reads, { more: 1 })).error);
 });
 
 test("refuses what it cannot read", async () => {

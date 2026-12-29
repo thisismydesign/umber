@@ -503,7 +503,11 @@ impl Storage {
         let metadata = self.uploads.metadata(upload.id).await;
         self.may_write(writer, &upload.info, &metadata?, operation).await?;
         let turn = upload.turn().await?;
-        Ok((!upload.is_gone()).then_some(turn))
+        // Whoever had it before may have made it an object and not noted that. Sent again, it would be in that one's place.
+        let is_over = upload.is_gone()
+            || self.uploads.is_whole(upload).await
+                && matches!(self.outcome(upload.id).await?, Found::Finished(..));
+        Ok((!is_over).then_some(turn))
     }
 
     /// An upload that is whole may be an object already, if whoever made it one did not live to note it.

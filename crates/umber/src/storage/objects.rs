@@ -456,8 +456,7 @@ pub async fn relocate(
     let gone = versions::take(&mut tx, kept, from.0, target.owner, doomed).await?;
     storage.files.keep(&mut sent).await?;
     tx.commit().await?;
-    storage.discard(to, replaced).await;
-    storage.clear(from.0, gone).await;
+    tokio::join!(storage.discard(to, replaced), storage.clear(from.0, gone));
     moved
 }
 
@@ -1094,12 +1093,16 @@ impl Storage {
 
     /// Removes files of uploads that ended when these had been sent, but no object had them yet.
     pub async fn take_back(&self, ended: &[Arc<Upload>]) {
-        for upload in ended.iter().filter(|_| self.files.are_elsewhere()) {
+        let take_back = async |upload: &Arc<Upload>| {
             let (Info { bucket, name, .. }, version) = (&upload.info, upload.id.to_string());
-            if let Ok(None) = self.object_of(bucket, name, &version).await {
-                self.files.remove(bucket, name, &version).await;
+            let object = self.object_of(bucket, name, &version).await;
+            match &object {
+                Ok(None) => self.files.remove(bucket, name, &version).await,
+                _ => tracing::info!(bucket, name, version, ?object, "an upload's contents stay"),
             }
-        }
+        };
+        let ended = ended.iter().filter(|_| self.files.are_elsewhere());
+        futures_util::stream::iter(ended).for_each_concurrent(REMOVED_TOGETHER, take_back).await;
     }
 
     /// Removes what the caller may remove, and says what that was.

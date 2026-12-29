@@ -333,7 +333,7 @@ With `UMBER_META_DATABASE_URL` it does both, as that login. A secret key is then
 
 ## Dashboard
 
-`UMBER_STUDIO=true` serves a page at `/studio/` for tables and their rows, users, files, functions, webhooks, the audit log and what the server runs with. Where [Schema over HTTP](#schema-over-http) allows SQL, it has that too, and jobs, queues and what webhooks were answered. It asks for a secret key, which stays in the browser's tab until that closes, and can do no more than that key can by itself.
+`UMBER_STUDIO=true` serves a page at `/studio/` for tables and their rows, users, files, functions, webhooks, the audit log and what the server runs with. Where [Schema over HTTP](#schema-over-http) allows SQL, it has that too, makes tables, policies and webhooks, and shows jobs, queues and what webhooks were answered. It asks for a secret key, which stays in the browser's tab until that closes, and can do no more than that key can by itself.
 
 - The page is the same for everybody and holds nothing of the project. What it shows it asks the services for.
 - An application's own pages on the same address can read what the tab keeps. Whoever does not trust them SHOULD open the dashboard at another address of the server.

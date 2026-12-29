@@ -242,6 +242,80 @@ test("shows what a table is made of", async () => {
   await shot("policies");
 });
 
+test("makes tables, and says who may do what with them", async () => {
+  await page.goto(`${stack.url}/studio/#/tables/public`);
+  await page.getByRole("button", { name: "New table" }).click();
+  await dialog().getByLabel("Name", { exact: true }).fill('my "own" list');
+  await dialog().getByLabel("Column name").nth(2).fill("Its text");
+  await dialog().getByRole("button", { name: "One more column" }).click();
+  await dialog().getByLabel("Column name").nth(3).fill("done");
+  await dialog().getByLabel("Type").nth(3).fill("boolean");
+  await dialog().getByLabel("Default").nth(3).fill("maybe");
+  await dialog().getByLabel("NULL").nth(3).uncheck();
+  await shot("new-table");
+  const make = () => dialog().getByRole("button", { name: "Make it" }).click();
+  await make();
+  await said("cannot use column reference in DEFAULT expression").waitFor();
+  problems.splice(0);
+  await dialog().getByLabel("Default").nth(3).fill("false");
+  await make();
+  await page.getByRole("heading", { name: 'my "own" list' }).waitFor();
+  await row("Its text").getByText("text", { exact: true }).waitFor();
+  const list = `public."my ""own"" list"`;
+  await query(`insert into ${list} ("Its text") values ('milk')`);
+  const kept = `select id::int, created_at is not null as at, "Its text", done from ${list}`;
+  assert.deepEqual(await all(kept), [{ id: 1, at: true, "Its text": "milk", done: false }]);
+
+  await page.getByRole("button", { name: "Add a column" }).click();
+  await dialog().getByLabel("Column name").fill("due");
+  await dialog().getByLabel("Type").fill("date");
+  await dialog().getByRole("button", { name: "Add" }).click();
+  await row("due").getByText("date").waitFor();
+  await row("due").getByRole("button", { name: "Drop" }).click();
+  await row("due").waitFor({ state: "detached" });
+  assert.equal(asked.pop(), "Drop the column due, with all that is in it?");
+
+  await page.getByRole("link", { name: "Policies" }).click();
+  await page.getByText("Row security is on").waitFor();
+  await page.getByRole("button", { name: "New policy" }).click();
+  await dialog().getByLabel("Name").fill("open ones");
+  await dialog().getByLabel("For").selectOption("select");
+  await dialog().getByLabel("Roles").fill("anon, authenticated");
+  await dialog().getByLabel("Sees rows where").fill("not done");
+  await make();
+  await row("open ones").getByText("(NOT done)").waitFor();
+  const roles = `select polroles::regrole[]::text as roles from pg_policy where polrelid = '${list}'::regclass`;
+  assert.deepEqual(await all(roles), [{ roles: "{anon,authenticated}" }]);
+  const may = page.getByLabel("anon may select");
+  assert.equal(await may.isChecked(), false);
+  assert.equal(await page.getByLabel("authenticated may delete").isChecked(), true);
+  await may.click();
+  await page.locator("[aria-label='anon may select']:checked").waitFor();
+  await shot("grants");
+  const db = createClient(stack.url, stack.publishableKey);
+  const read = async () => (await db.from('my "own" list').select("done")).data;
+  while (!(await read())) await new Promise((done) => setTimeout(done, 100));
+  assert.deepEqual(await read(), [{ done: false }]);
+  await may.click();
+  await page.locator("[aria-label='anon may select']:not(:checked)").waitFor();
+
+  await row("open ones").getByRole("button", { name: "Drop" }).click();
+  await page.getByText("No policies.").waitFor();
+  await page.getByRole("button", { name: "Switch row security off" }).click();
+  await page.getByText("Row security is off").waitFor();
+  await shot("made");
+  await page.getByRole("link", { name: "Columns" }).click();
+  await page.getByRole("button", { name: "Drop the table" }).click();
+  await page.getByText("Choose a table.").waitFor();
+  assert.deepEqual(await all(`select to_regclass('${list}') as there`), [{ there: null }]);
+  // A view is changed in SQL.
+  await query("create view public.looks as select 1 as one");
+  await page.goto(`${stack.url}/studio/#/tables/public/looks/columns`);
+  await row("one").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Drop the table" }).count(), 0);
+  await query("drop view public.looks");
+});
+
 const open = async (name: string) => {
   await page.goto(`${stack.url}/studio/#/tables/public/${name}`);
   await page.getByRole("heading", { name, exact: true }).waitFor();
@@ -701,6 +775,26 @@ test("shows webhooks, and what was answered", async () => {
     await row("tell them on points").getByRole("button").click();
     await dialog().getByText(MARKUP).waitFor();
     await dialog().getByRole("button", { name: "Close" }).click();
+
+    await row("tell nobody").first().getByRole("button", { name: "Switch off" }).click();
+    await row("tell nobody").first().getByText("off", { exact: true }).waitFor();
+    await row("tell nobody").first().getByRole("button", { name: "Drop" }).click();
+    await page.getByRole("button", { name: "Drop" }).nth(1).waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "New webhook" }).click();
+    await dialog().getByLabel("Name").fill("tell nobody");
+    await dialog().getByLabel("Table").selectOption("public.points");
+    await dialog().getByLabel("delete").check();
+    await dialog().getByLabel("URL").fill("http://127.0.0.1:1/it's");
+    await dialog().getByLabel("Headers").fill("nope");
+    await dialog().getByRole("button", { name: "Make it" }).click();
+    await said("The headers are not JSON.").waitFor();
+    await dialog().getByLabel("Headers").fill('{"X-By": "studio"}');
+    await shot("new-webhook");
+    await dialog().getByRole("button", { name: "Make it" }).click();
+    await row("X-By")
+      .getByText("DELETE, INSERT")
+      .or(row("X-By").getByText("INSERT, DELETE"))
+      .waitFor();
 
     // Together more than one query may answer.
     await query(`insert into net._http_response (id, status_code, content, created)

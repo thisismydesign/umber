@@ -25,7 +25,7 @@ macro_rules! files {
     };
 }
 
-const FILES: [(&str, &str, &str); 13] = files![
+const FILES: [(&str, &str, &str); 14] = files![
     "index.html": "text/html; charset=utf-8",
     "icon.svg": "image/svg+xml",
     "style.css": "text/css",
@@ -33,6 +33,7 @@ const FILES: [(&str, &str, &str); 13] = files![
     "api.js": "text/javascript",
     "dom.js": "text/javascript",
     "tables.js": "text/javascript",
+    "schema.js": "text/javascript",
     "sql.js": "text/javascript",
     "database.js": "text/javascript",
     "audit.js": "text/javascript",

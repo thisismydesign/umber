@@ -2,6 +2,7 @@
 
 import { get, run, server } from "./api.js";
 import { ask, button, field, h, isOpen, pager, say, shown, table, when } from "./dom.js";
+import { changeWebhook, newWebhook } from "./schema.js";
 
 const refresh = (again) => button("Refresh", () => again(), "quiet");
 const code = (text) => h("code", {}, shown(text));
@@ -151,8 +152,10 @@ export async function webhooks(_, again) {
       return "not JSON";
     }
   };
+  const tables = server.sql ? await get("/pg/tables?include_columns=false") : [];
   return [
     h("h1", {}, "Webhooks"),
+    tables.length > 0 && h("div", { className: "row" }, newWebhook(tables, again)),
     table(
       [
         ["Table", (hook) => `${hook.schema}.${hook.table}`],
@@ -161,6 +164,7 @@ export async function webhooks(_, again) {
         ["Asks", (hook) => code(`${hook.function_args[1]} ${hook.function_args[0]}`)],
         ["Headers", headers],
         ["", (hook) => hook.enabled_mode === "DISABLED" && h("small", {}, "off")],
+        ...(server.sql ? [["", (hook) => changeWebhook(hook, again)]] : []),
       ],
       hooks,
       "None. A trigger that calls supabase_functions.http_request is one.",

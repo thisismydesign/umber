@@ -2,6 +2,16 @@
 
 import { get, parse, read, request, server, written } from "./api.js";
 import { act, ask, button, field, h, say, select, shown, table } from "./dom.js";
+import {
+  dropColumn,
+  dropPolicy,
+  dropTable,
+  grants,
+  newColumn,
+  newPolicy,
+  newTable,
+  secure,
+} from "./schema.js";
 
 const KINDS = {
   tables: "table",
@@ -12,7 +22,7 @@ const KINDS = {
 const PAGE = 50;
 const link = (...parts) => `#/${["tables", ...parts].map(encodeURIComponent).join("/")}`;
 
-export async function tables([schema, name, tab = "rows"], again) {
+export async function tables([schema, name, tab = "rows"], again, go) {
   const lists = await Promise.all(
     Object.keys(KINDS).map((kind) => get(`/pg/${kind}?include_columns=false`)),
   );
@@ -33,6 +43,7 @@ export async function tables([schema, name, tab = "rows"], again) {
         onchange: (event) => (location.hash = link(event.target.value)),
       }),
     ),
+    server.sql && newTable(schema, go),
     here.map((each) =>
       h(
         "a",
@@ -53,14 +64,16 @@ export async function tables([schema, name, tab = "rows"], again) {
     h(
       "section",
       {},
-      chosen ? await one(chosen, tab, again) : h("p", { className: "empty" }, "Choose a table."),
+      chosen
+        ? await one(chosen, tab, again, go)
+        : h("p", { className: "empty" }, "Choose a table."),
     ),
   );
 }
 
 const TABS = { rows: rows, columns: columns, policies: policies, indexes: indexes };
 
-async function one({ kind, id, schema, name }, tab, again) {
+async function one({ kind, id, schema, name }, tab, again, go) {
   const subject = { ...(await get(`/pg/${kind}/${id}`)), kind };
   const tabs = Object.keys(TABS).filter(
     (each) => kind === "tables" || ["rows", "columns"].includes(each),
@@ -80,7 +93,7 @@ async function one({ kind, id, schema, name }, tab, again) {
       ),
     ),
     // What goes wrong with one table leaves the others within reach.
-    await (TABS[tab] ?? rows)(subject, again).catch((error) =>
+    await (TABS[tab] ?? rows)(subject, again, go).catch((error) =>
       h("p", { className: "bad", at: { role: "alert" } }, error.message),
     ),
   ];
@@ -88,8 +101,11 @@ async function one({ kind, id, schema, name }, tab, again) {
 
 const isKey = (subject, column) => subject.primary_keys?.some((key) => key.name === column.name);
 
-async function columns(subject) {
-  return table(
+/** Whether it can be changed here. */
+const canChange = (subject) => server.sql && subject.kind === "tables";
+
+async function columns(subject, again, go) {
+  const list = table(
     [
       ["Name", (column) => [column.name, isKey(subject, column) && h("small", {}, "key")]],
       [
@@ -108,13 +124,17 @@ async function columns(subject) {
       ],
       ["Check", (column) => column.check ?? ""],
       ["Comment", (column) => column.comment ?? ""],
+      ...(canChange(subject) ? [["", (column) => dropColumn(subject, column, again)]] : []),
     ],
     subject.columns,
     "No columns.",
   );
+  const change = [newColumn(subject, again), dropTable(subject, go)];
+  return [canChange(subject) && h("div", { className: "row" }, change), list];
 }
 
-async function policies({ schema, name, rls_enabled }) {
+async function policies(subject, again) {
+  const { schema, name, rls_enabled } = subject;
   const all = await get(`/pg/policies?included_schemas=${encodeURIComponent(schema)}`);
   return [
     h(
@@ -124,6 +144,8 @@ async function policies({ schema, name, rls_enabled }) {
         ? "Row security is on: a role sees and changes what a policy allows it, and nothing without one."
         : "Row security is off: a role that is granted this table sees and changes all of it.",
     ),
+    canChange(subject) &&
+      h("div", { className: "row" }, newPolicy(subject, again), secure(subject, again)),
     table(
       [
         ["Name", (policy) => policy.name],
@@ -132,10 +154,16 @@ async function policies({ schema, name, rls_enabled }) {
         ["Sees", (policy) => h("code", {}, policy.definition ?? "")],
         ["May write", (policy) => h("code", {}, policy.check ?? "")],
         ["Kind", (policy) => policy.action.toLowerCase()],
+        ...(canChange(subject) ? [["", (policy) => dropPolicy(subject, policy, again)]] : []),
       ],
       all.filter((policy) => policy.table === name),
       "No policies.",
     ),
+    canChange(subject) && [
+      h("h2", {}, "Granted"),
+      h("p", {}, "What a role may do at all. A new table is granted to nobody by itself."),
+      await grants(subject, again),
+    ],
   ];
 }
 

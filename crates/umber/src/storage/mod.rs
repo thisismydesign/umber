@@ -15,7 +15,7 @@ mod remote;
 mod render;
 mod resumable;
 mod robots;
-mod s3;
+pub mod s3;
 mod uploads;
 mod vectors;
 mod versions;

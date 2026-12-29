@@ -13,6 +13,7 @@ repository = "https://github.com/thisismydesign/umber"
 umber = { package = "umber-backend", path = "crates/umber" }
 umber-testing = { path = "crates/umber-testing" }
 aes = "0.9"
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 anyhow = "1"
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 axum = { version = "0.8", features = ["multipart"] }

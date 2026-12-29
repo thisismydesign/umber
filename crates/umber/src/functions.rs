@@ -4,6 +4,7 @@ mod directory;
 mod edge;
 mod gate;
 mod native;
+mod sealed;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

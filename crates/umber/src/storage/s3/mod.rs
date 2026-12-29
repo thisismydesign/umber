@@ -6,7 +6,7 @@
 pub mod contents;
 mod form;
 mod parts;
-pub(super) mod signature;
+pub mod signature;
 pub mod xml;
 
 use std::sync::Arc;

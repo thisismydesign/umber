@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use super::sealed::{SEALED, opened};
 use crate::config::ConfigError;
 
 /// Edge Functions as they are, each run by Deno in a process of its own while somebody uses it.
@@ -20,6 +21,8 @@ pub struct EdgeFunctions {
     /// What functions find in their environment beside what this server puts there.
     pub(crate) secrets: BTreeMap<String, String>,
     pub(crate) functions: BTreeMap<String, EdgeFunction>,
+    /// Whether each request gets a process of its own.
+    pub(crate) oneshot: bool,
     /// How long one may take until it listens, which includes fetching what it imports.
     pub start_timeout: Duration,
     /// How long one may take until it answers.
@@ -47,6 +50,8 @@ pub(crate) enum Imports {
     /// A `deno.json`.
     Config(PathBuf),
     Map(PathBuf),
+    /// A `package.json`, which Deno finds by itself.
+    Package(PathBuf),
 }
 
 #[derive(Default, Deserialize)]
@@ -135,9 +140,6 @@ impl EdgeFunctions {
             Err(e) => return Err(misread(&e)),
         };
         let runtime = settings.edge_runtime;
-        if runtime.policy == Some(Policy::Oneshot) {
-            return Err(misread(&"edge_runtime.policy: oneshot is not supported by Umber"));
-        }
         if runtime.deno_version.is_some_and(|version| version.as_integer() != Some(2)) {
             return Err(misread(&"edge_runtime.deno_version: Umber supports 2 alone"));
         }
@@ -173,11 +175,15 @@ impl EdgeFunctions {
                 }
                 None => value.to_owned(),
             };
-            // What `dotenvx` seals, whose key is not here.
-            if value.starts_with("encrypted:") {
-                let problem = "encrypted secrets are not supported by Umber";
-                return Err(misread(&format!("edge_runtime.secrets.{name}: {problem}")));
-            }
+            let value = match value.strip_prefix(SEALED) {
+                Some(sealed) => variable("DOTENV_PRIVATE_KEY")
+                    .and_then(|keys| opened(sealed, &keys))
+                    .ok_or_else(|| {
+                        let problem = "DOTENV_PRIVATE_KEY does not open it";
+                        misread(&format!("edge_runtime.secrets.{name}: {problem}"))
+                    })?,
+                None => value,
+            };
             secrets.insert(name.to_uppercase(), value);
         }
         leave_out_ours(&mut secrets);
@@ -191,6 +197,7 @@ impl EdgeFunctions {
             npm_cache,
             secrets,
             functions,
+            oneshot: runtime.policy == Some(Policy::Oneshot),
             start_timeout: Duration::from_secs(60),
             request_timeout: Duration::from_secs(150),
             idle_timeout: Duration::from_secs(60),
@@ -218,17 +225,19 @@ impl Settings {
                 return Err(format!("static_files outside the functions' directory: {files}"));
             }
         }
+        let beside = entrypoint.parent().unwrap_or(directory);
         // The last is what the CLI used before functions had their own.
-        let found =
-            [own.join("deno.json"), own.join("deno.jsonc"), directory.join("import_map.json")];
-        let own_config = found[..2].iter().any(|path| path.exists());
-        if self.import_map == Path::new("") && !own_config {
-            let mut others = ["import_map.json", "package.json"].into_iter();
-            if let Some(other) = others.find(|other| own.join(other).exists()) {
-                return Err(format!(
-                    "{other} of its own is not supported by Umber: want a deno.json, or import_map here"
-                ));
-            }
+        let found = [
+            beside.join("deno.json"),
+            beside.join("deno.jsonc"),
+            own.join("deno.json"),
+            own.join("deno.jsonc"),
+            beside.join("package.json"),
+            directory.join("import_map.json"),
+        ];
+        let is_plain = !found[..5].iter().any(|path| path.exists());
+        if self.import_map == Path::new("") && is_plain && own.join("import_map.json").exists() {
+            return Err("import_map.json of its own has to be named by import_map".into());
         }
         let imports = match given(self.import_map) {
             Some(path) if !path.exists() => {
@@ -239,10 +248,11 @@ impl Settings {
         };
         let imports = match imports {
             None => Imports::None,
-            Some(path) if path.file_stem().is_some_and(|stem| stem == "deno") => {
-                Imports::Config(path)
-            }
-            Some(path) => Imports::Map(path),
+            Some(path) => match path.file_stem().and_then(|stem| stem.to_str()) {
+                Some("deno") => Imports::Config(path),
+                Some("package") => Imports::Package(path),
+                _ => Imports::Map(path),
+            },
         };
         Ok(EdgeFunction {
             secrets: BTreeMap::new(),

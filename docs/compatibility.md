@@ -148,8 +148,8 @@ A `supabase/functions` directory runs as it is, on a Deno beside this server; Ed
 | --- | --- |
 | `Deno.serve`, `serve` of the standard library, `export default { fetch }`, `node:http` and what builds on it, such as Express | yes |
 | Any other way to listen, such as `node:net`, on every address | refused |
-| `config.toml`: `enabled`, `verify_jwt`, `import_map`, `entrypoint`, `static_files`; `[edge_runtime]`: `enabled`, `secrets`. Other keys of either are refused, as are `policy = "oneshot"`, Deno 1, `encrypted:` secrets, and an `import_map.json` or `package.json` of a function's own that nothing names | yes |
-| `deno.json`, `deno.lock`, `import_map.json`, `_shared`; imports from npm, JSR and URLs | yes |
+| `config.toml`: `enabled`, `verify_jwt`, `import_map`, `entrypoint`, `static_files`; `[edge_runtime]`: `enabled`, `policy`, `secrets`, also those that dotenvx has sealed. Other keys of either are refused, as are Deno 1 and an `import_map.json` of a function's own that nothing names | yes |
+| `deno.json`, `deno.lock`, `package.json`, `import_map.json`, `_shared`; imports from npm, JSR and URLs | yes |
 | The variables Supabase sets, and secrets from an env file, for all or in a function's own directory | yes |
 | Streaming, WebSockets, `EdgeRuntime.waitUntil`, `beforeunload` | yes |
 | `Supabase.ai` | refused |

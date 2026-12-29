@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
   BACKEND,
@@ -102,6 +104,22 @@ describe("Edge Functions", { skip: BACKEND === "external" }, () => {
   test("may be written for Node, with packages that read their own files", async () => {
     assert.deepEqual((await call("express/echo", { json: { a: 1 } })).body, { sent: { a: 1 } });
     assert.match((await call("express/pdf")).text, /^%PDF-/);
+  });
+
+  test("have their own packages, which a package.json names", async () => {
+    const packages = join(import.meta.dirname, "../supabase/functions/packed/node_modules");
+    const files = {
+      "package.json": `{ "name": "greeting", "version": "1.0.0", "main": "index.js", "types": "index.d.ts" }`,
+      "index.js": `exports.greeting = "packed";`,
+      "index.d.ts": "export const greeting: string;",
+    };
+    await mkdir(join(packages, "greeting"), { recursive: true });
+    for (const [name, text] of Object.entries(files)) {
+      await writeFile(join(packages, "greeting", name), text);
+    }
+    const { status, body } = await call("packed", { key: PUBLISHABLE_KEY });
+    await rm(packages, { recursive: true });
+    assert.deepEqual([status, body], [200, "packed"]);
   });
 
   test("answer other sites themselves, but for the preflight", async () => {

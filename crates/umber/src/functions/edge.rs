@@ -325,6 +325,12 @@ impl Worker {
 
     /// Joins the running process, or starts one. None when it will not run.
     async fn enter(&self, arrived: Instant) -> Option<Visit> {
+        let refused = |problem| {
+            tracing::error!(function = self.name, problem, "function did not start");
+        };
+        if self.shared.settings.oneshot {
+            return self.start().await.map_err(refused).ok();
+        }
         let mut slot = self.slot.lock().await;
         if let Some(visit) = slot.process.clone().and_then(Process::visit) {
             return Some(visit);
@@ -339,7 +345,7 @@ impl Worker {
                 Some(visit)
             }
             Err(problem) => {
-                tracing::error!(function = self.name, problem, "function did not start");
+                refused(problem);
                 slot.failed = Some(Instant::now());
                 None
             }
@@ -403,8 +409,14 @@ impl Worker {
             path.to_string_lossy().replace(',', ",,")
         });
         let bootstrap = format!("data:text/javascript;base64,{}", STANDARD.encode(BOOTSTRAP));
+        let own_packages = match imports {
+            Imports::Package(path) => path.with_file_name("node_modules").is_dir(),
+            _ => false,
+        };
+        let packages = if own_packages { "manual" } else { "none" };
+        let packages = format!("--node-modules-dir={packages}");
         let mut command = Command::new(&self.shared.settings.deno);
-        command.args(["run", "--quiet", "--no-prompt", "--node-modules-dir=none"]);
+        command.args(["run", "--quiet", "--no-prompt", &packages]);
         command.args(["--allow-net", "--allow-env", "--allow-import"]);
         // Behind what the bootstrap does for every way to listen it knows: nothing listens on every address.
         command.arg("--deny-net=0.0.0.0,[::]");
@@ -417,7 +429,9 @@ impl Worker {
         command.arg("--v8-flags=--max-old-space-size=256");
         let lock = match imports {
             Imports::None => None,
-            Imports::Config(path) | Imports::Map(path) => Some(path.with_file_name("deno.lock")),
+            Imports::Config(path) | Imports::Map(path) | Imports::Package(path) => {
+                Some(path.with_file_name("deno.lock"))
+            }
         };
         match lock.filter(|lock| lock.exists()) {
             Some(lock) => command.arg("--frozen").arg("--lock").arg(lock),
@@ -428,6 +442,7 @@ impl Worker {
             Imports::None => command.arg("--no-config"),
             Imports::Config(path) => command.arg("--config").arg(path),
             Imports::Map(path) => command.arg("--no-config").arg("--import-map").arg(path),
+            Imports::Package(_) => &mut command,
         };
         command.arg("--preload").arg(bootstrap).arg(entrypoint);
         command
@@ -483,9 +498,13 @@ async fn keep(
 /// Waits for a process to be of no more use, and then for as long as it may take to finish.
 async fn retire(shared: &Shared, process: &Process, stdin: &Mutex<ChildStdin>) {
     let mut visitors = process.visitors.subscribe();
+    let kept = match shared.settings.oneshot {
+        true => Duration::ZERO,
+        false => shared.settings.idle_timeout,
+    };
     tokio::select! {
         // What it does in the background has had its time.
-        () = until_idle(process, shared.settings.idle_timeout) => process.unwanted.cancel(),
+        () = until_idle(process, kept) => process.unwanted.cancel(),
         _ = visitors.wait_for(|visitors| visitors.closed) => {}
         () = process.unwanted.cancelled() => {}
         () = shared.stopping.cancelled() => {}

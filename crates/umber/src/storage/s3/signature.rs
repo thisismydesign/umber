@@ -71,7 +71,7 @@ pub fn from_hex(text: &str) -> Option<Vec<u8>> {
     whole.then(|| bytes.map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok()).collect())?
 }
 
-fn mac(key: &[u8], text: &[u8]) -> Hmac<Sha256> {
+pub fn mac(key: &[u8], text: &[u8]) -> Hmac<Sha256> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any length will do");
     mac.update(text);
     mac

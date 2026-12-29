@@ -243,6 +243,22 @@ async fn keeps_one_process_while_somebody_calls() {
 }
 
 #[tokio::test]
+async fn starts_a_process_for_each_request_if_told_to() {
+    let policy = ("config.toml", "[edge_runtime]\npolicy = 'oneshot'");
+    let project = project(&[
+        ("functions/worker/index.ts", WORKER),
+        ("functions/broken/index.ts", "const x: = ;"),
+        policy,
+    ]);
+    let app = app(&project, |_| {}).await;
+    let (one, other) = tokio::join!(call(&app, "worker"), call(&app, "worker"));
+    assert_ne!(text(&one), text(&other));
+    assert_eq!(text(&call(&app, "worker/stream").await), "begun, going on, done");
+    assert_eq!(refusal(&call(&app, "broken").await), (503, "BOOT_ERROR".to_owned()));
+    umber_testing::until(async || running(&project) == 0).await;
+}
+
+#[tokio::test]
 async fn replaces_a_process_that_crashed_or_hangs() {
     let project = project(&[("functions/worker/index.ts", WORKER)]);
     let app = app(&project, |edge| edge.request_timeout = Duration::from_secs(4)).await;
@@ -592,22 +608,44 @@ async fn resolves_imports_as_configured() {
         ("functions/import_map.json", map),
         ("elsewhere/main.ts", uses),
         (
+            "functions/packed/index.ts",
+            "import { it } from '#it'; Deno.serve(() => new Response(it));",
+        ),
+        ("functions/packed/it.ts", "export const it = 'found';"),
+        ("functions/filled/index.ts", uses),
+        ("functions/filled/package.json", r#"{ "dependencies": { "it": "1.0.0" } }"#),
+        (
+            "functions/filled/node_modules/it/package.json",
+            r#"{ "name": "it", "version": "1.0.0", "main": "it.js" }"#,
+        ),
+        ("functions/filled/node_modules/it/it.js", "exports.it = 'found';"),
+        ("functions/packed/package.json", r##"{ "imports": { "#it": "./it.ts" } }"##),
+        (
             "config.toml",
             "[functions.away]\nentrypoint = './elsewhere/main.ts'\nimport_map = './functions/import_map.json'",
         ),
     ]);
     let app = app(&project, |_| {}).await;
-    for name in ["own", "shared", "away"] {
+    for name in ["own", "shared", "away", "packed", "filled"] {
         assert_eq!(text(&call(&app, name).await), "found", "{name}");
     }
 }
+
+/// By dotenvx, for whoever has this key.
+const OPENS: &str = "a6c3d6a55c4e270fd18e4513950ae45377312822f77f02291745f37e7c6a8e1a";
+const SEALED: &str = "[edge_runtime.secrets]
+A = 'encrypted:BFqoCxMsURrla/Gy8kpzlbbAOwQJvL8MmoElTRlAnH6KTAiZvUOhcW8ktp/hJU6dFq2YW9a+rPBb3bVIR6Wj+HBGNDQWPmuMfNHK6xQEHpRgO8sOhuh6LFMblcyZlS4F22+DfxJuddeGyIR82g=='";
 
 #[test]
 fn reads_the_configuration() {
     let read = |files: &[(&str, &str)], deno: &str, env_file: Option<&str>| {
         let project = project(files);
         let env_file = env_file.map(|name| project.path().join(name));
-        let variable = |name: &str| (name == "KNOWN").then(|| "value".to_owned());
+        let variable = |name: &str| match name {
+            "KNOWN" => Some("value".to_owned()),
+            "DOTENV_PRIVATE_KEY" => Some(OPENS.to_owned()),
+            _ => None,
+        };
         let directory = project.path().join("functions");
         EdgeFunctions::read(Path::new(deno), &directory, env_file.as_deref(), variable)
             .map(drop)
@@ -620,6 +658,7 @@ fn reads_the_configuration() {
         "[functions.a]\nenabled = false",
         "[functions.a]\nstatic_files = ['./functions/a/*.html', 'functions/b/../c']",
         "[edge_runtime.secrets]\nA = 'env(KNOWN)'",
+        SEALED,
         "[functions.gone]\nenabled = false\n[api]\nport = 1",
         "[edge_runtime]\nenabled = false\n[functions.gone]",
     ] {
@@ -634,9 +673,8 @@ fn reads_the_configuration() {
         ("[edge_runtime.secrets]\nA = 'env(UNKNOWN)'", "UNKNOWN is not set"),
         (
             "[edge_runtime.secrets]\nA = 'encrypted:x'",
-            "secrets.A: encrypted secrets are not supported",
+            "secrets.A: DOTENV_PRIVATE_KEY does not open it",
         ),
-        ("[edge_runtime]\npolicy = 'oneshot'", "policy: oneshot is not supported"),
         ("[edge_runtime]\ndeno_version = 1", "deno_version: Umber supports 2 alone"),
         ("[edge_runtime]\nmemory = 5", "unknown field `memory`"),
     ] {
@@ -649,12 +687,11 @@ fn reads_the_configuration() {
         let named = error.contains("line 2: ") || error.contains("secrets.A is not text");
         assert!(named && !error.contains("topsecret") && !error.contains("77345"), "{error}");
     }
-    for other in ["import_map.json", "package.json"] {
-        let own = format!("functions/a/{other}");
-        let error = read(&[function, (&own, "{}")], &deno, None).unwrap_err();
-        assert!(error.contains(&format!("functions.a: {other} of its own")), "{error}");
-        let files = [function, (&own, "{}"), ("functions/a/deno.json", "{}")];
-        assert_eq!(read(&files, &deno, None), Ok(()), "{other}");
+    let own = ("functions/a/import_map.json", "{}");
+    let error = read(&[function, own], &deno, None).unwrap_err();
+    assert!(error.contains("functions.a: import_map.json of its own"), "{error}");
+    for other in ["functions/a/deno.json", "functions/a/package.json"] {
+        assert_eq!(read(&[function, own, (other, "{}")], &deno, None), Ok(()), "{other}");
     }
     let error = read(&[function, ("config.toml/x", "")], &deno, None).unwrap_err();
     assert!(error.contains("config.toml: "), "{error}");

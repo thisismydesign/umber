@@ -196,9 +196,9 @@ impl Peers {
             listener.eager_reconnect(false);
             listener.listen(&self.channel).await?;
             // What the last connection still had to say would come after what this one says.
-            let (process, since) = self.session.take().unzip();
+            let (process, since) = self.session.clone().unzip();
             let last = "select count(pg_terminate_backend(pid, 1000)) from pg_stat_activity
-                        where pid = $1 and backend_start::text = $2";
+                        where pid = $1 and backend_start::text = $2 and pid <> pg_backend_pid()";
             sqlx::query(last).bind(process).bind(since).execute(&mut listener).await?;
             let this = "select pid, backend_start::text from pg_stat_activity
                         where pid = pg_backend_pid()";

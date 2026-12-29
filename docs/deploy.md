@@ -436,7 +436,7 @@ Any number of servers may use one database, behind whatever spreads requests ove
 Channels are shared by notifications of the database, over one more connection for each server:
 
 - Every server hears of everything, so more servers hold more clients, but do not carry more messages. It adds a trip to the database and back before a message reaches the clients of another server.
-- Who loses the database is told of no broadcasts from other servers meanwhile; who is present is told anew. A server that crashed is noticed after 20 seconds, and until then its clients count as present.
+- Who loses the database is told of no broadcasts from other servers meanwhile, nor they of its own; who is present is told anew. A server that crashed is noticed after 20 seconds, and until then its clients count as present.
 - The channel's name comes from the project's secret. Anybody who may log in to the database can listen to and speak on a channel they know the name of, private topics too. A superuser can find it out, a member of `pg_monitor` or `pg_read_all_stats`, and who reads a log of PostgreSQL's statements.
 
 ## Keys

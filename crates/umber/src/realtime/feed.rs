@@ -129,9 +129,9 @@ impl Feed {
         // A new connection would not hold the lock.
         listener.eager_reconnect(false);
         answered(listener.listen(CHANNEL)).await?;
-        let (process, since) = position.session.take().unzip();
+        let (process, since) = position.session.clone().unzip();
         let last = "select count(pg_terminate_backend(pid)) from pg_stat_activity
-                    where pid = $1 and backend_start::text = $2";
+                    where pid = $1 and backend_start::text = $2 and pid <> pg_backend_pid()";
         let last = sqlx::query(last).bind(process).bind(since).execute(&mut listener);
         answered(last).await?;
         let this =

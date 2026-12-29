@@ -120,8 +120,9 @@ fn prepares_a_database_and_serves_it_until_told_to_stop() {
     assert!(types(&["typescript"]).contains("\n  \"public\": {"));
     let swift = types(&["swift", "--swift-access-control", "public", "-s", "auth"]);
     assert!(swift.contains("\npublic enum AuthSchema {"));
-    let named = types(&["typescript", "--schema", "storage, auth"]);
-    assert!(named.contains("\"storage\": {") && !named.contains("\n  \"public\": {"));
+    let named = types(&["typescript", "--schema", "storage, net", "--schema", "auth"]);
+    assert!(["storage", "auth"].iter().all(|each| named.contains(&format!("\"{each}\": {{"))));
+    assert!(!named.contains("\n  \"public\": {"));
 
     let mut serving = umber(&["serve"]);
     serving.envs(urls).envs(SECRETS).env("UMBER_SHUTDOWN_GRACE", "1").stdout(Stdio::piped());

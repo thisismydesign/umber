@@ -1478,6 +1478,8 @@ isOneToOne: false
           CompositeTypes: {
             "Odd, {type}": {
                         "a": number | null,"b c": unknown
+                      },"vector": {
+                        "x": number | null
                       }
           }
         }

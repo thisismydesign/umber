@@ -89,10 +89,10 @@ async fn prepare(directory: Option<PathBuf>) -> Result<()> {
 
 async fn describe(language: &str, options: &[&str]) -> Result<()> {
     let mut language = Language::named(language).context(USAGE)?;
-    let mut schemas = None;
+    let mut schemas = vec![];
     for option in options.chunks(2) {
         match *option {
-            ["--schema" | "-s", names] => schemas = Some(names.to_owned()),
+            ["--schema" | "-s", names] => schemas.push(names.to_owned()),
             ["--swift-access-control", control] => {
                 language = language.with_access(control).map_err(|problem| anyhow!(problem))?;
             }
@@ -100,9 +100,10 @@ async fn describe(language: &str, options: &[&str]) -> Result<()> {
         }
     }
     let admin = std::env::var("ADMIN_DATABASE_URL").context("ADMIN_DATABASE_URL is required")?;
-    let schemas = schemas.or_else(|| std::env::var("UMBER_SCHEMAS").ok());
-    let schemas = schemas.unwrap_or_else(|| "public".into());
-    let schemas: Vec<_> = schemas.split(',').map(|each| each.trim().to_owned()).collect();
+    if schemas.is_empty() {
+        schemas.push(std::env::var("UMBER_SCHEMAS").unwrap_or_else(|_| "public".into()));
+    }
+    let schemas: Vec<_> = schemas.join(",").split(',').map(|each| each.trim().to_owned()).collect();
     print!("{}", umber::types(&admin, language, &schemas).await?);
     Ok(())
 }

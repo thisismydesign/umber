@@ -94,7 +94,7 @@ At `/graphql/v1` and as `rpc/graphql`, the schema [pg_graphql](https://supabase.
 
 | | |
 | --- | --- |
-| `gen types` for TypeScript, Go, Python and Swift, with `--schema` and `--swift-access-control`: what the CLI writes, to the byte | yes |
+| `gen types` for TypeScript, Go and Python as the CLI writes them, and for Swift as postgres-meta does, to the byte; with `--schema` and `--swift-access-control` | yes |
 | Types for Dart | through the CLI, with `--db-url` |
 | Schemas, tables, columns, views, materialized views, foreign tables, functions, indexes, types, triggers, policies, publications, extensions, roles, table and column privileges, settings, version | yes |
 | Creating, changing and dropping them where postgres-meta does, granting and revoking | yes |
@@ -256,7 +256,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - Some GraphQL refusals are worded differently, such as those about a bad token or a wrong comment directive.
 - `graphql_public.graphql` within SQL answers with an error that says where GraphQL is: at `/graphql/v1`.
 - Types are those the CLI writes, also at `/pg/generators/`: TypeScript is not formatted, and with columns of views that cannot be null as such, which postgres-meta 0.100.0 does not do. Names beyond ASCII may come in another order.
-- Swift is what postgres-meta writes, for supabase-swift 2. The CLI leaves it to `supabase-typegen`, which comes with supabase-swift 3 and can read this database through `--db-url`.
+- Swift is what postgres-meta writes, for supabase-swift 2. The CLI leaves it to `supabase-typegen`, which comes with supabase-swift 3 and can read this database through `--db-url`. A type of your own that is called `record` or `decimal` is told as itself.
 - Without a login of its own `/pg` leaves out schemas, tables and columns that `service_role` may not use. It still tells of functions with their source, views, policies and indexes, since PostgreSQL's catalog is open to every role.
 - `limit=0` gives an empty list at `/pg`; postgres-meta gives some lists whole, tables among them.
 - `/pg/indexes` has every index with its own definition; postgres-meta leaves most out and mixes up those of one name. Triggers on `TRUNCATE` are there too. A foreign table that does not exist is `404`.
@@ -348,7 +348,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
   - A type in a schema of which `service_role` has no `usage` is told as text. When a table with row security is in such a schema, or its key of such a type, clients are told of each change that they may have missed one.
   - As in the reference: policies are asked about the row as it is by then, so a row that is gone again is told to nobody, and an earlier state of one that has become visible is told. Every subscriber hears the key of a deleted row; a filter is applied to all that was known of it, so with `replica identity full` somebody can find out by filters what a deleted row held. `truncate` is not told.
 - Policies see `request.headers` empty.
-- Broadcasts over HTTP are kept in `realtime.messages` where that is asked for and allowed. Those over a socket are not, though the reference would where a policy allows it: both take a setting of its project, off by default. `log_level` on the socket's address changes nothing.
+- Broadcasts over HTTP are kept in `realtime.messages` where that is asked for and allowed. Those over a socket are not, though the reference would where a policy allows it: both take a setting of its project, off by default. One is measured again as PostgreSQL writes it, with a space after each comma, and past `UMBER_REALTIME_MAX_MESSAGE_SIZE` not replayed. A policy that fails is a no; the reference answers `422` over HTTP. `log_level` on the socket's address changes nothing.
 - An Edge Function has a process, not an isolate: requests share its memory while it runs, and 256 MB of heap.
 - Its files are real. It reads the functions' directory and writes only where `Deno.makeTempFile` does; `/tmp/name` is refused.
 - It may not run programs or load libraries. Supabase words that refusal differently, and stops `Deno.env.set`, which works here.

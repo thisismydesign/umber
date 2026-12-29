@@ -826,4 +826,10 @@ internal enum PublicSchema {
       case BC = "b c"
     }
   }
+  internal struct Vector: Codable, Hashable, Sendable {
+    internal let X: AnyJSON
+    internal enum CodingKeys: String, CodingKey {
+      case X = "x"
+    }
+  }
 }

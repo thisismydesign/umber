@@ -477,3 +477,7 @@ type PublicOddType struct {
   A  interface{} `json:"a"`
   BC interface{} `json:"b c"`
 }
+
+type PublicVector struct {
+  X interface{} `json:"x"`
+}

@@ -143,19 +143,19 @@ class PublicRare(BaseModel):
     id: int = Field(alias="id")
     loud: Optional[PublicLoud] = Field(alias="loud")
     odd: Optional[List[Any]] = Field(alias="odd")
-    v: Optional[str] = Field(alias="v")
+    v: Optional[list[Any]] = Field(alias="v")
 
 class PublicRareInsert(TypedDict):
     id: Annotated[int, Field(alias="id")]
     loud: NotRequired[Annotated[Optional[PublicLoud], Field(alias="loud")]]
     odd: NotRequired[Annotated[Optional[List[Any]], Field(alias="odd")]]
-    v: NotRequired[Annotated[Optional[str], Field(alias="v")]]
+    v: NotRequired[Annotated[Optional[list[Any]], Field(alias="v")]]
 
 class PublicRareUpdate(TypedDict):
     id: NotRequired[Annotated[int, Field(alias="id")]]
     loud: NotRequired[Annotated[Optional[PublicLoud], Field(alias="loud")]]
     odd: NotRequired[Annotated[Optional[List[Any]], Field(alias="odd")]]
-    v: NotRequired[Annotated[Optional[str], Field(alias="v")]]
+    v: NotRequired[Annotated[Optional[list[Any]], Field(alias="v")]]
 
 class PublicRefs(BaseModel):
     id: int = Field(alias="id")
@@ -432,3 +432,6 @@ class PublicM1(BaseModel):
 class PublicOddType(BaseModel):
     a: Optional[int] = Field(alias="a")
     b_c: Optional[PublicFirm] = Field(alias="b c")
+
+class PublicVector(BaseModel):
+    x: Optional[float] = Field(alias="x")

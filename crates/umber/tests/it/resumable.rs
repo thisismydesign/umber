@@ -473,6 +473,50 @@ async fn follows_a_signed_link() {
 }
 
 #[tokio::test]
+async fn hears_at_the_end_how_long_a_file_is() {
+    let app = App::start().await;
+    let limited = |config: &mut Config| config.file_size_limit = 9;
+    let server = Server::on(&app, limited);
+    let key = ("apikey", SECRET_KEY);
+    let begin = async |name| {
+        let about = said(&[("bucketName", "open"), ("objectName", name)]);
+        let headers = [key, ("upload-metadata", &*about), ("upload-defer-length", "1")];
+        let made = server.ask("POST", RESUMABLE, &headers, "").await;
+        assert_eq!(made.status, StatusCode::CREATED);
+        made.header("location").to_owned()
+    };
+    let piece = async |server: &Server, place: &str, offset: &str, length: &str, body: &str| {
+        let contents = ("content-type", "application/offset+octet-stream");
+        let mut headers = vec![key, contents, ("upload-offset", offset)];
+        headers.extend((!length.is_empty()).then_some(("upload-length", length)));
+        server.ask("PATCH", place, &headers, body.to_owned()).await
+    };
+    let place = begin("a").await;
+    assert_eq!(piece(&server, &place, "0", "", "one ").await.header("upload-offset"), "4");
+    let head = server.ask("HEAD", &place, &[key], "").await;
+    assert_eq!((head.header("upload-offset"), head.header("upload-defer-length")), ("4", "1"));
+    assert_eq!(head.header("upload-length"), "");
+    for (length, body, expected) in [
+        ("3", "", (400, "Invalid upload-length")),
+        ("10", "", (413, "Maximum size exceeded")),
+        ("", "more than fits", (413, "Maximum size exceeded")),
+    ] {
+        assert_eq!(refusal(&piece(&server, &place, "4", length, body).await), expected);
+    }
+    // Said in vain once, it still holds, after a restart too.
+    assert_eq!(piece(&server, &place, "4", "7", "").await.header("upload-offset"), "4");
+    let server = Server::on(&app, limited);
+    let head = server.ask("HEAD", &place, &[key], "").await;
+    assert_eq!((head.header("upload-length"), head.header("upload-defer-length")), ("7", ""));
+    let other = piece(&server, &place, "4", "8", "two").await;
+    assert_eq!(refusal(&other), (400, "Invalid upload-length"));
+    let done = piece(&server, &place, "4", "7", "two").await;
+    assert_eq!((done.header("upload-offset"), done.header("tus-complete")), ("7", "1"));
+    let read = app.call("GET", "/storage/v1/object/open/a").key(SECRET_KEY).send().await;
+    assert_eq!(read.bytes, b"one two");
+}
+
+#[tokio::test]
 async fn speaks_the_protocol() {
     let app = App::start().await;
     let server = Server::on(&app, |config| config.file_size_limit = 9);
@@ -481,7 +525,7 @@ async fn speaks_the_protocol() {
     let known = ("upload-metadata", &*about);
     let long = format!("a {}", "A".repeat(16 * 1024));
     for (headers, expected) in [
-        (vec![known], (400, "Upload-Length header required")),
+        (vec![known], (400, "Upload-Length or Upload-Defer-Length header required")),
         (vec![known, ("upload-length", "x")], (400, "Invalid upload-length")),
         (vec![("upload-length", "1")], (400, "Metadata header is required")),
         (
@@ -498,9 +542,10 @@ async fn speaks_the_protocol() {
         ),
         (vec![("upload-length", "1"), ("upload-metadata", "a")], (400, "Bucket name invalid")),
         (vec![known, ("upload-length", "10")], (413, "Maximum size exceeded")),
+        (vec![known, ("upload-defer-length", "2")], (400, "Invalid upload-defer-length")),
         (
-            vec![known, ("upload-defer-length", "1")],
-            (501, "An upload of unknown length is not supported by Umber"),
+            vec![known, ("upload-length", "1"), ("upload-defer-length", "1")],
+            (400, "Upload-Length or Upload-Defer-Length header required"),
         ),
         (
             vec![known, ("upload-concat", "partial")],

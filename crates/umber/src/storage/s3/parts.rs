@@ -117,7 +117,7 @@ impl Storage {
             bucket: bucket.into(),
             name: name.into(),
             // Nobody knows yet; where there is no room at all, that is too much.
-            length: 1,
+            length: Some(1),
             pool,
             who,
             since: Utc::now().timestamp(),

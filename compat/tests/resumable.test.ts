@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { before, describe, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { Upload, type UploadOptions } from "tus-js-client";
@@ -19,7 +20,7 @@ const contents = (size: number) => Buffer.from(Uint8Array.from({ length: size },
 const anyName = () => `resumable/${randomUUID()}.txt`;
 
 /** Sends a file as Supabase's guide has it, and stops after `until` pieces. */
-function send(file: Buffer, options: UploadOptions, until = Infinity) {
+function send(file: Buffer | Readable, options: UploadOptions, until = Infinity) {
   let pieces = 0;
   return new Promise<Upload>((done, failed) => {
     const upload = new Upload(file, {
@@ -84,6 +85,30 @@ const piece = (url: string, offset: number, body: string, headers = {}) =>
   );
 
 describe("resumable uploads", () => {
+  test("say at the end how long they are", async () => {
+    const name = anyName();
+    const file = contents(7 * MIB + 5);
+    const more = { ...secret, metadata: open(name), uploadLengthDeferred: true };
+    await send(Readable.from([file]), more);
+    assert.deepEqual(await read(name), file);
+
+    const about = { "Upload-Metadata": metadata(open(anyName())), "Upload-Defer-Length": "1" };
+    const made = await tus("POST", RESUMABLE, about);
+    assert.equal(made.status, 201);
+    const url = made.headers.get("location")!;
+    assert.equal((await piece(url, 0, "one ")).headers.get("upload-offset"), "4");
+    const head = await tus("HEAD", url, {});
+    assert.deepEqual(
+      ["upload-offset", "upload-defer-length", "upload-length"].map((it) => head.headers.get(it)),
+      ["4", "1", null],
+    );
+    assert.equal((await piece(url, 4, "", { "Upload-Length": "3" })).status, 400);
+    const done = await piece(url, 4, "two", { "Upload-Length": "7" });
+    assert.deepEqual([done.status, done.headers.get("tus-complete")], [204, "1"]);
+    const both = { ...about, "Upload-Length": "1" };
+    assert.equal((await tus("POST", RESUMABLE, both)).status, 400);
+  });
+
   test("send a large file in pieces, stop, and go on", async () => {
     const file = contents(13 * MIB + 5);
     const name = anyName();
@@ -237,7 +262,10 @@ describe("resumable uploads", () => {
     const said = async (answer: Response) => [answer.status, (await answer.text()).trim()];
     const { headers } = await fetch(RESUMABLE, { method: "OPTIONS" });
     assert.equal(headers.get("tus-version"), "1.0.0");
-    assert.match(headers.get("tus-extension")!, /creation,creation-with-upload/);
+    assert.match(
+      headers.get("tus-extension")!,
+      /creation,creation-with-upload,creation-defer-length/,
+    );
     const without = { "Upload-Metadata": metadata(open(anyName())) };
     const cases: [Promise<Response>, number, string][] = [
       [tus("POST", RESUMABLE, { "Upload-Length": "1" }), 400, "Metadata header is required"],
@@ -271,7 +299,6 @@ test("resumable uploads end, and name what they leave out", { skip: onSupabase }
   const left = Date.parse(made.headers.get("upload-expires")!) - Date.now();
   assert.ok(left > 23 * 3600e3 && left <= 24 * 3600e3);
   const about = { "Upload-Metadata": metadata(open(anyName())) };
-  for (const header of ["Upload-Defer-Length", "Upload-Concat"]) {
-    assert.equal((await tus("POST", RESUMABLE, { ...about, [header]: "1" })).status, 501);
-  }
+  const partial = { ...about, "Upload-Length": "1", "Upload-Concat": "partial" };
+  assert.equal((await tus("POST", RESUMABLE, partial)).status, 501);
 });

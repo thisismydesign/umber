@@ -117,7 +117,7 @@ A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead o
 | List with folders, search, sort and pages; info; copy; move; remove | yes |
 | MIME types and size limits, per bucket and server | yes |
 | Image transformation of JPEG, PNG, WebP and GIF: size, `resize`, `quality`, `format`, AVIF among them, `gravity` with its offsets, WebP by `Accept`, signed | yes |
-| Resumable uploads, as `tus-js-client` and Uppy send them, with a session, a key or a signed upload link | yes |
+| Resumable uploads, as `tus-js-client` and Uppy send them, of a length known or not, with a session, a key or a signed upload link | yes |
 | `listV2`: pages by cursor, folders, order; `exactMatch` in both listings | yes |
 | Buckets that keep versions: reading, listing, copying, moving, signing and removing them, delete markers, suspending | yes |
 | Lifecycles that remove old versions, here and with S3 | yes; carried out once an hour |
@@ -125,7 +125,7 @@ A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead o
 | `purgeCache`, `purgeBucketCache` | with `UMBER_CDN_PURGE_URL` |
 | S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts | yes |
 | S3's versions, tags, ACLs, encryption, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts, checksums other than MD5 in `Content-MD5`, CRC32, CRC32C, CRC64NVME, SHA1 and SHA256 | `501` |
-| Resumable uploads of unknown length or put together from parts, analytics and vector buckets | `501` |
+| Resumable uploads put together from several, analytics and vector buckets | `501`; the first on Supabase too |
 
 ## Realtime
 

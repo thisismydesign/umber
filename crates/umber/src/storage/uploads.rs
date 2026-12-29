@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -75,7 +75,8 @@ impl Pool {
 pub struct Info {
     pub bucket: String,
     pub name: String,
-    pub length: u64,
+    /// Unless it is said later.
+    pub length: Option<u64>,
     pub pool: Pool,
     pub who: String,
     /// Unix seconds: when it started, or became an object.
@@ -102,6 +103,8 @@ struct Note {
 pub struct Upload {
     pub id: Uuid,
     pub info: Info,
+    /// What the client said only as it sent the end.
+    late_length: OnceLock<u64>,
     /// One request at a time, or any number that send parts.
     turn: Arc<tokio::sync::RwLock<()>>,
     /// The parts there have been. Held to put one in place of another.
@@ -159,6 +162,7 @@ impl Upload {
         Arc::new(Self {
             id,
             info,
+            late_length: OnceLock::new(),
             turn: Arc::default(),
             numbers: tokio::sync::Mutex::new(numbers),
             asked: watch::Sender::new(0),
@@ -166,6 +170,11 @@ impl Upload {
             moved: AtomicI64::new(moved),
             gone: AtomicBool::new(false),
         })
+    }
+
+    /// Of the whole file, once it is known.
+    pub fn length(&self) -> Option<u64> {
+        self.info.length.or_else(|| self.late_length.get().copied())
     }
 
     /// A client that comes back does not know that its last request still hangs, so the newest goes first.
@@ -250,7 +259,7 @@ impl Uploads {
     }
 
     pub async fn start(&self, info: Info, metadata: String) -> Result<Arc<Upload>, Refusal> {
-        if info.length > info.pool.of(self.room) {
+        if info.length > Some(info.pool.of(self.room)) {
             return Err(Refusal::too_large());
         }
         let upload = Upload::new(Uuid::new_v4(), info, 0, Utc::now().timestamp(), HashSet::new());
@@ -372,25 +381,41 @@ impl Uploads {
     /// Whether all of it has come, though nothing says that it became an object.
     pub async fn is_whole(&self, upload: &Upload) -> bool {
         !upload.info.parts
-            && upload.info.length > 0
-            && self.size(upload).await == upload.info.length
+            && upload.length() != Some(0)
+            && upload.length() == Some(self.size(upload).await)
     }
 
     /// How much there is. Whole but not yet an object, it lacks its last byte: sending that again is what makes a
     /// client ask again for what went wrong at the end.
     pub async fn received(&self, upload: &Upload) -> u64 {
-        self.size(upload).await.min(upload.info.length.saturating_sub(1))
+        let size = self.size(upload).await;
+        upload.length().map_or(size, |length| size.min(length.saturating_sub(1)))
     }
 
-    /// Adds what a request brings from `offset` on, and says how much there is then. What came before it broke off
-    /// counts.
+    /// Notes how long an upload is that did not say so when it began.
+    pub async fn declare(&self, upload: &Upload, length: u64) -> Result<(), Refusal> {
+        let metadata = self.metadata(upload.id).await?;
+        let info = Info { length: Some(length), ..upload.info.clone() };
+        self.write(upload.id, info, metadata).await?;
+        upload.late_length.get_or_init(|| length);
+        Ok(())
+    }
+
+    /// The most an upload may take, if nothing else limits it.
+    pub fn most(&self, upload: &Upload) -> u64 {
+        upload.info.pool.of(self.room)
+    }
+
+    /// Adds what a request brings from `offset` on, up to `most`, and says how much there is then. What came before it
+    /// broke off counts.
     pub async fn append(
         &self,
         upload: &Upload,
         turn: &mut Turn,
-        offset: u64,
+        (offset, most): (u64, u64),
         contents: Body,
     ) -> Result<u64, Refusal> {
+        let whole = |reached| upload.length() == Some(reached);
         let path = self.path(upload.id);
         let mut file =
             fs::OpenOptions::new().write(true).create(true).truncate(false).open(path).await?;
@@ -400,7 +425,7 @@ impl Uploads {
         let number = turn.number;
         let ended = loop {
             // With all of it there, nobody is served by making way.
-            if reached == upload.info.length {
+            if whole(reached) {
                 break Ok(());
             }
             let next = tokio::time::timeout(SILENCE, contents.next());
@@ -415,17 +440,17 @@ impl Uploads {
                 Ok(Some(Ok(chunk))) => chunk,
             };
             let reaches = reached + chunk.len() as u64;
-            if reaches > upload.info.length {
+            if reaches > most {
                 file.flush().await?;
                 file.set_len(offset).await?;
-                break Err(Refusal::too_long());
+                break Err(Refusal::past(upload));
             }
             // Somebody who sends a byte now and then would hold it past its time.
             if self.is_over(&upload.info) {
                 break Err(Refusal::unknown());
             }
             if reaches > upload.taken.load(Relaxed) {
-                let size = reaches.next_multiple_of(STEP).min(upload.info.length);
+                let size = reaches.next_multiple_of(STEP).min(most);
                 if let Err(full) = self.make_room(upload, |_| size).await {
                     break Err(full);
                 }
@@ -436,7 +461,7 @@ impl Uploads {
         };
         file.flush().await?;
         upload.taken.store(reached, Relaxed);
-        if reached == upload.info.length {
+        if whole(reached) {
             file.sync_all().await?;
         }
         ended.map(|()| reached)
@@ -444,8 +469,12 @@ impl Uploads {
 
     /// Keeps a note for a while, for a client that did not hear of it. What it said about the file is with the object.
     pub async fn finish(&self, upload: &Upload, object: Uuid) -> Arc<Info> {
-        let info =
-            Info { since: Utc::now().timestamp(), object: Some(object), ..upload.info.clone() };
+        let info = Info {
+            since: Utc::now().timestamp(),
+            object: Some(object),
+            length: upload.length(),
+            ..upload.info.clone()
+        };
         // Whoever looks before it is known as finished still needs what was said of the file.
         let metadata = self.metadata(upload.id).await.unwrap_or_default();
         if let Err(error) = self.write(upload.id, info.clone(), metadata).await {
@@ -637,7 +666,7 @@ mod tests {
             robots: None,
             bucket: "bucket".into(),
             name: "name".into(),
-            length,
+            length: Some(length),
             pool: Pool::People,
             who: who.into(),
             since: Utc::now().timestamp(),
@@ -664,7 +693,7 @@ mod tests {
         assert!(upload.turn().await.is_err());
         turn.number = u64::MAX;
         let said = stream::iter([Ok::<_, String>("abc")]).chain(stream::pending());
-        let silent = uploads.append(&upload, &mut turn, 0, Body::from_stream(said)).await;
+        let silent = uploads.append(&upload, &mut turn, (0, LARGE), Body::from_stream(said)).await;
         assert_eq!(silent.unwrap_err(), Refusal::silent());
         assert_eq!(uploads.received(&upload).await, 3);
     }
@@ -678,7 +707,7 @@ mod tests {
         // Held, it is not swept; the next byte ends it.
         uploads.sweep().await;
         assert!(!upload.is_gone());
-        let late = uploads.append(&upload, &mut turn, 0, Body::from("abc")).await;
+        let late = uploads.append(&upload, &mut turn, (0, LARGE), Body::from("abc")).await;
         assert_eq!(late.unwrap_err(), Refusal::unknown());
         drop(turn);
         uploads.sweep().await;

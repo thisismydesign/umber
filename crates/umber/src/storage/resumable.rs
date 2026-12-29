@@ -34,6 +34,8 @@ use crate::gateway::ClientAddr;
 const VERSION: &str = "1.0.0";
 const TUS_RESUMABLE: HeaderName = HeaderName::from_static("tus-resumable");
 const LENGTH: HeaderName = HeaderName::from_static("upload-length");
+/// Says that the length comes later.
+const DEFERRED: HeaderName = HeaderName::from_static("upload-defer-length");
 const OFFSET: HeaderName = HeaderName::from_static("upload-offset");
 const METADATA: HeaderName = HeaderName::from_static("upload-metadata");
 const EXPIRES: HeaderName = HeaderName::from_static("upload-expires");
@@ -66,8 +68,12 @@ impl Refusal {
         Self::new(StatusCode::NOT_FOUND, "The file for this url was not found\n")
     }
 
-    pub fn too_long() -> Self {
-        Self::new(StatusCode::PAYLOAD_TOO_LARGE, "upload's size exceeded\n")
+    /// More came than there was to be, or if that was not said, than there may be.
+    pub fn past(upload: &Upload) -> Self {
+        match upload.length() {
+            Some(_) => Self::new(StatusCode::PAYLOAD_TOO_LARGE, "upload's size exceeded\n"),
+            None => Self::too_large(),
+        }
     }
 
     /// Clients try again after this one by themselves.
@@ -152,7 +158,9 @@ pub fn abilities(file_size_limit: u64, room: u64) -> [(HeaderName, HeaderValue);
         (named("tus-version"), HeaderValue::from_static(VERSION)),
         (
             named("tus-extension"),
-            HeaderValue::from_static("creation,creation-with-upload,termination,expiration"),
+            HeaderValue::from_static(
+                "creation,creation-with-upload,creation-defer-length,termination,expiration",
+            ),
         ),
         (named("tus-max-size"), limit.into()),
     ]
@@ -265,18 +273,19 @@ fn brings_contents(headers: &HeaderMap) -> bool {
 async fn create(State(storage): Shared, request: Request) -> Result<Response, Refusal> {
     let (mut parts, body) = request.into_parts();
     let headers = &parts.headers;
-    let not_implemented = |what: &str| {
-        Refusal::new(StatusCode::NOT_IMPLEMENTED, format!("{what} is not supported by Umber\n"))
-    };
     if headers.contains_key("upload-concat") {
-        return Err(not_implemented("Putting an upload together from several"));
+        let message = "Putting an upload together from several is not supported by Umber\n";
+        return Err(Refusal::new(StatusCode::NOT_IMPLEMENTED, message));
     }
     let robots = robots::read(headers)?;
-    if headers.contains_key("upload-defer-length") {
-        return Err(not_implemented("An upload of unknown length"));
+    let length = number(headers, &LENGTH)?;
+    if number(headers, &DEFERRED)?.is_some_and(|deferred| deferred != 1) {
+        return Err(Refusal::invalid(&DEFERRED));
     }
-    let length = number(headers, &LENGTH)?
-        .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Upload-Length header required\n"))?;
+    if length.is_some() == headers.contains_key(DEFERRED) {
+        let message = "Upload-Length or Upload-Defer-Length header required\n";
+        return Err(Refusal::new(StatusCode::BAD_REQUEST, message));
+    }
     let metadata = headers
         .get(METADATA)
         .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Metadata header is required"))?;
@@ -293,7 +302,7 @@ async fn create(State(storage): Shared, request: Request) -> Result<Response, Re
     let (pool, who, since) = (writer.pool, writer.who.clone(), Utc::now().timestamp());
     let info = Info { bucket, name, length, pool, who, since, object: None, parts: false, robots };
     let rules = storage.may_write(&writer, &info, &metadata, CREATE).await?;
-    if length > rules.size_limit(storage.file_size_limit) {
+    if length > Some(rules.size_limit(storage.file_size_limit)) {
         return Err(Refusal::too_large());
     }
     rules.check_mime(&description(&metadata).mime)?;
@@ -301,7 +310,7 @@ async fn create(State(storage): Shared, request: Request) -> Result<Response, Re
 
     let place = format!("{}{}/{}", storage.path, parts.uri.path().trim_end_matches('/'), upload.id);
     let mut answer = StatusCode::CREATED.into_response();
-    if length == 0 || brings_contents(&parts.headers) {
+    if length == Some(0) || brings_contents(&parts.headers) {
         let turn = upload.turn().await?;
         let taken =
             storage.take(upload.clone(), turn, (writer, CREATE), 0, &parts.headers, body).await;
@@ -359,13 +368,16 @@ async fn status(
             let offset = storage.uploads.received(&upload).await.into();
             let mut answer = [(OFFSET, offset), (METADATA, metadata)].into_response();
             storage.tell_expiry(&upload, &mut answer);
-            (answer, upload.info.length)
+            (answer, upload.length())
         }
     };
     *answer.status_mut() = StatusCode::OK;
     let headers = answer.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(LENGTH, length.into());
+    match length {
+        Some(length) => headers.insert(LENGTH, length.into()),
+        None => headers.insert(DEFERRED, HeaderValue::from_static("1")),
+    };
     Ok(answer)
 }
 
@@ -395,6 +407,17 @@ async fn append(
     if storage.uploads.received(&upload).await != offset {
         return Err(Refusal::new(StatusCode::CONFLICT, "Upload-Offset conflict\n"));
     }
+    // Whoever did not hear that it was noted says it again.
+    if let Some(length) = number(&parts.headers, &LENGTH)?.filter(|it| upload.length() != Some(*it))
+    {
+        if upload.length().is_some() || length < offset {
+            return Err(Refusal::invalid(&LENGTH));
+        }
+        if length > storage.most(&upload).await? {
+            return Err(Refusal::too_large());
+        }
+        storage.uploads.declare(&upload, length).await?;
+    }
     storage.take(upload, turn, (writer, PART), offset, &parts.headers, body).await
 }
 
@@ -420,7 +443,7 @@ async fn cancel(
 fn done(id: Uuid, info: &Info) -> Response {
     let named = |id: Uuid| HeaderValue::from_str(&id.to_string()).expect("digits");
     let headers = [
-        (OFFSET, info.length.into()),
+        (OFFSET, info.length.unwrap_or_default().into()),
         (HeaderName::from_static("tus-complete"), HeaderValue::from_static("1")),
         (HeaderName::from_static("supabase-object-id"), named(info.object.unwrap_or_default())),
         (HeaderName::from_static("supabase-object-version-id"), named(id)),
@@ -449,7 +472,7 @@ impl Storage {
         operation: &'static str,
     ) -> Result<Rules, StorageError> {
         let said = description(metadata);
-        let shown = shown(&said.mime, Some(info.length), said.encoding.as_deref());
+        let shown = shown(&said.mime, info.length, said.encoding.as_deref());
         self.rehearse(&writer.target(info, operation), &shown, said.user_metadata.as_ref()).await
     }
 
@@ -487,6 +510,15 @@ impl Storage {
         Ok(Found::Finished(id, self.uploads.finish(upload, object).await))
     }
 
+    /// How long an upload is, or may become.
+    async fn most(&self, upload: &Upload) -> Result<u64, StorageError> {
+        if let Some(length) = upload.length() {
+            return Ok(length);
+        }
+        let limit = self.rules(&upload.info.bucket).await?.size_limit(self.file_size_limit);
+        Ok(limit.min(self.uploads.most(upload)))
+    }
+
     /// Takes a piece, and makes an object of the upload if that was the last.
     async fn take(
         self: &Arc<Self>,
@@ -498,13 +530,14 @@ impl Storage {
         body: Body,
     ) -> Result<Response, Refusal> {
         let brings = header(headers, "content-length").and_then(|length| length.parse().ok());
-        if offset.saturating_add(brings.unwrap_or(0)) > upload.info.length {
-            return Err(Refusal::too_long());
+        let most = self.most(&upload).await?;
+        if offset.saturating_add(brings.unwrap_or(0)) > most {
+            return Err(Refusal::past(&upload));
         }
         let storage = self.clone();
         apart(async move {
-            let reached = storage.uploads.append(&upload, &mut turn, offset, body).await?;
-            if reached == upload.info.length {
+            let reached = storage.uploads.append(&upload, &mut turn, (offset, most), body).await?;
+            if upload.length() == Some(reached) {
                 let target = writer.target(&upload.info, operation);
                 return Ok(done(upload.id, &*storage.complete(&upload, &target).await?));
             }
@@ -536,13 +569,14 @@ impl Storage {
         // The bucket may have changed its mind meanwhile.
         let rules = self.rules(to.bucket).await?;
         rules.check_mime(&said.mime)?;
-        if upload.info.length > rules.size_limit(self.file_size_limit) {
+        let length = upload.length().unwrap_or_default();
+        if length > rules.size_limit(self.file_size_limit) {
             return Err(StorageError::too_large());
         }
         // Nothing has read all of it in one go, so this is no digest; it changes when the contents do all the same.
         let version = upload.id.to_string();
         let etag = format!("\"{}\"", upload.id.simple());
-        let about = said.stored(&etag, upload.info.length);
+        let about = said.stored(&etag, length);
         let draft = self.files.adopt(&self.uploads.path(upload.id)).await?;
         self.publish(to, &draft, &version, &about, said.user_metadata.as_ref()).await
     }

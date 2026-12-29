@@ -496,7 +496,7 @@ impl Storage {
     async fn s3_left(&self, bucket: &str, names: &[&str]) -> Result<Vec<String>, StorageError> {
         let mut tx = self.begin(&Caller::service(), "").await?;
         let left = sqlx::query_scalar(
-            "select name from storage.objects where bucket_id = $1 and name = any($2)",
+            "select name from storage.objects where bucket_id = $1 and name collate \"C\" = any($2)",
         );
         Ok(left.bind(bucket).bind(names).fetch_all(&mut *tx).await?)
     }

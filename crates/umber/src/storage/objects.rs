@@ -324,8 +324,7 @@ pub async fn copy(
             Some(given) => from_base64(given),
             // What is there keeps what its owner said of it.
             None => {
-                let kept =
-                    "select user_metadata from storage.objects where bucket_id = $1 and name = $2";
+                let kept = "select user_metadata from storage.objects where bucket_id = $1 and name collate \"C\" = $2";
                 sqlx::query_scalar(kept)
                     .bind(to.0)
                     .bind(to.1)
@@ -376,7 +375,7 @@ pub async fn relocate(
     lock(&mut tx, [from, to]).await?;
     let moved = sqlx::query(
         "update storage.objects set bucket_id = $1, name = $2, updated_at = now()
-         where bucket_id = $3 and name = $4 and version is not distinct from $5",
+         where bucket_id = $3 and name collate \"C\" = $4 and version is not distinct from $5",
     )
     .bind(to.0)
     .bind(to.1)
@@ -567,7 +566,7 @@ pub async fn sign_many(
     let paths = super::texts(&body, "paths")?;
     let mut tx = storage.begin(&caller, "storage.object.sign_many").await?;
     let readable: Vec<String> = sqlx::query_scalar(
-        "select name from storage.objects where bucket_id = $1 and name = any($2)",
+        "select name from storage.objects where bucket_id = $1 and name collate \"C\" = any($2)",
     )
     .bind(&bucket)
     .bind(&paths)
@@ -653,7 +652,7 @@ pub async fn list(
     const ONE: &str = "select to_json(entry) from (
            select name, id, version, updated_at, created_at, last_accessed_at, metadata
            from storage.objects
-           where bucket_id = $1 and name = $2 and strpos(lower(name), lower($3)) > 0
+           where bucket_id = $1 and name collate \"C\" = $2 and strpos(lower(name), lower($3)) > 0
          ) entry limit $4 offset $5";
     let (sql, folder) = if exact { (ONE, prefix) } else { (&*folded, &*folder) };
     let limit = super::number(&body, "limit", 0)?.unwrap_or(100).min(1500);
@@ -683,7 +682,7 @@ impl Storage {
         let mut tx = self.begin(caller, operation).await?;
         let object = sqlx::query_as(
             "select id, name, version, metadata, user_metadata, created_at, updated_at
-             from storage.objects where bucket_id = $1 and name = $2",
+             from storage.objects where bucket_id = $1 and name collate \"C\" = $2",
         )
         .bind(bucket)
         .bind(name)
@@ -927,7 +926,7 @@ impl Storage {
         let mut tx = self.begin(&Caller::service(), target.operation).await?;
         lock(&mut tx, [(bucket, name); 2]).await?;
         let replaced: Option<(Uuid, Option<String>)> = sqlx::query_as(
-            "select id, version from storage.objects where bucket_id = $1 and name = $2",
+            "select id, version from storage.objects where bucket_id = $1 and name collate \"C\" = $2",
         )
         .bind(bucket)
         .bind(name)
@@ -964,7 +963,7 @@ impl Storage {
         let mut tx = self.begin(&Caller::service(), "").await?;
         lock(&mut tx, [(bucket, name); 2]).await?;
         sqlx::query_scalar(
-            "select id from storage.objects where bucket_id = $1 and name = $2 and version = $3",
+            "select id from storage.objects where bucket_id = $1 and name collate \"C\" = $2 and version = $3",
         )
         .bind(bucket)
         .bind(name)
@@ -983,7 +982,7 @@ impl Storage {
     ) -> Result<Vec<Value>, StorageError> {
         let mut tx = self.begin(caller, operation).await?;
         let removed: Vec<Value> = sqlx::query_scalar(
-            "delete from storage.objects where bucket_id = $1 and name = any($2)
+            "delete from storage.objects where bucket_id = $1 and name collate \"C\" = any($2)
              returning to_jsonb(objects) - 'path_tokens'",
         )
         .bind(bucket)

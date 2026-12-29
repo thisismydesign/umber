@@ -1,3 +1,6 @@
+use std::io::Error;
+
+use axum::body::Body;
 use axum::http::StatusCode;
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
@@ -266,6 +269,17 @@ async fn refuses_what_it_could_not_keep() {
             "pagination is not supported",
         ),
         ("QueryVectors", json!({ "queryVector": { "float32": [1] }, "topK": 1 }), " dimensions"),
+        (
+            "QueryVectors",
+            json!({ "queryVector": { "float32": vec![1; 16001] }, "topK": 1 }),
+            "more than 16000 dimensions",
+        ),
+        ("QueryVectors", json!({ "filters": {} }), "body must NOT have additional properties"),
+        (
+            "QueryVectors",
+            json!({ "queryVector": { "float64": [1] } }),
+            "body/queryVector must NOT have additional",
+        ),
     ] {
         vectors.refuses(action, more, problem).await;
     }
@@ -355,6 +369,23 @@ async fn admits_secret_keys_and_the_s3_key() {
         let call = call.header("host", "localhost").body(sent);
         assert_eq!(call.send().await.status, status, "{secret} {sent}");
     }
+    // Nobody waits for the contents of a request that nobody can have signed. What is left of it is read out.
+    tokio::time::pause();
+    let nobodys = signed(body, "another").1.replace("=id/", "=me/");
+    let (at, session) = signed(body, PUBLISHABLE_KEY);
+    for (head, token) in [(&nobodys, None), (&session, Some("no token")), (&session, Some(&*ada))] {
+        let endless = Body::from_stream(futures_util::stream::pending::<Result<&str, Error>>());
+        let call = list().header("x-amz-date", &at).header("authorization", head);
+        let call = call.header("host", "localhost");
+        let Some(token) = token else {
+            assert_eq!(call.body(endless).send().await.status, 403);
+            continue;
+        };
+        let call = call.header("x-amz-security-token", token);
+        let whole = if token == ada { body.into() } else { endless };
+        assert_eq!(call.body(whole).send().await.status, 403);
+    }
+    tokio::time::resume();
     // What the head says of the contents is held against them.
     let (at, head) = signed(body, "a secret for tests");
     let call = list().header("x-amz-date", &at).header("authorization", &head);

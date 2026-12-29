@@ -8,10 +8,9 @@ mod filter;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use axum::body::to_bytes;
 use axum::extract::{FromRequestParts, Path, Request, State};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -20,10 +19,13 @@ use sqlx::types::Json;
 use sqlx::{AssertSqlSafe, Postgres, QueryBuilder, Row, Transaction};
 
 use super::error::StorageError;
+use super::s3::contents::{read_all, unframed};
 use super::s3::signature::{self, hex};
 use super::{Shared, Storage, number, switch, text, texts};
 use crate::db::Caller;
 
+/// What Amazon's clients sign for.
+const SERVICE: &str = "s3vectors";
 /// As much as the largest list of vectors takes.
 pub const MAX_REQUEST: usize = 20 * 1024 * 1024;
 /// More could not be searched by an index of pgvector's.
@@ -71,10 +73,14 @@ impl Storage {
     ) -> Result<Response, StorageError> {
         let (mut parts, body) = request.into_parts();
         let is_signed = signature::is_signed(&parts.headers);
-        if !is_signed {
+        if is_signed {
+            self.check_signer(&parts, SERVICE)?;
+        } else {
             allowed(&Caller::from_request_parts(&mut parts, self).await?)?;
         }
-        let bytes = to_bytes(body, MAX_REQUEST).await.map_err(|_| StorageError::too_large())?;
+        let (size, promised) = ((0, MAX_REQUEST as u64), HeaderMap::new());
+        let bytes = unframed(&promised, size, body.into_data_stream())?;
+        let bytes = read_all(bytes, MAX_REQUEST).await?;
         if is_signed {
             allowed(&self.signer_of(&parts, &bytes)?)?;
         }
@@ -108,7 +114,7 @@ impl Storage {
     /// Whoever signed a request, whose body is part of what is signed.
     fn signer_of(&self, parts: &Parts, body: &[u8]) -> Result<Caller, StorageError> {
         let hash = hex(&Sha256::digest(body));
-        let (caller, claim, _) = self.signer(parts, &[], "s3vectors", Some(&hash))?;
+        let (caller, claim, _) = self.signer(parts, &[], SERVICE, Some(&hash))?;
         if claim.payload == hash { Ok(caller) } else { Err(signature::mismatch()) }
     }
 }
@@ -135,8 +141,8 @@ fn said(error: sqlx::Error, body: &Value) -> StorageError {
     let database = error.as_database_error();
     let code = database.and_then(|error| error.code()).unwrap_or_default();
     match database {
-        // As of vectors of another size, or with numbers that are too large.
-        Some(error) if code.starts_with("22") => parameter(error.message()),
+        // As of vectors of another size, or with numbers that are too large, and of keys an index cannot hold.
+        Some(error) if code.starts_with("22") || code == "54000" => parameter(error.message()),
         // Somebody deleted it a moment ago.
         Some(_) if code == "42P01" => no(body["indexName"].as_str().unwrap_or_default()),
         _ => error.into(),
@@ -175,11 +181,17 @@ impl<'a> Page<'a> {
 fn page(field: &str, mut all: Vec<Value>, size: i64, named: &str) -> Value {
     let more = all.len() as i64 > size;
     all.truncate(size as usize);
-    let mut page = json!({ field: all });
-    if more {
-        page["nextToken"] = page[field][size as usize - 1][named].clone();
+    let next = all.last().filter(|_| more).map(|last| last[named].clone());
+    let mut page = listed(field, all);
+    if let Some(next) = next {
+        page["nextToken"] = next;
     }
     page
+}
+
+/// Without a copy of what may be large.
+fn listed(field: &str, all: Vec<Value>) -> Value {
+    Map::from_iter([(field.to_owned(), all.into())]).into()
 }
 
 type Answer = Result<Option<Value>, StorageError>;
@@ -452,6 +464,9 @@ async fn put(tx: &mut Tx, body: &Value) -> Answer {
          on conflict (key) do update set embedding = excluded.embedding, metadata = excluded.metadata",
         index.table
     );
+    // Each is put in its place in a graph, which takes longer than a client's statement may.
+    let patience = "select set_config('statement_timeout', '60s', true)";
+    sqlx::query(patience).execute(&mut **tx).await?;
     let [keys, embeddings, metadata] = columns;
     let kept = sqlx::query(AssertSqlSafe(kept)).bind(keys).bind(embeddings).bind(metadata);
     kept.execute(&mut **tx).await.map_err(|error| said(error, body))?;
@@ -463,7 +478,7 @@ async fn get(tx: &mut Tx, body: &Value) -> Answer {
     let found =
         format!("select {} from {} where key = any($1)", Shown::of(body)?.columns(), index.table);
     let found = sqlx::query(AssertSqlSafe(found)).bind(keys).fetch_all(&mut **tx).await;
-    Ok(Some(json!({ "vectors": shown(found, body)? })))
+    Ok(Some(listed("vectors", shown(found, body)?)))
 }
 
 async fn delete(tx: &mut Tx, body: &Value) -> Answer {
@@ -535,7 +550,30 @@ async fn list(tx: &mut Tx, body: &Value) -> Answer {
     Ok(Some(page("vectors", found, size, "key")))
 }
 
+const QUERY: [&str; 9] = [
+    "filter",
+    "indexArn",
+    "indexName",
+    "nextToken",
+    "queryVector",
+    "returnDistance",
+    "returnMetadata",
+    "topK",
+    "vectorBucketName",
+];
+
+fn only(value: &Value, path: &str, known: &[&str]) -> Result<(), StorageError> {
+    let mut fields = value.as_object().into_iter().flat_map(Map::keys);
+    match fields.find(|field| !known.contains(&field.as_str())) {
+        Some(_) => Err(must(path, "NOT have additional properties")),
+        None => Ok(()),
+    }
+}
+
 async fn nearest(tx: &mut Tx, body: &Value) -> Answer {
+    // Misspelt, a filter would find what it is there to leave out.
+    only(body, "", &QUERY)?;
+    only(&body["queryVector"], "/queryVector", &["float32"])?;
     let to = embedding(&body["queryVector"], "/queryVector")?;
     let most = up_to(body, "topK", 1, 10_000)?;
     let most = most.ok_or_else(|| must("", "have required property 'topK'"))?;
@@ -577,5 +615,7 @@ async fn nearest(tx: &mut Tx, body: &Value) -> Answer {
     .execute(&mut **tx)
     .await?;
     let found = query.build().fetch_all(&mut **tx).await;
-    Ok(Some(json!({ "vectors": shown(found, body)?, "distanceMetric": index.metric })))
+    let mut answer = listed("vectors", shown(found, body)?);
+    answer["distanceMetric"] = index.metric.into();
+    Ok(Some(answer))
 }

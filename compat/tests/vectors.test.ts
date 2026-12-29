@@ -351,6 +351,8 @@ describe("vector buckets", () => {
       ["QueryVectors", { queryVector: { float32: [1, 0, 0] } }],
       ["QueryVectors", { queryVector: { float32: [1, 0, 0] }, topK: 0 }],
       ["QueryVectors", { queryVector: {}, topK: 1 }],
+      ["QueryVectors", { queryVector: { float32: [1, 0, 0] }, topK: 1, filters: {} }],
+      ["QueryVectors", { queryVector: { float32: [1, 0, 0], float64: [] }, topK: 1 }],
       ["GetIndex", { indexName: undefined }],
       ["GetIndex", { indexName: 5 }],
     ] as const) {

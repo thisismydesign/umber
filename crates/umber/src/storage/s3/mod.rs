@@ -3,7 +3,7 @@
 //! The configured key pair has a secret key's rights. A session acts as its user, as Supabase has it: any access key,
 //! a publishable key as the secret, and the access token as the session token.
 
-mod contents;
+pub mod contents;
 mod form;
 mod parts;
 pub(super) mod signature;
@@ -276,6 +276,17 @@ impl Storage {
             }
         };
         caller.zip(signer).ok_or_else(signature::mismatch)
+    }
+
+    /// Refuses a request that nobody known here can have signed, before what it holds has come to say who did.
+    pub fn check_signer(&self, parts: &Parts, service: &str) -> Result<(), StorageError> {
+        let key = self.s3_key()?;
+        let claim = Claim::read(parts, &[], service, Some(""))?;
+        let known = match &claim.session {
+            Some(token) => self.jwt.verify::<Value>(token).is_ok(),
+            None => key.id == claim.access_key,
+        };
+        if known { Ok(()) } else { Err(signature::mismatch()) }
     }
 
     /// Whose a request to `service` is, if it is signed. `hash` is that of its contents, if they are here.

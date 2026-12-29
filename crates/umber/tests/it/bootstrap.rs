@@ -472,6 +472,7 @@ async fn leaves_to_storage_api_what_it_made() {
                name text, owner uuid, created_at timestamptz default now(), updated_at timestamptz default now(),
                last_accessed_at timestamptz default now(), metadata jsonb, version text, owner_id text,
                path_tokens text[] generated always as (string_to_array(name, '/')) stored);
+             create unique index bucketid_objname on storage.objects (bucket_id, name);
              create function storage.search(prefix text, bucketname text, limits int default 100, levels int default 1,
                offsets int default 0, search text default '', sortcolumn text default 'name', sortorder text default 'asc')
                returns table (name text) language sql as $$ select 'theirs' $$;
@@ -493,8 +494,10 @@ async fn leaves_to_storage_api_what_it_made() {
         // One that does not say so could delete nothing any more.
         ("(select count(*) from pg_trigger where tgname like 'protect_%_delete')", json!(0)),
         ("storage.allow_any_operation(array['object.get'])", json!(false)),
-        // Each upload writes it.
-        ("(select count(user_metadata) from storage.objects)", json!(0)),
+        // Each upload writes them.
+        ("(select count(user_metadata) + count(archived_at) from storage.objects)", json!(0)),
+        // It would let an object have no versions.
+        ("(select to_regclass('storage.bucketid_objname') is null)", json!(true)),
         (
             "(select count(*) from pg_proc where pronamespace = 'storage'::regnamespace
                and proname in ('operation', 'filename', 'allow_any_operation')

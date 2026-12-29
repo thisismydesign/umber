@@ -722,17 +722,74 @@ async fn keeps_buckets() {
     refused(&client.ask("PUT", "/tagged", &[], tagged).await, 501, "NotImplemented");
     let placed = configured("<LocationConstraint>eu</LocationConstraint>");
     fine(&client.ask("PUT", "/placed", &[], placed).await);
+    let service = sign(json!({ "role": "service_role" }));
+    let versioning = async |status: &str| {
+        if !status.is_empty() {
+            let body = json!({ "versioning_status": status });
+            app.storage("PUT", "/bucket/placed", &service, body).await;
+        }
+        tags(&client.get("/placed?versioning").await, "Status").join("")
+    };
+    assert_eq!(versioning("").await, "");
+    assert_eq!(versioning("ENABLED").await, "Enabled");
+    assert_eq!(versioning("SUSPENDED").await, "Suspended");
     assert!(tags(&client.get("/").await, "Name").contains(&"new"));
     assert!(tags(&client.get("").await, "Name").contains(&"new"));
     let head = client.ask("HEAD", "/new/", &[], "").await;
     assert_eq!(head.header("x-amz-bucket-region"), "eu");
     assert!(text(&client.get("/new?location").await).ends_with(">eu</LocationConstraint>"));
-    fine(&client.get("/new?versioning").await);
+    refused(&client.get("/none?versioning").await, 404, "NoSuchBucket");
     fine(&client.put("/new/a", "x").await);
     refused(&client.ask("DELETE", "/new", &[], "").await, 409, "BucketNotEmpty");
     fine(&client.ask("DELETE", "/new/a", &[], "").await);
     fine(&client.ask("DELETE", "/new", &[], "").await);
     assert_eq!(client.ask("HEAD", "/new", &[], "").await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn keeps_lifecycles() {
+    let app = app().await;
+    let client = Client::new(&app);
+    let target = "/open?lifecycle";
+    refused(&client.get(target).await, 404, "NoSuchLifecycleConfiguration");
+    let rules = |rules: &str| format!("<LifecycleConfiguration>{rules}</LifecycleConfiguration>");
+    let days = "<NoncurrentVersionExpiration><NoncurrentDays>3</NoncurrentDays></NoncurrentVersionExpiration>";
+    let usual = format!("<Status>Enabled</Status><Filter/>{days}");
+    let of = |rule: &str| rules(&format!("<Rule>{rule}</Rule>"));
+    let newer = usual.replace(
+        "</NoncurrentDays>",
+        "</NoncurrentDays><NewerNoncurrentVersions>2</NewerNoncurrentVersions>",
+    );
+    let two = format!("<Rule><ID>a &amp; b</ID>{newer}</Rule><Rule>{usual}</Rule>");
+    fine(&client.ask("PUT", target, &[], rules(&two)).await);
+    let kept = client.get(target).await;
+    assert_eq!(tags(&kept, "NoncurrentDays"), ["3", "3"]);
+    assert_eq!(tags(&kept, "NewerNoncurrentVersions"), ["2"]);
+    assert_eq!(tags(&kept, "ID")[0], "a &amp; b");
+    for (asked, code) in [
+        (rules(""), "MalformedXML"),
+        (rules("<Rules/>"), "MalformedXML"),
+        (of(&format!("{usual}{days}")), "MalformedXML"),
+        (of(&format!("{usual}<Extra/>")), "MalformedXML"),
+        (of(&format!("{usual}<É><Deep><Deeper/></Deep></É>")), "MalformedXML"),
+        (of(&usual.replace("<Filter/>", "")), "MalformedXML"),
+        (of(&usual.replace("Enabled", "On")), "MalformedXML"),
+        (
+            of(&usual
+                .replace(days, "<NoncurrentVersionExpiration>x</NoncurrentVersionExpiration>")),
+            "MalformedXML",
+        ),
+        (of(&usual.replace(days, "")), "InvalidRequest"),
+        (of(&format!("{usual}<Expiration><Days>1</Days></Expiration>")), "InvalidRequest"),
+        (of(&usual.replace("<Filter/>", "<Filter><Prefix>a</Prefix></Filter>")), "InvalidRequest"),
+        (of(&usual.replace('3', "soon")), "InvalidArgument"),
+    ] {
+        refused(&client.ask("PUT", target, &[], asked).await, 400, code);
+    }
+    refused(&client.ask("PUT", "/none?lifecycle", &[], of(&usual)).await, 404, "NoSuchBucket");
+    refused(&client.get("/none?lifecycle").await, 404, "NoSuchBucket");
+    assert_eq!(client.ask("DELETE", target, &[], "").await.status, StatusCode::NO_CONTENT);
+    refused(&client.get(target).await, 404, "NoSuchLifecycleConfiguration");
 }
 
 #[tokio::test]
@@ -1269,10 +1326,17 @@ async fn lists_with_a_cursor() {
             json!({ "sortBy": { "order": "x" } }),
             "body/sortBy/order must be equal to one of the allowed values",
         ),
-        (json!({ "exactMatch": true, "cursor": first }), "Invalid Parameter exactMatch"),
         (
-            json!({ "noncurrentVersions": "only" }),
-            "Keeping versions of an object is not supported by Umber",
+            json!({ "exactMatch": true, "cursor": first }),
+            "exactMatch must match the value used to obtain this continuation token (expected \"false\")",
+        ),
+        (
+            json!({ "deleteMarkers": "only", "cursor": first }),
+            "deleteMarkers must match the value used to obtain this continuation token (expected \"exclude\")",
+        ),
+        (
+            json!({ "noncurrentVersions": "some" }),
+            "body/noncurrentVersions must be equal to one of the allowed values",
         ),
     ] {
         assert_eq!(list(wrong).await.json()["message"], message);

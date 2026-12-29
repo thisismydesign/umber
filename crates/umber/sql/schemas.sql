@@ -86,7 +86,10 @@ create table if not exists storage.buckets (
   file_size_limit bigint,
   allowed_mime_types text[],
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  versioning_status text not null default 'DISABLED',
+  lifecycle_configuration jsonb,
+  lifecycle_configuration_generation uuid
 );
 
 create table if not exists storage.objects (
@@ -101,11 +104,42 @@ create table if not exists storage.objects (
   metadata jsonb,
   user_metadata jsonb,
   path_tokens text[] generated always as (string_to_array(name, '/')) stored,
-  version text
+  version text,
+  archived_at timestamptz,
+  is_delete_marker boolean not null default false,
+  is_versioned boolean not null default false
 );
--- An older storage-api made the table without it, and will not mind.
-alter table storage.objects add column if not exists user_metadata jsonb;
-create unique index if not exists objects_bucket_id_name on storage.objects (bucket_id, name collate "C");
+-- An older storage-api, or an older version of this, made the tables without these. storage-api adds them the same way.
+alter table storage.buckets add column if not exists versioning_status text not null default 'DISABLED',
+  add column if not exists lifecycle_configuration jsonb,
+  add column if not exists lifecycle_configuration_generation uuid;
+alter table storage.objects add column if not exists user_metadata jsonb,
+  add column if not exists archived_at timestamptz,
+  add column if not exists is_delete_marker boolean not null default false,
+  add column if not exists is_versioned boolean not null default false;
+do $$
+begin
+  if not exists (
+    select from pg_catalog.pg_constraint
+    where conrelid = 'storage.buckets'::regclass and conname = 'buckets_versioning_status_check'
+  ) then
+    alter table storage.buckets add constraint buckets_versioning_status_check
+      check (versioning_status in ('DISABLED', 'ENABLED', 'SUSPENDED'));
+  end if;
+  -- As long as storage-api was not done with them yet.
+  alter table storage.buckets drop constraint if exists buckets_versioning_dark_check;
+end $$;
+-- Of an object one row is current, at most one is from when its bucket kept no versions, and the rest are told apart.
+create unique index if not exists idx_objects_current_version on storage.objects (bucket_id, name collate "C")
+  where archived_at is null;
+create unique index if not exists idx_objects_null_version on storage.objects (bucket_id, name collate "C")
+  where not is_versioned;
+create unique index if not exists objects_bucket_id_name_version_key
+  on storage.objects (bucket_id, name collate "C", version) nulls not distinct;
+create index if not exists idx_objects_delete_markers on storage.objects (bucket_id, name collate "C")
+  where is_delete_marker;
+-- These let an object have one row only.
+drop index if exists storage.objects_bucket_id_name, storage.bucketid_objname;
 
 alter table storage.buckets enable row level security;
 alter table storage.objects enable row level security;
@@ -143,6 +177,20 @@ $$;
 create or replace function storage.allow_only_operation(expected_operation text) returns boolean language sql stable
 as $$ select storage.allow_any_operation(array[expected_operation]) $$;
 
+-- Without this a bucket could forget that it has versions.
+create or replace function storage.enforce_versioning_status_transition() returns trigger
+language plpgsql set search_path = pg_catalog, pg_temp
+as $$
+begin
+  if new.versioning_status = 'DISABLED' and old.versioning_status <> 'DISABLED'
+    or new.versioning_status = 'SUSPENDED' and old.versioning_status = 'DISABLED' then
+    raise 'Cannot transition bucket versioning status from % to %', old.versioning_status, new.versioning_status;
+  end if;
+  return new;
+end $$;
+create or replace trigger enforce_versioning_status_transition before update of versioning_status on storage.buckets
+  for each row execute function storage.enforce_versioning_status_transition();
+
 -- storage-api made the schema where it keeps its own ledger there. What it has of the rest it changes in its later
 -- migrations, going by what the earlier ones left, and an older one does not say yet that it deletes for itself.
 do $storage$
@@ -173,8 +221,9 @@ create or replace function storage.get_size_by_bucket(
 language sql stable set search_path = pg_catalog, pg_temp
 as $$
   select sum((metadata ->> 'size')::bigint)::bigint, it.bucket_id from storage.objects it
-  -- There are no versions here.
-  where 'only' not in (coalesce(noncurrent_versions, ''), coalesce(delete_markers, ''))
+  where case noncurrent_versions when 'only' then archived_at is not null when 'exclude' then archived_at is null
+      else true end
+    and case delete_markers when 'only' then is_delete_marker when 'exclude' then not is_delete_marker else true end
   group by it.bucket_id
 $$;
 
@@ -195,32 +244,36 @@ as $$
   ), found as (
     select it.*, asked.*, strpos(substr(it.name, length(start) + 1), '/') as cut from storage.objects it, asked
     where it.bucket_id = bucketname and starts_with(lower(it.name), lower(start))
-      and 'only' not in (coalesce(noncurrent_versions, ''), coalesce(delete_markers, ''))
+      and case noncurrent_versions when 'only' then it.archived_at is not null when 'include' then true
+        else it.archived_at is null end
+      and case delete_markers when 'only' then it.is_delete_marker when 'include' then true
+        else not it.is_delete_marker end
   ), entries as (
     select it.name as path, lower(it.name) as sorted, it.id, it.updated_at, it.created_at, it.last_accessed_at,
-      it.metadata, it.version, up, by,
+      it.metadata, it.version, it.archived_at, it.is_delete_marker, it.is_versioned, up, by,
       case by when 'updated_at' then it.updated_at when 'created_at' then it.created_at
         when 'last_accessed_at' then it.last_accessed_at end as at
     from found it where cut = 0
     union all
     -- Sorted by name, folders whose names differ in case alone are one.
     select (array_agg(folder order by lower(it.name) collate "C"))[1], lower(folder) || '/', null, null, null, null,
-      null, null, up, by, null
+      null, null, null, null, null, up, by, null
     from found it, lateral (values (left(it.name, length(start) + cut - 1))) said (folder)
     where cut > 0 group by up, by, lower(folder), case when by is not null then folder end
   )
   select case
       when by is null then substr(path, coalesce(length(prefix), 0) + 1)
       else array_to_string((string_to_array(path, '/'))[coalesce(cardinality(string_to_array(prefix, '/')), 1) :], '/')
-    end, it.id, it.updated_at, it.created_at, it.last_accessed_at, it.metadata, it.version, null::timestamptz,
-    case when it.id is not null then false end, case when it.id is not null then false end
+    end, it.id, it.updated_at, it.created_at, it.last_accessed_at, it.metadata, it.version, it.archived_at,
+    it.is_delete_marker, it.is_versioned
   from entries it
   order by by is not null and it.id is not null,
     case when up and by is not null and it.id is null then path end,
     case when not up and by is not null and it.id is null then path end desc,
     case when up then at end, case when not up then at end desc,
     case when up then case when by is null then sorted else path end end collate "C",
-    case when not up then case when by is null then sorted else path end end collate "C" desc
+    case when not up then case when by is null then sorted else path end end collate "C" desc,
+    path collate "C", it.archived_at desc, it.version
   limit least(coalesce(limits, 100), 1500) offset offsets
 $$;
 
@@ -240,19 +293,25 @@ as $$
   with asked as (
     select coalesce(prefix, '') as start, coalesce(start_after, '') as past, lower(sort_order) is distinct from 'desc' as up,
       case when lower(sort_column) in ('updated_at', 'created_at') then lower(sort_column) end as by,
-      date_trunc('milliseconds', coalesce(nullif(sort_column_after, '')::timestamptz, 'epoch')) as past_at
+      date_trunc('milliseconds', coalesce(nullif(sort_column_after, '')::timestamptz, 'epoch')) as past_at,
+      noncurrent_versions in ('include', 'only') as several
   ), found as (
     select it.*, asked.*, strpos(substr(it.name, length(start) + 1), '/') as cut from storage.objects it, asked
     where it.bucket_id = bucket_name and starts_with(it.name, start)
-      and 'only' not in (coalesce(noncurrent_versions, ''), coalesce(delete_markers, ''))
-      and (by is not null or past = ''
+      and case noncurrent_versions when 'only' then it.archived_at is not null when 'include' then true
+        else it.archived_at is null end
+      and case delete_markers when 'only' then it.is_delete_marker when 'include' then true
+        else not it.is_delete_marker end
+      and (by is not null or past = '' or several and start_after_is_continuation and it.name collate "C" = past
         or case when up then it.name collate "C" > past else it.name collate "C" < past end)
   ), entries as (
-    select it.name as path, it.id, it.updated_at, it.created_at, it.last_accessed_at, it.metadata, it.version, up, by,
-      past, past_at, case by when 'updated_at' then it.updated_at when 'created_at' then it.created_at end as at
+    select it.name as path, it.id, it.updated_at, it.created_at, it.last_accessed_at, it.metadata, it.version,
+      it.archived_at, it.is_delete_marker, it.is_versioned, several, up, by, past, past_at,
+      case by when 'updated_at' then it.updated_at when 'created_at' then it.created_at end as at
     from found it where cut = 0
     union all
-    select folder, null, first, first, null, null, null, up, by, past, past_at, case when by is not null then first end
+    select folder, null, first, first, null, null, null, null, null, null, false, up, by, past, past_at,
+      case when by is not null then first end
     from (
       select left(it.name, length(start) + cut) as folder, min(it.created_at) as first, up, by, past, past_at
       from found it where cut > 0 group by 1, up, by, past, past_at
@@ -262,13 +321,22 @@ as $$
   )
   select split_part(path, '/', levels), path, it.id, case when it.id is not null or by is not null then it.updated_at end,
     case when it.id is not null or by is not null then it.created_at end, it.last_accessed_at, it.metadata, it.version,
-    null::timestamptz, case when it.id is not null then false end, case when it.id is not null then false end
+    it.archived_at, it.is_delete_marker, it.is_versioned
   from entries it
-  where past = '' or by is null and path <> past or by is not null and case
-    when up then (date_trunc('milliseconds', at), path collate "C") > (past_at, past)
-    else (date_trunc('milliseconds', at), path collate "C") < (past_at, past) end
+  where past = ''
+    or by is null and (path <> past or several and start_after_is_continuation and case
+      coalesce(date_trunc('milliseconds', it.archived_at), 'infinity')
+      when coalesce(start_after_archived_at, 'infinity') then it.version > start_after_version
+      else coalesce(date_trunc('milliseconds', it.archived_at), 'infinity') < coalesce(start_after_archived_at, 'infinity')
+      end)
+    or by is not null and case
+      when up then (date_trunc('milliseconds', at), path collate "C", case when several then coalesce(it.version, '') else '' end)
+        > (past_at, past, case when several then start_after_version else '' end)
+      else (date_trunc('milliseconds', at), path collate "C", case when several then coalesce(it.version, '') else '' end)
+        < (past_at, past, case when several then start_after_version else '' end) end
   order by case when up then date_trunc('milliseconds', at) end, case when not up then date_trunc('milliseconds', at) end desc,
-    case when up then path end collate "C", case when not up then path end collate "C" desc
+    case when up then path end collate "C", case when not up then path end collate "C" desc,
+    case when by is null then it.archived_at end desc, case when up then it.version end, it.version desc
   limit least(coalesce(limits, 100), 1500)
 $$;
 end $storage$;

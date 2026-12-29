@@ -380,7 +380,7 @@ impl Storage {
         name: &str,
         id: Uuid,
     ) -> Result<String, StorageError> {
-        let object = self.find(&ask.caller, COMPLETE, bucket, name).await?;
+        let object = self.find(&ask.caller, COMPLETE, (bucket, name), None).await?;
         if object.version() == id.to_string() {
             Ok(object.etag().to_owned())
         } else {

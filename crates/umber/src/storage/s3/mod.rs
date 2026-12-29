@@ -21,16 +21,18 @@ use serde_json::{Map, Value, json};
 
 use super::error::StorageError;
 use super::files::{check_bucket_name, check_name};
-use super::listing::{Column, Cursor, PAGE};
+use super::lifecycle::Problem;
+use super::listing::{Cursor, PAGE};
 use super::objects::{
     Description, MAX_HEADER, Object, ReadQuery, Target, content_encoding, header, runs_scripts,
     shown,
 };
 use super::resumable::{Refusal, apart};
-use super::{Shared, Storage, buckets};
+use super::versions::{Doomed, Versioning};
+use super::{Shared, Storage, buckets, lifecycle};
 use crate::db::Caller;
 use signature::{Claim, Signer};
-use xml::Xml;
+use xml::{Node, Xml};
 
 /// The most a request holds that is not a file.
 const MAX_REQUEST: usize = 2 * 1024 * 1024;
@@ -308,9 +310,33 @@ impl Storage {
                 }
                 Method::GET if has("versioning") => {
                     ask.only(&["versioning"])?;
-                    buckets::get(state(), path(), caller()).await?;
-                    Ok(document(Xml::new("VersioningConfiguration").end("VersioningConfiguration"))
-                        .into_response())
+                    let mut xml = Xml::new("VersioningConfiguration");
+                    match self.versioning(&ask.caller, bucket).await? {
+                        Versioning::Disabled => {}
+                        Versioning::Enabled => drop(xml.tag("Status", "Enabled")),
+                        Versioning::Suspended => drop(xml.tag("Status", "Suspended")),
+                    }
+                    xml.tag("MfaDelete", "Disabled");
+                    Ok(document(xml.end("VersioningConfiguration")).into_response())
+                }
+                Method::GET if has("lifecycle") => {
+                    ask.only(&["lifecycle"])?;
+                    let operation = "storage.s3.bucket.get_lifecycle";
+                    let kept = self.lifecycle(&ask.caller, operation, bucket).await?;
+                    Ok(document(lifecycle_said(&kept)).into_response())
+                }
+                Method::PUT if has("lifecycle") => {
+                    ask.only(&["lifecycle"])?;
+                    let asked = lifecycle_asked(&ask.body(body).await?)?;
+                    let operation = "storage.s3.bucket.put_lifecycle";
+                    self.set_lifecycle(&ask.caller, operation, bucket, Some(&asked)).await?;
+                    Ok(StatusCode::OK.into_response())
+                }
+                Method::DELETE if has("lifecycle") => {
+                    ask.only(&["lifecycle"])?;
+                    let operation = "storage.s3.bucket.delete_lifecycle";
+                    self.set_lifecycle(&ask.caller, operation, bucket, None).await?;
+                    Ok(StatusCode::NO_CONTENT.into_response())
                 }
                 Method::GET if has("uploads") => self.s3_uploads(&ask, bucket).await,
                 Method::GET => self.s3_list(&ask, bucket).await,
@@ -352,7 +378,8 @@ impl Storage {
             Method::GET if has("uploadId") => self.s3_parts(&ask, bucket, name).await,
             Method::GET if has("tagging") => {
                 ask.only(&["tagging"])?;
-                self.find(&ask.caller, "storage.s3.object.get_tagging", bucket, name).await?;
+                self.find(&ask.caller, "storage.s3.object.get_tagging", (bucket, name), None)
+                    .await?;
                 let mut xml = Xml::new("Tagging");
                 xml.open("TagSet").close("TagSet");
                 Ok(document(xml.end("Tagging")).into_response())
@@ -377,7 +404,8 @@ impl Storage {
                 let operation = "storage.s3.object.delete";
                 let names = [name.to_owned(), as_folder(name)];
                 let names = [&*names[0], &*names[1]];
-                let gone = self.delete(&ask.caller, operation, bucket, &names).await?;
+                let doomed = Doomed { names: names.to_vec(), ..Doomed::default() };
+                let gone = self.delete(&ask.caller, operation, bucket, &doomed).await?;
                 if gone.is_empty() {
                     self.rules(bucket).await?;
                     if !self.s3_left(bucket, &names).await?.is_empty() {
@@ -388,6 +416,13 @@ impl Storage {
             }
             _ => Err(not_allowed()),
         }
+    }
+
+    async fn versioning(&self, caller: &Caller, bucket: &str) -> Result<Versioning, StorageError> {
+        let kept = "select versioning_status from storage.buckets where id = $1";
+        let mut tx = self.begin(caller, "storage.s3.bucket.get_versioning").await?;
+        let kept = sqlx::query_scalar(kept).bind(bucket).fetch_optional(&mut *tx).await?;
+        kept.ok_or_else(StorageError::no_bucket)
     }
 
     async fn s3_buckets(&self, ask: &Ask) -> Result<Response, StorageError> {
@@ -440,7 +475,8 @@ impl Storage {
         let token = ask.query("continuation-token").filter(|_| second);
         let from = match token {
             Some(token) => {
-                Cursor { by: Column::Name, at: None, descending: false, ..Cursor::read(token)? }
+                let after = Cursor::read(token)?.after;
+                Cursor { after, ..Cursor::default() }
             }
             None => Cursor {
                 after: asked(if second { "start-after" } else { "marker" }).into(),
@@ -496,7 +532,8 @@ impl Storage {
     async fn s3_left(&self, bucket: &str, names: &[&str]) -> Result<Vec<String>, StorageError> {
         let mut tx = self.begin(&Caller::service(), "").await?;
         let left = sqlx::query_scalar(
-            "select name from storage.objects where bucket_id = $1 and name collate \"C\" = any($2)",
+            "select name from storage.objects
+             where bucket_id = $1 and name collate \"C\" = any($2) and archived_at is null and not is_delete_marker",
         );
         Ok(left.bind(bucket).bind(names).fetch_all(&mut *tx).await?)
     }
@@ -526,7 +563,8 @@ impl Storage {
         self.rules(bucket).await?;
         let folders: Vec<_> = names.iter().map(|name| as_folder(name)).collect();
         let all: Vec<_> = names.iter().copied().chain(folders.iter().map(String::as_str)).collect();
-        self.delete(&ask.caller, "storage.s3.object.delete_many", bucket, &all).await?;
+        let doomed = Doomed { names: all.clone(), ..Doomed::default() };
+        self.delete(&ask.caller, "storage.s3.object.delete_many", bucket, &doomed).await?;
         let left = self.s3_left(bucket, &all).await?;
         let mut xml = Xml::new("DeleteResult");
         for (name, folder) in names.into_iter().zip(&folders) {
@@ -557,7 +595,7 @@ impl Storage {
         ask.only(&ANSWERED.each_ref().map(|(name, _)| *name))?;
         let reads = ask.parts.method == Method::GET;
         let operation = if reads { "storage.s3.object.get" } else { "storage.s3.object.info" };
-        let object = self.find(&ask.caller, operation, bucket, name).await?;
+        let object = self.find(&ask.caller, operation, (bucket, name), None).await?;
         let mut request = Request::new(Body::empty());
         // Asked with an entity tag, that alone counts.
         let seen =
@@ -647,7 +685,7 @@ impl Storage {
             )
         })?;
         check_bucket_name(bucket)?;
-        let object = self.find(&ask.caller, "storage.s3.object.copy", bucket, name).await?;
+        let object = self.find(&ask.caller, "storage.s3.object.copy", (bucket, name), None).await?;
         check_conditions(&ask.parts.headers, COPIED, &object)?;
         Ok((bucket.to_owned(), object))
     }
@@ -693,6 +731,55 @@ const KEY: &percent_encoding::AsciiSet =
 fn as_folder(name: &str) -> String {
     let placeholder = if name.ends_with('/') { ".emptyFolderPlaceholder" } else { "" };
     format!("{name}{placeholder}")
+}
+
+/// The rules in the words of REST, which are these with a small first letter.
+fn lifecycle_asked(asked: &[u8]) -> Result<Value, StorageError> {
+    fn value(node: Node) -> Result<Value, StorageError> {
+        if node.within.is_empty() {
+            return Ok(node.text.into());
+        }
+        let mut fields = Map::new();
+        for node in node.within {
+            let mut name = node.name.replace("ID", "id");
+            if let Some(first) = name.get_mut(..1) {
+                first.make_ascii_lowercase();
+            }
+            if fields.insert(name, value(node)?).is_some() {
+                return Err(xml::malformed());
+            }
+        }
+        Ok(fields.into())
+    }
+    let rules = xml::tree(asked, "LifecycleConfiguration")?.within;
+    if rules.iter().any(|it| it.name != "Rule") {
+        return Err(xml::malformed());
+    }
+    let rules = rules.into_iter().map(value).collect::<Result<Vec<_>, _>>()?;
+    lifecycle::read(&json!({ "rules": rules })).map_err(|problem| {
+        let (code, message) = match problem {
+            Problem::Malformed(message) => ("MalformedXML", message),
+            Problem::Argument(message) => ("InvalidArgument", message),
+            Problem::Request(message) => ("InvalidRequest", message),
+        };
+        StorageError::s3(400, code, message)
+    })
+}
+
+fn lifecycle_said(kept: &Value) -> String {
+    let mut xml = Xml::new("LifecycleConfiguration");
+    for rule in kept["rules"].as_array().into_iter().flatten() {
+        let said = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        xml.open("Rule").tag("ID", said(&rule["id"])).tag("Status", said(&rule["status"]));
+        xml.tag("Filter", "").open("NoncurrentVersionExpiration");
+        let expiration = &rule["noncurrentVersionExpiration"];
+        xml.tag("NoncurrentDays", &expiration["noncurrentDays"]);
+        if let Some(newer) = expiration.get("newerNoncurrentVersions") {
+            xml.tag("NewerNoncurrentVersions", newer);
+        }
+        xml.close("NoncurrentVersionExpiration").close("Rule");
+    }
+    xml.end("LifecycleConfiguration")
 }
 
 fn not_implemented(what: &str) -> StorageError {

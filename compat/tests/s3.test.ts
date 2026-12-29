@@ -9,19 +9,23 @@ import {
   CreateBucketCommand,
   CreateMultipartUploadCommand,
   DeleteBucketCommand,
+  DeleteBucketLifecycleCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
   GetBucketAclCommand,
+  GetBucketLifecycleConfigurationCommand,
   GetBucketLocationCommand,
   GetBucketVersioningCommand,
   GetObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
+  type LifecycleRule,
   ListBucketsCommand,
   ListMultipartUploadsCommand,
   ListObjectsCommand,
   ListObjectsV2Command,
   ListPartsCommand,
+  PutBucketLifecycleConfigurationCommand,
   PutObjectCommand,
   S3Client,
   type S3ClientConfig,
@@ -245,8 +249,30 @@ describe("buckets over S3", () => {
     await secret.send(new HeadBucketCommand({ Bucket }));
     const { LocationConstraint } = await secret.send(new GetBucketLocationCommand({ Bucket }));
     assert.equal(LocationConstraint, "local");
-    const { Status } = await secret.send(new GetBucketVersioningCommand({ Bucket }));
-    assert.notEqual(Status, "Enabled");
+    const versioning = async () =>
+      (await secret.send(new GetBucketVersioningCommand({ Bucket }))).Status;
+    assert.equal(await versioning(), undefined);
+    const Rules: LifecycleRule[] = [
+      {
+        ID: "a & b",
+        Status: "Enabled",
+        Filter: { Prefix: "" },
+        NoncurrentVersionExpiration: { NoncurrentDays: 3, NewerNoncurrentVersions: 2 },
+      },
+    ];
+    const LifecycleConfiguration = { Rules };
+    await secret.send(
+      new PutBucketLifecycleConfigurationCommand({ Bucket, LifecycleConfiguration }),
+    );
+    const lifecycle = () => secret.send(new GetBucketLifecycleConfigurationCommand({ Bucket }));
+    const [rule] = (await lifecycle()).Rules!;
+    assert.deepEqual([rule.ID, rule.Status], ["a & b", "Enabled"]);
+    assert.deepEqual(rule.NoncurrentVersionExpiration, Rules[0].NoncurrentVersionExpiration);
+    Rules[0].Expiration = { Days: 1 };
+    const more = new PutBucketLifecycleConfigurationCommand({ Bucket, LifecycleConfiguration });
+    assert.deepEqual(await refused(secret.send(more)), [400, "InvalidRequest"]);
+    await secret.send(new DeleteBucketLifecycleCommand({ Bucket }));
+    assert.deepEqual(await refused(lifecycle()), [404, "NoSuchLifecycleConfiguration"]);
 
     await secret.send(new PutObjectCommand({ Bucket, Key: "a", Body: "x" }));
     const early = await refused(secret.send(new DeleteBucketCommand({ Bucket })));

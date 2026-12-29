@@ -8,6 +8,7 @@ mod cdn;
 mod error;
 mod files;
 mod images;
+mod lifecycle;
 mod listing;
 mod objects;
 mod render;
@@ -15,6 +16,7 @@ mod resumable;
 mod robots;
 mod s3;
 mod uploads;
+mod versions;
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
@@ -24,7 +26,7 @@ use axum::body::Body as HttpBody;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
-use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post, put};
 use futures_util::StreamExt;
@@ -89,6 +91,7 @@ impl Storage {
     pub fn router(self) -> Router {
         let storage = Arc::new(self);
         tokio::spawn(clear_up(Arc::downgrade(&storage)));
+        tokio::spawn(lifecycle::carry_out(Arc::downgrade(&storage)));
         Router::new()
             // Uploads are measured as they are written; everything else is JSON, under the usual limit.
             .route("/status", get(|| async { StatusCode::OK }))
@@ -97,7 +100,7 @@ impl Storage {
             .route("/bucket/{id}/empty", post(buckets::empty))
             .route(
                 "/bucket/{id}/lifecycle",
-                any(async || StorageError::unsupported("Removing objects by age")),
+                get(lifecycle::get).put(lifecycle::put).delete(lifecycle::delete),
             )
             .route("/object/list/{bucket}", post(objects::list))
             .route("/object/list-v2/{bucket}", post(listing::list))
@@ -132,8 +135,6 @@ impl Storage {
             .route("/cdn/", delete(cdn::all))
             .route("/cdn/{bucket}", delete(cdn::bucket))
             .route("/cdn/{bucket}/{*name}", delete(cdn::object))
-            // S3 has its own word for it.
-            .route_layer(from_fn(only_the_current))
             .route("/version", get(async || VERSION))
             .route("/s3", any(s3::root))
             .route("/s3/", any(s3::root))
@@ -265,33 +266,9 @@ fn texts<'a>(body: &'a Value, field: &str) -> Result<Vec<&'a str>, StorageError>
     all.enumerate()
         .map(|(index, one)| match one {
             Value::String(text) => Ok(text.as_str()),
-            one if one.get("versionId").is_some() => Err(versions()),
             _ => Err(StorageError::invalid(format!("body/{field}/{index} must be string"))),
         })
         .collect()
-}
-
-fn versions() -> StorageError {
-    StorageError::unsupported("Keeping versions of an object")
-}
-
-/// Another version than the current one is never there, and what is done to it MUST NOT be done to that.
-async fn only_the_current(request: Request, next: Next) -> Response {
-    let query = request.uri().query().unwrap_or_default();
-    if url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == "versionId") {
-        return versions().into_response();
-    }
-    next.run(request).await
-}
-
-/// The same of a listing, which is of what is there now.
-fn list_only_the_current(body: &Value) -> Result<(), StorageError> {
-    for filter in ["noncurrentVersions", "deleteMarkers"] {
-        if text(body, filter)?.is_some_and(|filter| filter != "exclude") {
-            return Err(versions());
-        }
-    }
-    Ok(())
 }
 
 /// Reads what is left of a refused request's body. Closing the connection on a client that is still sending would

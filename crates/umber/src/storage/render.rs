@@ -25,7 +25,8 @@ pub async fn public(
     request: Request,
 ) -> Result<Response, StorageError> {
     let transform = read(&asked)?;
-    let object = storage.find_public("storage.render.image_public", &bucket, &name).await?;
+    let (place, version) = ((&*bucket, &*name), query.version.as_deref());
+    let object = storage.find_public("storage.render.image_public", place, version).await?;
     storage.render(&bucket, &object, &transform, query, None, request).await
 }
 
@@ -39,7 +40,8 @@ pub async fn authenticated(
 ) -> Result<Response, StorageError> {
     let transform = read(&asked)?;
     let operation = "storage.render.image_authenticated";
-    let object = storage.find(&caller, operation, &bucket, &name).await?;
+    let version = query.version.as_deref();
+    let object = storage.find(&caller, operation, (&bucket, &name), version).await?;
     storage.render(&bucket, &object, &transform, query, None, request).await
 }
 
@@ -54,7 +56,8 @@ pub async fn signed(
     let grant = storage.grant(link, "download", &bucket, &name)?;
     let transform = Transform::from_claims(&grant.claims)?;
     let operation = "storage.render.image_sign";
-    let object = storage.find(&Caller::service(), operation, &bucket, &name).await?;
+    let object =
+        storage.find(&Caller::service(), operation, (&bucket, &name), grant.version()).await?;
     storage.render(&bucket, &object, &transform, query, Some(grant.expires), request).await
 }
 

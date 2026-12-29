@@ -8,7 +8,7 @@ use futures_util::{Stream, StreamExt, TryStreamExt};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{Postgres, Transaction};
+use sqlx::Acquire;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use uuid::Uuid;
@@ -17,8 +17,10 @@ use super::buckets::Rules;
 use super::error::StorageError;
 use super::files::{Draft, check_bucket_name, check_name};
 use super::images::Transform;
+use super::listing::Rows;
+use super::versions::{self, Contents, Doomed, Gone, Place, Standing, Versioning};
 use super::{Body, Shared, Storage, json_body, located, message, required, robots};
-use crate::db::Caller;
+use crate::db::{Caller, become_caller};
 use crate::jwt::JwtError;
 
 pub type Located = Path<(String, String)>;
@@ -28,6 +30,9 @@ pub struct Object {
     id: Uuid,
     pub name: String,
     version: Option<String>,
+    /// Since when another is current.
+    archived_at: Option<DateTime<Utc>>,
+    is_versioned: bool,
     pub metadata: Option<Value>,
     pub user_metadata: Option<Value>,
     created_at: DateTime<Utc>,
@@ -192,6 +197,13 @@ pub struct Grant {
     pub claims: Value,
 }
 
+impl Grant {
+    /// The one it is for, if not whichever is current.
+    pub fn version(&self) -> Option<&str> {
+        self.claims["versionId"].as_str()
+    }
+}
+
 const UPLOAD_LINK_SECONDS: i64 = 7200;
 
 #[derive(Deserialize)]
@@ -203,6 +215,8 @@ pub struct LinkQuery {
 pub struct ReadQuery {
     /// Present but empty asks for a download under the object's own name.
     download: Option<String>,
+    #[serde(rename = "versionId")]
+    pub version: Option<String>,
 }
 
 // Writing
@@ -292,13 +306,13 @@ pub async fn copy(
     body: Body,
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
-    let (from, to) = endpoints(&body)?;
+    let (from, version, to) = endpoints(&body)?;
     let upsert = header(&headers, "x-upsert") == Some("true");
     // Onto itself it may be described anew.
     if from == to && !upsert {
         return Err(StorageError::duplicate("KeyAlreadyExists"));
     }
-    let source = storage.find(&caller, "storage.object.copy", from.0, from.1).await?;
+    let source = storage.find(&caller, "storage.object.copy", from, version).await?;
     let target = Target {
         caller: &caller,
         owner: caller.user_id(),
@@ -324,7 +338,8 @@ pub async fn copy(
             Some(given) => from_base64(given),
             // What is there keeps what its owner said of it.
             None => {
-                let kept = "select user_metadata from storage.objects where bucket_id = $1 and name collate \"C\" = $2";
+                let kept = "select user_metadata from storage.objects
+                     where bucket_id = $1 and name collate \"C\" = $2 and archived_at is null";
                 sqlx::query_scalar(kept)
                     .bind(to.0)
                     .bind(to.1)
@@ -338,15 +353,11 @@ pub async fn copy(
     }
     let id = storage.write(&target, description, known, contents).await?.id;
     // Of what they have just made, whether they may read it or not. Somebody may have removed it since.
-    let made: Option<Value> = sqlx::query_scalar(
-        "select to_jsonb(it) - 'path_tokens' || jsonb_build_object(
-           'owner', coalesce(owner_id, ''), 'owner_id', coalesce(owner_id, ''),
-           'archived_at', null, 'is_delete_marker', false, 'is_versioned', false
-         ) from storage.objects it where id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *storage.begin(&Caller::service(), target.operation).await?)
-    .await?;
+    let sql = format!("select {} from storage.objects it where id = $1", versions::ROW);
+    let made: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(&mut *storage.begin(&Caller::service(), target.operation).await?)
+        .await?;
     let mut answer = made.unwrap_or_else(|| json!({}));
     answer["Key"] = format!("{}/{}", to.0, to.1).into();
     answer["Id"] = json!(id);
@@ -359,11 +370,8 @@ pub async fn relocate(
     body: Body,
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
-    let (from, to) = endpoints(&body)?;
-    if from == to {
-        return Err(StorageError::duplicate("KeyAlreadyExists"));
-    }
-    let object = storage.find(&caller, "storage.object.move", from.0, from.1).await?;
+    let (from, version, to) = endpoints(&body)?;
+    let object = storage.find(&caller, "storage.object.move", from, version).await?;
     let rules = Rules::of(to.0, &mut *storage.begin(&Caller::service(), "").await?).await?;
     rules.check_mime(object.mime())?;
 
@@ -371,35 +379,79 @@ pub async fn relocate(
     let contents = storage.files.open(from.0, from.1, object.version()).await?;
     let limit = rules.size_limit(storage.file_size_limit);
     let draft = storage.files.draft(contents, limit).await?;
-    let mut tx = storage.begin(&caller, "storage.object.move").await?;
-    lock(&mut tx, [from, to]).await?;
-    let moved = sqlx::query(
-        "update storage.objects set bucket_id = $1, name = $2, updated_at = now()
-         where bucket_id = $3 and name collate \"C\" = $4 and version is not distinct from $5",
-    )
-    .bind(to.0)
-    .bind(to.1)
-    .bind(from.0)
-    .bind(from.1)
-    .bind(&object.version)
-    .execute(&mut *tx)
-    .await?;
-    if moved.rows_affected() == 0 {
+    let mut tx = storage.begin(&Caller::service(), "storage.object.move").await?;
+    versions::lock(&mut tx, &[from, to]).await?;
+    let kept = versions::versioning(&mut tx, from.0).await?;
+    let standing = Standing::of(&mut tx, to).await?;
+    let plain = kept == Versioning::Disabled && standing.versioning == Versioning::Disabled;
+    let moved = Ok(message("Successfully moved"));
+    // Where it is already. Of a bucket that keeps versions, an old one comes to be the current one again.
+    if from == to && (version.is_none() || plain) {
+        return moved;
+    }
+    if plain {
+        become_caller(&mut tx, &caller).await?;
+        let there = sqlx::query(
+            "update storage.objects set bucket_id = $1, name = $2, updated_at = now()
+             where bucket_id = $3 and name collate \"C\" = $4 and version is not distinct from $5",
+        )
+        .bind(to.0)
+        .bind(to.1)
+        .bind(from.0)
+        .bind(from.1)
+        .bind(&object.version)
+        .execute(&mut *tx)
+        .await?;
+        if there.rows_affected() == 0 {
+            return Err(StorageError::no_object());
+        }
+        storage.files.keep(&draft, to.0, to.1, object.version()).await?;
+        tx.commit().await?;
+        storage.files.remove(from.0, from.1, object.version()).await;
+        return moved;
+    }
+    if standing.present && from != to {
+        return Err(StorageError::duplicate("KeyAlreadyExists"));
+    }
+    let new = Uuid::new_v4().to_string();
+    let metadata = object.metadata.clone().unwrap_or_default();
+    let user_metadata = object.user_metadata.as_ref();
+    let contents = Contents { version: &new, metadata: &metadata, user_metadata };
+    let target = Target {
+        caller: &caller,
+        owner: caller.user_id(),
+        bucket: to.0,
+        name: to.1,
+        upsert: true,
+        operation: "storage.object.move",
+    };
+    let mut attempt = tx.begin().await?;
+    become_caller(&mut attempt, &caller).await?;
+    let gone = sqlx::query(
+        "delete from storage.objects
+         where bucket_id = $1 and name collate \"C\" = $2 and version is not distinct from $3
+           and (archived_at is null or $4)",
+    );
+    let gone = gone.bind(from.0).bind(from.1).bind(&object.version).bind(version.is_some());
+    let gone = gone.execute(&mut *attempt).await?;
+    if gone.rows_affected() == 0 {
         return Err(StorageError::no_object());
     }
-    storage.files.keep(&draft, to.0, to.1, object.version()).await?;
+    standing.try_to_write(&mut attempt, &target, contents).await?;
+    attempt.rollback().await?;
+    let (_, replaced) = standing.put(&mut tx, to.0, to.1, target.owner, contents).await?;
+    let one = [(from.1, object.version())];
+    let doomed: (&[&str], &[_]) = if version.is_some() { (&[], &one) } else { (&[from.1], &[]) };
+    let gone = versions::take(&mut tx, kept, from.0, target.owner, doomed).await?;
+    storage.files.keep(&draft, to.0, to.1, &new).await?;
     tx.commit().await?;
-    storage.files.remove(from.0, from.1, object.version()).await;
-    Ok(message("Successfully moved"))
+    storage.discard(to, replaced).await;
+    storage.clear(from.0, gone).await;
+    moved
 }
 
-type Place<'a> = (&'a str, &'a str);
-
 /// Where a copy or move goes from and to.
-fn endpoints(body: &Value) -> Result<(Place<'_>, Place<'_>), StorageError> {
-    if !body["sourceVersionId"].is_null() {
-        return Err(super::versions());
-    }
+fn endpoints(body: &Value) -> Result<(Place<'_>, Option<&str>, Place<'_>), StorageError> {
     let bucket = required(body, "bucketId")?;
     let from = required(body, "sourceKey")?;
     let to = required(body, "destinationKey")?;
@@ -410,24 +462,7 @@ fn endpoints(body: &Value) -> Result<(Place<'_>, Place<'_>), StorageError> {
     for name in [from, to] {
         check_name(name)?;
     }
-    Ok(((bucket, from), (to_bucket, to)))
-}
-
-/// One writer at a time per object, so the version a writer replaces is the one it removes.
-async fn lock(
-    tx: &mut Transaction<'static, Postgres>,
-    mut places: [Place<'_>; 2],
-) -> Result<(), sqlx::Error> {
-    // In one order everywhere, so two writers cannot wait for each other.
-    places.sort();
-    for (bucket, name) in places {
-        sqlx::query("select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1 || '/' || $2, 0))")
-            .bind(bucket)
-            .bind(name)
-            .execute(&mut **tx)
-            .await?;
-    }
-    Ok(())
+    Ok(((bucket, from), super::text(body, "sourceVersionId")?, (to_bucket, to)))
 }
 
 pub async fn remove(
@@ -437,20 +472,44 @@ pub async fn remove(
     body: Body,
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
-    let names = super::texts(&body, "prefixes")?;
-    let removed = storage.delete(&caller, DELETE, &bucket, &names).await?;
+    let removed = storage.delete(&caller, DELETE, &bucket, &doomed(&body)?).await?;
     Ok(Json(removed).into_response())
 }
 
 pub async fn remove_one(
     State(storage): Shared,
     Path((bucket, name)): Located,
+    Query(query): Query<ReadQuery>,
     caller: Caller,
 ) -> Result<Response, StorageError> {
-    if storage.delete(&caller, DELETE, &bucket, &[&name]).await?.is_empty() {
+    let doomed = match &query.version {
+        Some(version) => Doomed { versions: vec![(&name, version)], ..Doomed::default() },
+        None => Doomed { names: vec![&name], ..Doomed::default() },
+    };
+    if storage.delete(&caller, DELETE, &bucket, &doomed).await?.is_empty() {
         return Err(StorageError::no_object());
     }
     Ok(message("Successfully deleted"))
+}
+
+/// Names, and versions of names.
+fn doomed(body: &Value) -> Result<Doomed<'_>, StorageError> {
+    let mut doomed = Doomed::default();
+    let all = body["prefixes"].as_array();
+    let all = all.ok_or_else(|| StorageError::invalid("body/prefixes must be array"))?;
+    for (index, one) in all.iter().enumerate() {
+        match (one, &one["path"], &one["versionId"]) {
+            (Value::String(name), ..) => doomed.names.push(name),
+            (_, Value::String(name), Value::String(version)) => {
+                doomed.versions.push((name, version));
+            }
+            _ => {
+                let message = format!("body/prefixes/{index} must match a schema in anyOf");
+                return Err(StorageError::invalid(message));
+            }
+        }
+    }
+    Ok(doomed)
 }
 
 // Reading
@@ -462,7 +521,9 @@ pub async fn read(
     caller: Caller,
     request: Request,
 ) -> Result<Response, StorageError> {
-    let object = storage.find(&caller, "storage.object.get_authenticated", &bucket, &name).await?;
+    let operation = "storage.object.get_authenticated";
+    let version = query.version.as_deref();
+    let object = storage.find(&caller, operation, (&bucket, &name), version).await?;
     storage.serve(&bucket, &object, query, None, request).await
 }
 
@@ -472,7 +533,8 @@ pub async fn read_public(
     Query(query): Query<ReadQuery>,
     request: Request,
 ) -> Result<Response, StorageError> {
-    let object = storage.find_public("storage.object.get_public", &bucket, &name).await?;
+    let (place, version) = ((&*bucket, &*name), query.version.as_deref());
+    let object = storage.find_public("storage.object.get_public", place, version).await?;
     storage.serve(&bucket, &object, query, None, request).await
 }
 
@@ -489,24 +551,29 @@ pub async fn read_signed(
         return Err(StorageError::invalid_signature());
     }
     let operation = "storage.object.get_signed";
-    let object = storage.find(&Caller::service(), operation, &bucket, &name).await?;
+    let object =
+        storage.find(&Caller::service(), operation, (&bucket, &name), grant.version()).await?;
     storage.serve(&bucket, &object, query, Some(grant.expires), request).await
 }
 
 pub async fn info(
     State(storage): Shared,
     Path((bucket, name)): Located,
+    Query(query): Query<ReadQuery>,
     caller: Caller,
 ) -> Result<Response, StorageError> {
-    let object = storage.find(&caller, "storage.object.info", &bucket, &name).await?;
+    let (place, version) = ((&*bucket, &*name), query.version.as_deref());
+    let object = storage.find(&caller, "storage.object.info", place, version).await?;
     Ok(described(&bucket, &object))
 }
 
 pub async fn info_public(
     State(storage): Shared,
     Path((bucket, name)): Located,
+    Query(query): Query<ReadQuery>,
 ) -> Result<Response, StorageError> {
-    let object = storage.find_public("storage.object.info_public", &bucket, &name).await?;
+    let (place, version) = ((&*bucket, &*name), query.version.as_deref());
+    let object = storage.find_public("storage.object.info_public", place, version).await?;
     Ok(described(&bucket, &object))
 }
 
@@ -522,9 +589,12 @@ fn described(bucket: &str, object: &Object) -> Response {
         "cache_control": object.cache_control(),
         "content_encoding": object.encoding(),
         "etag": object.text("eTag"),
-        "metadata": object.user_metadata,
+        "metadata": object.user_metadata.as_ref().unwrap_or(&json!({})),
         "last_modified": object.updated_at,
         "created_at": object.created_at,
+        "archived_at": object.archived_at,
+        "is_delete_marker": false,
+        "is_versioned": object.is_versioned,
     });
     Json(body).into_response()
 }
@@ -537,9 +607,7 @@ pub async fn sign(
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
     let seconds = expires_in(&body)?;
-    if !body["versionId"].is_null() {
-        return Err(super::versions());
-    }
+    let version = super::text(&body, "versionId")?;
     let transform = match body.get("transform") {
         None => Transform::default(),
         Some(Value::Object(asked)) => {
@@ -547,8 +615,8 @@ pub async fn sign(
         }
         Some(_) => return Err(StorageError::invalid("body/transform must be object")),
     };
-    storage.find(&caller, "storage.object.sign", &bucket, &name).await?;
-    let url = storage.signed_url(&bucket, &name, seconds, transform);
+    storage.find(&caller, "storage.object.sign", (&bucket, &name), version).await?;
+    let url = storage.signed_url((&bucket, &name), version, seconds, transform);
     Ok(Json(json!({ "signedURL": url })).into_response())
 }
 
@@ -566,7 +634,8 @@ pub async fn sign_many(
     let paths = super::texts(&body, "paths")?;
     let mut tx = storage.begin(&caller, "storage.object.sign_many").await?;
     let readable: Vec<String> = sqlx::query_scalar(
-        "select name from storage.objects where bucket_id = $1 and name collate \"C\" = any($2)",
+        "select name from storage.objects
+         where bucket_id = $1 and name collate \"C\" = any($2) and archived_at is null and not is_delete_marker",
     )
     .bind(&bucket)
     .bind(&paths)
@@ -574,7 +643,7 @@ pub async fn sign_many(
     .await?;
     let answers = paths.iter().map(|path| {
         if readable.iter().any(|name| name == path) {
-            let url = storage.signed_url(&bucket, path, seconds, Transform::default());
+            let url = storage.signed_url((&bucket, path), None, seconds, Transform::default());
             json!({ "error": null, "path": path, "signedURL": url })
         } else {
             let error = "Either the object does not exist or you do not have access to it";
@@ -604,7 +673,7 @@ pub async fn list(
     body: Body,
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
-    super::list_only_the_current(&body)?;
+    let rows = Rows::asked(&body, None)?.sql();
     let prefix = required(&body, "prefix")?;
     let exact = super::switch(&body, "exactMatch")? == Some(true);
     let mut folder = prefix.trim_matches('/').to_owned();
@@ -621,8 +690,8 @@ pub async fn list(
         }
     };
     let order = match (super::text(sort, "column")?.unwrap_or("name"), descending) {
-        ("name", false) => "lower(name) collate \"C\"",
-        ("name", true) => "lower(name) collate \"C\" desc",
+        ("name", false) => "lower(name) collate \"C\", name collate \"C\"",
+        ("name", true) => "lower(name) collate \"C\" desc, name collate \"C\" desc",
         ("updated_at", false) => "id is not null, updated_at, name",
         ("updated_at", true) => "id is not null, updated_at desc, name",
         ("created_at", false) => "id is not null, created_at, name",
@@ -635,26 +704,33 @@ pub async fn list(
     };
     let folded = format!(
         "with found as (
-           select substr(name, length($2) + 1) as rest, id, version, updated_at, created_at, last_accessed_at, metadata
+           select substr(name, length($2) + 1) as rest, id, version, updated_at, created_at, last_accessed_at, metadata,
+             archived_at, is_delete_marker, is_versioned
            from storage.objects
-           where bucket_id = $1 and starts_with(lower(name) collate \"C\", lower($2 || $3))
+           where bucket_id = $1 and starts_with(lower(name) collate \"C\", lower($2 || $3)){rows}
          ), entries as (
            select distinct split_part(rest, '/', 1) as name, null::uuid as id, null as version,
              null::timestamptz as updated_at, null::timestamptz as created_at,
-             null::timestamptz as last_accessed_at, null::jsonb as metadata
+             null::timestamptz as last_accessed_at, null::jsonb as metadata,
+             null::timestamptz as archived_at, null::boolean as is_delete_marker, null::boolean as is_versioned
            from found where strpos(rest, '/') > 0
            union all
-           select rest, id, version, updated_at, created_at, last_accessed_at, metadata
+           select rest, id, version, updated_at, created_at, last_accessed_at, metadata, archived_at,
+             is_delete_marker, is_versioned
            from found where strpos(rest, '/') = 0
          )
-         select to_json(entries) from entries order by {order} limit $4 offset $5"
+         select to_json(entries) from entries order by {order}, archived_at desc, version desc limit $4 offset $5"
     );
-    const ONE: &str = "select to_json(entry) from (
-           select name, id, version, updated_at, created_at, last_accessed_at, metadata
+    let one = format!(
+        "select to_json(entry) from (
+           select name, id, version, updated_at, created_at, last_accessed_at, metadata, archived_at,
+             is_delete_marker, is_versioned
            from storage.objects
-           where bucket_id = $1 and name collate \"C\" = $2 and strpos(lower(name), lower($3)) > 0
-         ) entry limit $4 offset $5";
-    let (sql, folder) = if exact { (ONE, prefix) } else { (&*folded, &*folder) };
+           where bucket_id = $1 and name collate \"C\" = $2 and strpos(lower(name), lower($3)) > 0{rows}
+           order by {order}, archived_at desc, version desc
+         ) entry limit $4 offset $5"
+    );
+    let (sql, folder) = if exact { (one, prefix) } else { (folded, &*folder) };
     let limit = super::number(&body, "limit", 0)?.unwrap_or(100).min(1500);
     let offset = super::number(&body, "offset", 0)?.unwrap_or(0);
     let search = super::text(&body, "search")?.unwrap_or_default();
@@ -671,23 +747,30 @@ pub async fn list(
 }
 
 impl Storage {
-    /// The object, if `caller` may read it.
+    /// The object, or a version of it, if `caller` may read it.
     pub async fn find(
         &self,
         caller: &Caller,
         operation: &str,
-        bucket: &str,
-        name: &str,
+        (bucket, name): Place<'_>,
+        version: Option<&str>,
     ) -> Result<Object, StorageError> {
+        let which = match version {
+            Some(_) => "version = $3",
+            None => "archived_at is null and $3 is null",
+        };
+        let sql = format!(
+            "select id, name, version, archived_at, is_versioned, metadata, user_metadata, created_at, updated_at
+             from storage.objects
+             where bucket_id = $1 and name collate \"C\" = $2 and {which} and not is_delete_marker"
+        );
         let mut tx = self.begin(caller, operation).await?;
-        let object = sqlx::query_as(
-            "select id, name, version, metadata, user_metadata, created_at, updated_at
-             from storage.objects where bucket_id = $1 and name collate \"C\" = $2",
-        )
-        .bind(bucket)
-        .bind(name)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let object = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(bucket)
+            .bind(name)
+            .bind(version)
+            .fetch_optional(&mut *tx)
+            .await?;
         object.ok_or_else(StorageError::no_object)
     }
 
@@ -695,27 +778,35 @@ impl Storage {
     pub async fn find_public(
         &self,
         operation: &str,
-        bucket: &str,
-        name: &str,
+        place: Place<'_>,
+        version: Option<&str>,
     ) -> Result<Object, StorageError> {
         let service = Caller::service();
         let mut tx = self.begin(&service, operation).await?;
-        let rules = Rules::of(bucket, &mut *tx).await?;
+        let rules = Rules::of(place.0, &mut *tx).await?;
         drop(tx);
         if !rules.public {
             return Err(StorageError::no_bucket());
         }
-        self.find(&service, operation, bucket, name).await
+        self.find(&service, operation, place, version).await
     }
 
-    fn signed_url(&self, bucket: &str, name: &str, seconds: i64, transform: Transform) -> String {
+    fn signed_url(
+        &self,
+        (bucket, name): Place<'_>,
+        version: Option<&str>,
+        seconds: i64,
+        transform: Transform,
+    ) -> String {
         let now = Utc::now().timestamp();
         let mut claims = json!({
             "url": format!("{bucket}/{name}"), "scope": "download", "iat": now, "exp": now + seconds,
         });
         let (steps, format) = transform.claims();
         let service = if steps.is_some() { "render/image" } else { "object" };
-        for (claim, value) in [("transformations", steps.as_deref()), ("format", format)] {
+        for (claim, value) in
+            [("transformations", steps.as_deref()), ("format", format), ("versionId", version)]
+        {
             if let Some(value) = value {
                 claims[claim] = value.into();
             }
@@ -884,9 +975,11 @@ impl Storage {
         shown: &Value,
         user_metadata: Option<&Value>,
     ) -> Result<Rules, StorageError> {
-        let rules = self.rules(target.bucket).await?;
-        let mut tx = self.begin(target.caller, target.operation).await?;
-        insert(&mut tx, target, Uuid::new_v4(), "", shown, user_metadata).await?;
+        let mut tx = self.begin(&Caller::service(), target.operation).await?;
+        let rules = Rules::of(target.bucket, &mut *tx).await?;
+        let standing = Standing::of(&mut tx, (target.bucket, target.name)).await?;
+        let contents = Contents { version: "", metadata: shown, user_metadata };
+        standing.try_to_write(&mut tx, target, contents).await?;
         tx.rollback().await?;
         Ok(rules)
     }
@@ -924,17 +1017,10 @@ impl Storage {
         let (bucket, name) = (target.bucket, target.name);
 
         let mut tx = self.begin(&Caller::service(), target.operation).await?;
-        lock(&mut tx, [(bucket, name); 2]).await?;
-        let replaced: Option<(Uuid, Option<String>)> = sqlx::query_as(
-            "select id, version from storage.objects where bucket_id = $1 and name collate \"C\" = $2",
-        )
-        .bind(bucket)
-        .bind(name)
-        .fetch_optional(&mut *tx)
-        .await?;
-        crate::db::become_caller(&mut tx, target.caller).await?;
-        let id = replaced.as_ref().map_or_else(Uuid::new_v4, |(id, _)| *id);
-        insert(&mut tx, target, id, version, metadata, user_metadata).await?;
+        versions::lock(&mut tx, &[(bucket, name)]).await?;
+        let standing = Standing::of(&mut tx, (bucket, name)).await?;
+        let contents = Contents { version, metadata, user_metadata };
+        let (id, replaced) = standing.write(&mut tx, target, contents).await?;
         self.files.keep(draft, bucket, name, version).await?;
         if let Err(error) = tx.commit().await {
             // The answer may be what is missing, and not the commit. Without knowing, a file too many does no harm.
@@ -947,10 +1033,14 @@ impl Storage {
                 Err(_) => return Err(error.into()),
             }
         }
-        if let Some((_, Some(old))) = replaced {
-            self.files.remove(bucket, name, &old).await;
-        }
+        self.discard((bucket, name), replaced).await;
         Ok(id)
+    }
+
+    async fn discard(&self, (bucket, name): Place<'_>, version: Option<String>) {
+        if let Some(version) = version {
+            self.files.remove(bucket, name, &version).await;
+        }
     }
 
     /// The object that has this version, once whoever is writing it has ended.
@@ -961,7 +1051,7 @@ impl Storage {
         version: &str,
     ) -> Result<Option<Uuid>, sqlx::Error> {
         let mut tx = self.begin(&Caller::service(), "").await?;
-        lock(&mut tx, [(bucket, name); 2]).await?;
+        versions::lock(&mut tx, &[(bucket, name)]).await?;
         sqlx::query_scalar(
             "select id from storage.objects where bucket_id = $1 and name collate \"C\" = $2 and version = $3",
         )
@@ -972,30 +1062,27 @@ impl Storage {
         .await
     }
 
-    /// Removes what the caller may remove of `names`, and says what that was.
+    /// Removes what the caller may remove, and says what that was.
     pub async fn delete(
         &self,
         caller: &Caller,
         operation: &str,
         bucket: &str,
-        names: &[&str],
+        doomed: &Doomed<'_>,
     ) -> Result<Vec<Value>, StorageError> {
-        let mut tx = self.begin(caller, operation).await?;
-        let removed: Vec<Value> = sqlx::query_scalar(
-            "delete from storage.objects where bucket_id = $1 and name collate \"C\" = any($2)
-             returning to_jsonb(objects) - 'path_tokens'",
-        )
-        .bind(bucket)
-        .bind(names)
-        .fetch_all(&mut *tx)
-        .await?;
+        let mut tx = self.begin(&Caller::service(), operation).await?;
+        let mut gone = versions::remove(&mut tx, caller, bucket, doomed).await?;
         tx.commit().await?;
-        for object in &removed {
-            let name = object["name"].as_str().unwrap_or_default();
-            let version = object["version"].as_str().unwrap_or_default();
-            self.files.remove(bucket, name, version).await;
+        let rows = std::mem::take(&mut gone.rows);
+        self.clear(bucket, gone).await;
+        Ok(rows)
+    }
+
+    /// Once the rows are gone.
+    pub async fn clear(&self, bucket: &str, gone: Gone) {
+        for (name, version) in gone.files {
+            self.files.remove(bucket, &name, &version).await;
         }
-        Ok(removed)
     }
 }
 
@@ -1026,38 +1113,6 @@ pub fn content_encoding(said: &str) -> Result<Option<String>, StorageError> {
         return Err(StorageError::invalid_parameter("contentEncoding"));
     }
     Ok((!codings.is_empty()).then(|| codings.join(", ")))
-}
-
-/// Asks for nothing back: that would need a policy to read, and a bucket may be for dropping files into only.
-async fn insert(
-    tx: &mut Transaction<'static, Postgres>,
-    target: &Target<'_>,
-    id: Uuid,
-    version: &str,
-    metadata: &Value,
-    user_metadata: Option<&Value>,
-) -> Result<(), sqlx::Error> {
-    const INSERT: &str = "insert into storage.objects
-        (id, bucket_id, name, owner, owner_id, version, metadata, user_metadata)
-        values ($1, $2, $3, $4, $5, $6, $7, $8)";
-    const UPSERT: &str = "insert into storage.objects
-        (id, bucket_id, name, owner, owner_id, version, metadata, user_metadata)
-        values ($1, $2, $3, $4, $5, $6, $7, $8)
-        on conflict (bucket_id, name) do update set
-          owner = excluded.owner, owner_id = excluded.owner_id, version = excluded.version,
-          metadata = excluded.metadata, user_metadata = excluded.user_metadata, updated_at = now()";
-    sqlx::query(if target.upsert { UPSERT } else { INSERT })
-        .bind(id)
-        .bind(target.bucket)
-        .bind(target.name)
-        .bind(target.owner.and_then(|owner| owner.parse::<Uuid>().ok()))
-        .bind(target.owner)
-        .bind(version)
-        .bind(metadata)
-        .bind(user_metadata)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
 }
 
 /// A form's field that describes the file; the file alone may be long.

@@ -52,61 +52,69 @@ impl Xml {
     }
 }
 
-type Fields = Vec<(String, String)>;
+/// An element of a request.
+#[derive(Default)]
+pub struct Node {
+    pub name: String,
+    pub text: String,
+    pub within: Vec<Node>,
+}
 
-/// What a request's root says of itself, and its elements named `item`, each as what its own children say. Nothing
-/// deeper is looked at.
-pub fn read(text: &[u8], root: &str, item: &str) -> Result<(Fields, Vec<Fields>), StorageError> {
-    let malformed = || {
-        let message = "The XML you provided was not well-formed or did not validate against our published schema";
-        StorageError::s3(400, "MalformedXML", message)
-    };
+/// How deep anything asked for here goes. What is deeper is not looked at.
+const DEEP: usize = 5;
+
+pub fn malformed() -> StorageError {
+    let message =
+        "The XML you provided was not well-formed or did not validate against our published schema";
+    StorageError::s3(400, "MalformedXML", message)
+}
+
+/// A request's root, which MUST have this name.
+pub fn tree(text: &[u8], root: &str) -> Result<Node, StorageError> {
     let mut reader = Reader::from_str(std::str::from_utf8(text).map_err(|_| malformed())?);
     reader.config_mut().expand_empty_elements = true;
-    let (mut own, mut items, mut rooted) = (vec![], vec![], false);
-    let mut path = Vec::<String>::new();
+    // What is open, below a document that holds the root.
+    let mut open = vec![Node::default()];
     loop {
+        let last = open.last_mut().ok_or_else(malformed)?;
         match reader.read_event().map_err(|_| malformed())? {
             Event::Start(tag) => {
-                path.push(tag.local_name().as_ref().to_owned());
-                rooted |= path == [root];
-                match path.len() {
-                    2 if path[1] == item => items.push(vec![]),
-                    2 => own.push((path[1].clone(), String::new())),
-                    3 if path[1] == item => {
-                        let item = items.last_mut().ok_or_else(malformed)?;
-                        item.push((path[2].clone(), String::new()));
-                    }
-                    _ => {}
+                let name = tag.local_name().as_ref().to_owned();
+                open.push(Node { name, ..Node::default() });
+            }
+            Event::End(_) => {
+                let depth = open.len();
+                let done = open.pop().ok_or_else(malformed)?;
+                if let Some(parent) = open.last_mut().filter(|_| depth <= DEEP) {
+                    parent.within.push(done);
                 }
             }
-            Event::End(_) => drop(path.pop()),
-            Event::Text(text) => {
-                add(&path, item, &mut own, &mut items, &text.xml10_content());
-            }
+            Event::Text(text) => last.text += &text.xml10_content(),
             Event::GeneralRef(entity) => {
                 let c = entity.resolve_char_ref().map_err(|_| malformed())?;
                 let known =
                     quick_xml::escape::resolve_predefined_entity(&entity).map(str::to_owned);
-                let text = c.map(String::from).or(known).ok_or_else(malformed)?;
-                add(&path, item, &mut own, &mut items, &text);
+                last.text += &c.map(String::from).or(known).ok_or_else(malformed)?;
             }
             // Anything else a document may hold, one of these has no use for.
             Event::DocType(_) | Event::CData(_) => return Err(malformed()),
-            Event::Eof if rooted && path.is_empty() => return Ok((own, items)),
+            Event::Eof if open.len() == 1 => {
+                let first = open.remove(0).within.into_iter().next();
+                return first.filter(|it| it.name == root).ok_or_else(malformed);
+            }
             Event::Eof => return Err(malformed()),
             _ => {}
         }
     }
 }
 
-fn add(path: &[String], item: &str, own: &mut Fields, items: &mut [Fields], text: &str) {
-    let field = match path {
-        [_, of, _] if of == item => items.last_mut().and_then(|fields| fields.last_mut()),
-        [_, of] if of != item => own.last_mut(),
-        _ => None,
-    };
-    if let Some((_, value)) = field {
-        *value += text;
-    }
+type Fields = Vec<(String, String)>;
+
+/// What a request's root says of itself, and its elements named `item`, each as what its own children say. Nothing
+/// deeper is looked at.
+pub fn read(text: &[u8], root: &str, item: &str) -> Result<(Fields, Vec<Fields>), StorageError> {
+    let fields = |nodes: Vec<Node>| nodes.into_iter().map(|it| (it.name, it.text)).collect();
+    let (items, own) =
+        tree(text, root)?.within.into_iter().partition::<Vec<_>, _>(|it| it.name == item);
+    Ok((fields(own), items.into_iter().map(|it| fields(it.within)).collect()))
 }

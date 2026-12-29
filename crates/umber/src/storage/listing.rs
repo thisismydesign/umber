@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::error::StorageError;
-use super::{Body, Shared, Storage, json_body};
+use super::{Body, Shared, Storage, json_body, text};
 use crate::db::Caller;
 
 /// The most a page holds.
@@ -27,6 +27,76 @@ pub struct Entry {
     pub created_at: Option<DateTime<Utc>>,
     pub last_accessed_at: Option<DateTime<Utc>>,
     pub metadata: Option<Value>,
+    /// Since when another is current.
+    archived_at: Option<DateTime<Utc>>,
+    is_delete_marker: Option<bool>,
+    is_versioned: Option<bool>,
+}
+
+/// Whether to list a kind of row beside the usual ones, or alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Extra {
+    #[default]
+    Exclude,
+    Include,
+    Only,
+}
+
+/// Which rows of an object to list. Usually its current one, unless that says it was removed.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Rows {
+    noncurrent: Extra,
+    markers: Extra,
+}
+
+impl Rows {
+    /// What a request says of it. What it says nothing of is as in `known`, a page before; it may not say otherwise.
+    pub fn asked(body: &Value, known: Option<Self>) -> Result<Self, StorageError> {
+        let one = |field: &str, known: Option<Extra>| {
+            let asked = match text(body, field)? {
+                None => return Ok(known.unwrap_or_default()),
+                Some("exclude") => Extra::Exclude,
+                Some("include") => Extra::Include,
+                Some("only") => Extra::Only,
+                Some(_) => {
+                    let what = "must be equal to one of the allowed values";
+                    return Err(StorageError::invalid(format!("body/{field} {what}")));
+                }
+            };
+            match known.filter(|known| *known != asked) {
+                Some(known) => Err(another(field, &format!("{known:?}").to_lowercase())),
+                None => Ok(asked),
+            }
+        };
+        Ok(Self {
+            noncurrent: one("noncurrentVersions", known.map(|known| known.noncurrent))?,
+            markers: one("deleteMarkers", known.map(|known| known.markers))?,
+        })
+    }
+
+    pub fn sql(self) -> String {
+        let one = |extra, usual: &str, other: &str| match extra {
+            Extra::Exclude => format!(" and {usual}"),
+            Extra::Include => String::new(),
+            Extra::Only => format!(" and {other}"),
+        };
+        one(self.noncurrent, "archived_at is null", "archived_at is not null")
+            + &one(self.markers, "not is_delete_marker", "is_delete_marker")
+    }
+
+    /// Whether a name can be there more than once.
+    fn many(self) -> bool {
+        self.noncurrent != Extra::Exclude
+    }
+}
+
+/// A page asked for with something else than the one before it.
+fn another(field: &str, was: &str) -> StorageError {
+    let message = format!(
+        "{field} must match the value used to obtain this continuation token (expected \"{was}\")"
+    );
+    StorageError { message, ..StorageError::invalid_parameter(field) }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -47,6 +117,13 @@ pub struct Cursor {
     /// Of the one object that has the prefix for its name.
     #[serde(default)]
     pub exact: bool,
+    #[serde(default)]
+    pub rows: Rows,
+    /// Of a name that is there more than once, which one.
+    #[serde(default)]
+    pub archived_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 impl Cursor {
@@ -81,23 +158,35 @@ impl Storage {
         if limit == 0 {
             return Ok(Page::default());
         }
-        const OBJECTS: &str = "select name collate \"C\" as name, id, version, updated_at, created_at,
-               last_accessed_at, metadata
+        let rows = from.rows.sql();
+        let objects = format!(
+            "select name collate \"C\" as name, id, version, updated_at, created_at,
+               last_accessed_at, metadata, archived_at, is_delete_marker, is_versioned
              from storage.objects
-             where bucket_id = $1 and starts_with(name, $2) and name collate \"C\" >= $2 and $3 = ''";
+             where bucket_id = $1 and starts_with(name, $2) and name collate \"C\" >= $2 and $3 = ''{rows}"
+        );
         // What comes before the first delimiter after the prefix is a folder.
         const FOLDED: &str = "select name collate \"C\" as name, id, version, updated_at, created_at,
-               last_accessed_at, metadata
+               last_accessed_at, metadata, archived_at, is_delete_marker, is_versioned
              from found where cut = 0
              union all
              select left(name, length($2) + cut + length($3) - 1) collate \"C\", null, null, max(updated_at),
-               max(created_at), max(last_accessed_at), null
+               max(created_at), max(last_accessed_at), null, null, null, null
              from found where cut > 0 group by 1";
         let (order, than) = if from.descending { ("desc", "<") } else { ("asc", ">") };
-        let past = match from.descending {
+        let past = match (from.descending, from.rows.many()) {
             // Nothing comes before the empty name; said plainly, so that the index leads there.
-            false => "name collate \"C\" > $4",
-            true => "($6 or name collate \"C\" < $4)",
+            (false, false) => "name collate \"C\" > $4",
+            (true, false) => "($6 or name collate \"C\" < $4)",
+            // The rest of a name's versions, from the current one back.
+            (false, true) => {
+                "name collate \"C\" >= $4 and (name <> $4 or id is not null and \
+                 (coalesce(archived_at, 'infinity'), coalesce(version, '')) < (coalesce($8, 'infinity'), $9))"
+            }
+            (true, true) => {
+                "($6 or name collate \"C\" <= $4 and (name <> $4 or id is not null and \
+                 (coalesce(archived_at, 'infinity'), coalesce(version, '')) < (coalesce($8, 'infinity'), $9)))"
+            }
         };
         let column = match from.by {
             Column::Name => "null::timestamptz",
@@ -105,30 +194,37 @@ impl Storage {
             Column::Updated => "updated_at",
         };
         let after = match (from.by, delimiter) {
-            (Column::Name, "") => format!("{past} and $5::timestamptz is null and $6 is not null"),
+            (Column::Name, "") => past.to_owned(),
             // A folder whose rest is still to come counts, though its own name is past.
-            (Column::Name, _) => format!(
-                "({past} or id is null and name <> $4 and starts_with($4, name))
-                 and $5::timestamptz is null and $6 is not null"
+            (Column::Name, _) => {
+                format!("({past} or id is null and name <> $4 and starts_with($4, name))")
+            }
+            _ => format!(
+                "($6 or ({column}, name, coalesce(version, '')) {than} ($5, $4 collate \"C\", $9))"
             ),
-            _ => format!("($6 or ({column}, name) {than} ($5, $4 collate \"C\"))"),
         };
         let (first, source) = match delimiter {
-            "" => (String::new(), OBJECTS),
+            "" => (String::new(), &*objects),
             _ => {
                 let past = if from.by == Column::Name { past } else { "true" };
                 let found = format!(
                     "with found as (
                        select *, strpos(substr(name, length($2) + 1), $3) as cut from storage.objects
-                       where bucket_id = $1 and starts_with(name, $2) and name collate \"C\" >= $2 and {past}) "
+                       where bucket_id = $1 and starts_with(name, $2) and name collate \"C\" >= $2 and {past}{rows}) "
                 );
                 (found, FOLDED)
             }
         };
         let after = if from.exact { format!("{after} and name = $2") } else { after };
+        let within = match from.by {
+            Column::Name => "archived_at desc, version desc".to_owned(),
+            _ => format!("version {order}"),
+        };
+        // Said of every value, as not every order has a use for it.
         let sql = format!(
-            "{first} select * from ({source}) entries where {after}
-             order by {column} {order}, name {order} limit $7"
+            "{first} select * from ({source}) entries
+             where {after} and num_nulls($4, $5::timestamptz, $6::bool, $8::timestamptz, $9::text) is not null
+             order by {column} {order}, name {order}, {within} limit $7"
         );
         let mut tx = self.begin(caller, operation).await?;
         let mut entries: Vec<Entry> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -139,6 +235,8 @@ impl Storage {
             .bind(from.at)
             .bind(from.after.is_empty())
             .bind(limit as i64 + 1)
+            .bind(from.archived_at)
+            .bind(from.version.as_deref().unwrap_or_default())
             .fetch_all(&mut *tx)
             .await?;
         let more = entries.len() > limit;
@@ -150,6 +248,8 @@ impl Storage {
                 Column::Created => last.created_at,
                 Column::Updated => last.updated_at,
             },
+            archived_at: last.archived_at,
+            version: last.version.clone(),
             ..from
         });
         let (folders, objects) = entries.into_iter().partition(|entry| entry.id.is_none());
@@ -164,7 +264,6 @@ pub async fn list(
     body: Body,
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
-    super::list_only_the_current(&body)?;
     let limit = super::number(&body, "limit", 1)?;
     let limit = limit.map_or(PAGE, |limit| limit.min(PAGE as i64) as usize);
     let one_of = |name| {
@@ -173,47 +272,47 @@ pub async fn list(
         ))
     };
     let exact = super::switch(&body, "exactMatch")?;
-    let from = match super::text(&body, "cursor")? {
+    let from = match text(&body, "cursor")? {
         Some(cursor) => {
             let cursor = Cursor::read(cursor)?;
             if exact.is_some_and(|exact| exact != cursor.exact) {
-                return Err(StorageError::invalid_parameter("exactMatch"));
+                return Err(another("exactMatch", &cursor.exact.to_string()));
             }
-            cursor
+            Cursor { rows: Rows::asked(&body, Some(cursor.rows))?, ..cursor }
         }
         None => Cursor {
-            by: match super::text(&body["sortBy"], "column")? {
+            by: match text(&body["sortBy"], "column")? {
                 None | Some("name") => Column::Name,
                 Some("created_at") => Column::Created,
                 Some("updated_at") => Column::Updated,
                 Some(_) => return Err(one_of("column")),
             },
-            descending: match super::text(&body["sortBy"], "order")? {
+            descending: match text(&body["sortBy"], "order")? {
                 None | Some("asc") => false,
                 Some("desc") => true,
                 Some(_) => return Err(one_of("order")),
             },
             exact: exact == Some(true),
+            rows: Rows::asked(&body, None)?,
             ..Cursor::default()
         },
     };
-    let prefix = super::text(&body, "prefix")?.unwrap_or_default();
+    let prefix = text(&body, "prefix")?.unwrap_or_default();
     let folded = super::switch(&body, "with_delimiter")? == Some(true) && !from.exact;
     let delimiter = if folded { "/" } else { "" };
+    let by_name = from.by == Column::Name;
     let operation = "storage.object.list_v2";
     let page = storage.page(&caller, operation, &bucket, (prefix, delimiter), from, limit).await?;
     let folder = |entry: &Entry| {
+        // Of several objects only the order has a time to say.
+        let time = |time: Option<DateTime<Utc>>| time.filter(|_| !by_name);
         json!({
             "name": entry.name, "bucket_id": bucket, "id": null, "last_accessed_at": null,
-            "updated_at": entry.updated_at, "created_at": entry.created_at,
+            "updated_at": time(entry.updated_at), "created_at": time(entry.created_at),
         })
     };
     let object = |entry: &Entry| {
         let mut said = json!(entry);
-        // There are no versions here.
-        said["archived_at"] = Value::Null;
-        said["is_delete_marker"] = false.into();
-        said["is_versioned"] = false.into();
         if !delimiter.is_empty() {
             // The name in its folder.
             said["key"] = entry.name.rsplit('/').next().into();

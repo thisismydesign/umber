@@ -119,11 +119,13 @@ A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead o
 | Image transformation of JPEG, PNG, WebP and GIF: size, `resize`, `quality`, `format`, AVIF among them, `gravity` with its offsets, WebP by `Accept`, signed | yes |
 | Resumable uploads, as `tus-js-client` and Uppy send them, with a session, a key or a signed upload link | yes |
 | `listV2`: pages by cursor, folders, order; `exactMatch` in both listings | yes |
+| Buckets that keep versions: reading, listing, copying, moving, signing and removing them, delete markers, suspending | yes |
+| Lifecycles that remove old versions, here and with S3 | yes; carried out once an hour |
 | `X-Robots-Tag`, kept with a file and sent back | yes |
 | `purgeCache`, `purgeBucketCache` | with `UMBER_CDN_PURGE_URL` |
 | S3, as Amazon's client and CLI speak it, with a key pair, a session or a signed address: buckets; objects with ranges, conditions, metadata and checksums; copy; delete; both listings; uploads in parts | yes |
-| S3's versions, tags, ACLs, encryption, lifecycles, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts, checksums other than MD5 in `Content-MD5`, CRC32, CRC32C, CRC64NVME, SHA1 and SHA256 | `501` |
-| Resumable uploads of unknown length or put together from parts, versions (`versionId`, `versioningStatus`, `noncurrentVersions`), lifecycles, analytics and vector buckets | `501` |
+| S3's versions, tags, ACLs, encryption, `If-Match` for writing, form uploads, whole-object checksums of uploads in parts, checksums other than MD5 in `Content-MD5`, CRC32, CRC32C, CRC64NVME, SHA1 and SHA256 | `501` |
+| Resumable uploads of unknown length or put together from parts, analytics and vector buckets | `501` |
 
 ## Realtime
 
@@ -195,8 +197,11 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - Emptying a bucket finishes before it answers.
 - A copy has to be of a type and size its bucket allows. Supabase looks at neither.
 - `createSignedUrls` with a `transform` is `501`. Supabase passes over it and signs the originals.
+- What a lifecycle says is carried out here too, an hour after a version's time is over at the latest. storage-api keeps the rules, and Supabase's platform carries them out.
+- Versions are off in Supabase's local stack unless its storage-api has `STORAGE_VERSIONING_ENABLED` and `STORAGE_LIFECYCLE_ENABLED`. Here a bucket has them when it asks.
+- An object may have several rows in `storage.objects`: those with `archived_at` are no longer current, and one with `is_delete_marker` says that it was removed. An older storage-api that has no versions finds its unique index on the name gone.
 - On a database that storage-api made, `storage.search`, `search_v2`, `get_size_by_bucket` and whether rows may be deleted in SQL stay as its version left them.
-- `storage.search` and `search_v2` take `%` and `_` in a prefix for what they are; there are no versions to include.
+- `storage.search` and `search_v2` take `%` and `_` in a prefix for what they are.
 - The roles `supabase_read_only_user`, `supabase_etl_admin`, `supabase_privileged_role` and `pgbouncer` are there to be named in migrations. They cannot log in and have no rights of their own.
 - AVIF, TIFF and HEIC images cannot be transformed. `format=avif` makes AVIF of others, up to 5 megapixels as they go out, and of a moving GIF its first frame. SVG goes out as it is; Supabase draws it when asked for WebP.
 - A transformed GIF that moves stays a GIF for callers that take WebP, up to its 60th frame. Of a moving WebP or PNG the first frame is left.

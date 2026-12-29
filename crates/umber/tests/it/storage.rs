@@ -52,13 +52,13 @@ impl StorageCalls for App {
 }
 
 /// Status and code of a refusal.
-fn refusal(answer: &Answer) -> (String, String) {
+pub fn refusal(answer: &Answer) -> (String, String) {
     let body = answer.json();
     let field = |name: &str| body[name].as_str().unwrap_or_default().to_owned();
     (field("statusCode"), field("code"))
 }
 
-fn refused(status: &str, code: &str) -> (String, String) {
+pub fn refused(status: &str, code: &str) -> (String, String) {
     (status.into(), code.into())
 }
 
@@ -360,7 +360,6 @@ async fn moves_and_copies_under_the_callers_rights() {
     for (verb, from, to, expected) in [
         ("copy", place("a"), place("b"), refused("409", "KeyAlreadyExists")),
         ("move", place("a"), place("b"), refused("409", "KeyAlreadyExists")),
-        ("move", place("a"), place("a"), refused("409", "KeyAlreadyExists")),
         ("move", place("c"), place("x"), refused("404", "NoSuchKey")),
         ("copy", place("c"), place("x"), refused("404", "NoSuchKey")),
         ("move", place("a"), format!("{stranger}/a"), refused("403", "AccessDenied")),
@@ -378,11 +377,10 @@ async fn moves_and_copies_under_the_callers_rights() {
     let copied = app.storage("POST", "/object/copy", &service, across.clone()).await;
     assert_eq!(copied.json()["Key"], "open/a");
     let itself = json!({ "bucketId": "open", "sourceKey": "a", "destinationKey": "a" });
-    for verb in ["move", "copy"] {
-        let path = format!("/object/{verb}");
-        let answer = app.storage("POST", &path, &service, itself.clone()).await;
-        assert_eq!(refusal(&answer), refused("409", "KeyAlreadyExists"));
-    }
+    let copied = app.storage("POST", "/object/copy", &service, itself.clone()).await;
+    assert_eq!(refusal(&copied), refused("409", "KeyAlreadyExists"));
+    let moved = app.storage("POST", "/object/move", &service, itself).await;
+    assert_eq!(moved.json()["message"], "Successfully moved");
     let mut nowhere = across;
     nowhere["destinationBucket"] = json!("none");
     for verb in ["move", "copy"] {
@@ -731,9 +729,6 @@ async fn names_what_it_does_not_support() {
         assert_eq!(ask(path).await.status, StatusCode::NOT_IMPLEMENTED);
     }
     assert_eq!(ask("/none").await.status, StatusCode::NOT_FOUND);
-    for path in ["/bucket/open/lifecycle", "/object/public/open/a?versionId=x"] {
-        assert_eq!(refusal(&ask(path).await), refused("501", "NotSupported"), "{path}");
-    }
     let body = app.call("POST", "/storage/v1/bucket").key(SECRET_KEY);
     let body = body.header("content-type", "application/json").body("{");
     assert_eq!(refusal(&body.send().await), refused("400", "InvalidRequest"));
@@ -747,29 +742,30 @@ async fn refuses_what_it_would_have_to_pass_over() {
         let path = format!("/storage/v1/object/open/{name}");
         app.call("POST", &path).token(&service).body("x").send().await;
     }
-    let version = json!({ "path": "a", "versionId": "x" });
-    let of_a_version = json!({ "bucketId": "open", "sourceKey": "a", "destinationKey": "c", "sourceVersionId": "x" });
+    let of_a_version = json!({ "bucketId": "open", "sourceKey": "a", "destinationKey": "c", "sourceVersionId": 1 });
     let unsupported = refused("501", "NotSupported");
     let invalid = refused("400", "InvalidRequest");
     for (method, path, body, expected) in [
         ("POST", "/bucket", json!({ "name": "x", "type": "ANALYTICS" }), &unsupported),
-        ("POST", "/bucket", json!({ "name": "x", "versioning_status": "ENABLED" }), &unsupported),
-        ("PUT", "/bucket/open", json!({ "lifecycle_configuration": null }), &unsupported),
+        ("POST", "/bucket", json!({ "name": "x", "versioning_status": "SUSPENDED" }), &invalid),
+        ("PUT", "/bucket/open", json!({ "versioning_status": "DISABLED" }), &invalid),
+        (
+            "PUT",
+            "/bucket/open",
+            json!({ "versioning_status": "SUSPENDED" }),
+            &refused("400", "InvalidParameter"),
+        ),
+        ("PUT", "/bucket/open", json!({ "lifecycle_configuration": null }), &invalid),
         ("PUT", "/bucket/open", json!({ "public": "no" }), &invalid),
         ("PUT", "/bucket/open", json!({ "allowed_mime_types": "image/*" }), &invalid),
         ("PUT", "/bucket/open", json!({ "allowed_mime_types": [1] }), &invalid),
-        ("DELETE", "/object/open/a?versionId=x", json!({}), &unsupported),
-        ("DELETE", "/object/open", json!({ "prefixes": [version] }), &unsupported),
+        ("DELETE", "/object/open", json!({ "prefixes": "a" }), &invalid),
+        ("DELETE", "/object/open", json!({ "prefixes": [{ "path": "a" }] }), &invalid),
         ("DELETE", "/object/open", json!({ "prefixes": ["a", 7] }), &invalid),
-        ("POST", "/object/copy", of_a_version.clone(), &unsupported),
-        ("POST", "/object/move", of_a_version, &unsupported),
-        ("POST", "/object/sign/open/a", json!({ "expiresIn": 9, "versionId": "x" }), &unsupported),
-        (
-            "POST",
-            "/object/list/open",
-            json!({ "prefix": "", "deleteMarkers": "only" }),
-            &unsupported,
-        ),
+        ("POST", "/object/copy", of_a_version.clone(), &invalid),
+        ("POST", "/object/move", of_a_version, &invalid),
+        ("POST", "/object/sign/open/a", json!({ "expiresIn": 9, "versionId": 1 }), &invalid),
+        ("POST", "/object/list/open", json!({ "prefix": "", "deleteMarkers": "some" }), &invalid),
         (
             "POST",
             "/object/list/open",

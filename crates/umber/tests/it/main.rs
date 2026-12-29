@@ -26,4 +26,5 @@ mod sms;
 mod storage;
 mod studio;
 mod vault;
+mod versions;
 mod web3;

@@ -76,6 +76,7 @@ async function startReference(): Promise<Stack> {
   const cli = (...args: string[]) =>
     run("supabase", [...args, "--workdir", "compat"], { cwd: ROOT, maxBuffer: 1 << 26 });
   await cli("start", "-x", "studio,logflare,vector,supavisor,mailpit");
+  await withVersions();
   const { stdout } = await cli("status", "-o", "json");
   const status = JSON.parse(stdout) as Record<string, string>;
   return {
@@ -88,6 +89,18 @@ async function startReference(): Promise<Stack> {
     stop: async () => void (await cli("stop", "--no-backup")),
     restart: () => Promise.reject(new Error("Supabase keeps its own database")),
   };
+}
+
+/** Supabase's storage has these, and its CLI no way to turn them on. */
+async function withVersions() {
+  const name = "supabase_storage_umber-reference";
+  const flags = "STORAGE_VERSIONING_ENABLED=true\nSTORAGE_LIFECYCLE_ENABLED=true\n";
+  await run("docker", ["exec", name, "sh", "-c", `printf '${flags}' > /app/.env`]);
+  await run("docker", ["restart", name]);
+  const health = ["inspect", "-f", "{{.State.Health.Status}}", name];
+  while ((await run("docker", health)).stdout.trim() !== "healthy") {
+    await new Promise((done) => setTimeout(done, 500));
+  }
 }
 
 let taken = 0;

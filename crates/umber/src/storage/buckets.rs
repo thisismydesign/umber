@@ -8,6 +8,7 @@ use sqlx::PgExecutor;
 
 use super::error::StorageError;
 use super::files::check_bucket_name;
+use super::versions::Gone;
 use super::{Body, Shared, json_body, message};
 use crate::db::Caller;
 
@@ -50,6 +51,7 @@ impl Rules {
 
 const FIELDS: &str = "json_build_object(
     'id', id, 'name', name, 'owner', coalesce(owner_id, ''), 'public', public, 'type', 'STANDARD',
+    'versioning_status', versioning_status,
     'file_size_limit', file_size_limit, 'allowed_mime_types', allowed_mime_types,
     'created_at', created_at, 'updated_at', updated_at)";
 
@@ -128,11 +130,13 @@ pub async fn create(
     let name = super::required(&body, "name")?;
     let id = super::text(&body, "id")?.unwrap_or(name);
     plain(&body)?;
+    let versioning = versioning(&body, ["DISABLED", "ENABLED"])?;
     check_bucket_name(id)?;
     let mut tx = storage.begin(&caller, "storage.bucket.create").await?;
     sqlx::query(
-        "insert into storage.buckets (id, name, owner_id, public, file_size_limit, allowed_mime_types)
-         values ($1, $2, $3, $4, $5, $6)",
+        "insert into storage.buckets (id, name, owner_id, public, file_size_limit, allowed_mime_types,
+           versioning_status)
+         values ($1, $2, $3, $4, $5, $6, coalesce($7, 'DISABLED'))",
     )
     .bind(id)
     .bind(name)
@@ -140,6 +144,7 @@ pub async fn create(
     .bind(super::switch(&body, "public")?.unwrap_or(false))
     .bind(size(&body["file_size_limit"])?)
     .bind(mime_types(&body)?)
+    .bind(versioning)
     .execute(&mut *tx)
     .await
     .map_err(|e| match StorageError::from(e) {
@@ -158,6 +163,7 @@ pub async fn update(
 ) -> Result<Response, StorageError> {
     let body = json_body(body)?;
     plain(&body)?;
+    let versioning = versioning(&body, ["ENABLED", "SUSPENDED"])?;
     let mut tx = storage.begin(&caller, "storage.bucket.update").await?;
     // A field left out keeps its value; one sent as null is cleared.
     let updated = sqlx::query(
@@ -165,6 +171,7 @@ pub async fn update(
            public = coalesce($2, public),
            file_size_limit = case when $3 then $4 else file_size_limit end,
            allowed_mime_types = case when $5 then $6 else allowed_mime_types end,
+           versioning_status = coalesce($7, versioning_status),
            updated_at = now()
          where id = $1",
     )
@@ -174,8 +181,15 @@ pub async fn update(
     .bind(size(&body["file_size_limit"])?)
     .bind(body.get("allowed_mime_types").is_some())
     .bind(mime_types(&body)?)
+    .bind(versioning)
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(|e| {
+        let said = e.as_database_error().map(|e| e.message().to_owned());
+        let said = said.filter(|said| said.starts_with("Cannot transition bucket versioning"));
+        let refuse = |message| StorageError { message, ..StorageError::invalid_parameter("") };
+        said.map_or_else(|| e.into(), refuse)
+    })?;
     if updated.rows_affected() == 0 {
         return Err(StorageError::no_bucket());
     }
@@ -211,31 +225,36 @@ pub async fn empty(
 ) -> Result<Response, StorageError> {
     let mut tx = storage.begin(&caller, "storage.bucket.empty").await?;
     Rules::of(&id, &mut *tx).await?;
-    let gone: Vec<(String, Option<String>)> =
-        sqlx::query_as("delete from storage.objects where bucket_id = $1 returning name, version")
-            .bind(&id)
-            .fetch_all(&mut *tx)
-            .await?;
+    let gone = sqlx::query_scalar(
+        "delete from storage.objects where bucket_id = $1
+         returning jsonb_build_object('name', name, 'version', version, 'is_delete_marker', is_delete_marker)",
+    );
+    let gone = Gone::of(gone.bind(&id).fetch_all(&mut *tx).await?);
     tx.commit().await?;
-    for (name, version) in gone {
-        storage.files.remove(&id, &name, &version.unwrap_or_default()).await;
-    }
+    storage.clear(&id, gone).await;
     Ok(message("Successfully emptied"))
 }
 
 /// That a bucket is asked for of the one kind there is.
 fn plain(body: &Value) -> Result<(), StorageError> {
     if body.get("lifecycle_configuration").is_some() {
-        return Err(StorageError::unsupported("Removing objects by age"));
+        // It has a route of its own.
+        return Err(StorageError::invalid("body must NOT be valid"));
     }
     match super::text(body, "type")? {
-        None | Some("STANDARD") => {}
-        Some(_) => return Err(StorageError::unsupported("A bucket of another type than STANDARD")),
+        None | Some("STANDARD") => Ok(()),
+        Some(_) => Err(StorageError::unsupported("A bucket of another type than STANDARD")),
     }
-    match super::text(body, "versioning_status")? {
-        None | Some("DISABLED" | "SUSPENDED") => Ok(()),
-        Some(_) => Err(super::versions()),
+}
+
+/// What a bucket is to do with versions, of what it may be asked just then.
+fn versioning<'a>(body: &'a Value, all: [&str; 2]) -> Result<Option<&'a str>, StorageError> {
+    let asked = super::text(body, "versioning_status")?;
+    if asked.is_some_and(|asked| !all.contains(&asked)) {
+        let what = "must be equal to one of the allowed values";
+        return Err(StorageError::invalid(format!("body/versioning_status {what}")));
     }
+    Ok(asked)
 }
 
 fn mime_types(body: &Value) -> Result<Option<Vec<&str>>, StorageError> {

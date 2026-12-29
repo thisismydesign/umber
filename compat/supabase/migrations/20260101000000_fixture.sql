@@ -105,7 +105,7 @@ grant execute on function public.shared_list(text), public.whoami(), public.add(
 grant execute on function public.share_list(uuid), public.put_items(uuid, jsonb) to authenticated, service_role;
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('images', 'images', false, 1000, '{image/png,image/jpeg}'), ('open', 'open', true, null, null),
+values ('images', 'images', false, 1000, '{image/png,image/jpeg}'), ('open', 'open', true, null, null), ('kept', 'kept', false, null, null),
   ('inbox', 'inbox', false, null, null);
 -- Policies that read what is said of a file, and with what request it comes.
 insert into storage.buckets (id, name) values ('described', 'described'), ('pieces', 'pieces');
@@ -119,8 +119,8 @@ create policy "files in pieces" on storage.objects for insert to authenticated
 create policy "anyone drops files" on storage.objects for insert to anon with check (bucket_id = 'inbox');
 create policy "owner manages own images" on storage.objects
   for all to authenticated
-  using (bucket_id = 'images' and (storage.foldername(name))[1] = auth.uid()::text)
-  with check (bucket_id = 'images' and (storage.foldername(name))[1] = auth.uid()::text);
+  using (bucket_id in ('images', 'kept') and (storage.foldername(name))[1] = auth.uid()::text)
+  with check (bucket_id in ('images', 'kept') and (storage.foldername(name))[1] = auth.uid()::text);
 
 -- Supabase answers GraphQL with an extension, which has to be asked for.
 do $$

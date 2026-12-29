@@ -633,7 +633,7 @@ async fn resolves_packages_of_its_own() {
             "import { it } from '#it'; Deno.serve(() => new Response(it));",
         ),
         ("functions/packed/it.ts", "export const it = 'found';"),
-        ("functions/packed/package.json", r##"{ "imports": { "#it": "./it.ts" } }"##),
+        ("shared.json", r##"{ "imports": { "#it": "./it.ts" } }"##),
         ("elsewhere/main.ts", uses),
         ("elsewhere/package.json", needs),
         ("elsewhere/node_modules/it/package.json", package),
@@ -641,6 +641,8 @@ async fn resolves_packages_of_its_own() {
         ("elsewhere/node_modules/it/it.txt", "found"),
         ("config.toml", "[functions.away]\nentrypoint = './elsewhere/main.ts'"),
     ]);
+    let link = project.path().join("functions/packed/package.json");
+    std::os::unix::fs::symlink("../../shared.json", link).unwrap();
     let app = app(&project, |_| {}).await;
     for name in ["packed", "away"] {
         assert_eq!(text(&call(&app, name).await), "found", "{name}");

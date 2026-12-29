@@ -247,8 +247,8 @@ impl Settings {
             None => found.into_iter().find(|path| path.exists()),
         };
         let is_away = |path: &Path| {
-            let place = path.canonicalize().ok();
-            !place.is_some_and(|path| path.parent().is_some_and(|at| entrypoint.starts_with(at)))
+            let place = path.parent().and_then(|at| at.canonicalize().ok());
+            !place.is_some_and(|at| entrypoint.starts_with(at))
         };
         let imports = match imports {
             None => Imports::None,

@@ -377,6 +377,37 @@ describe("private channels", () => {
     await assert.rejects(replaying({ since: "yesterday" }), /Replay params are not valid/);
   });
 
+  test("keep what they are asked to over HTTP, where a policy lets them", async () => {
+    const token = (await db.auth.getSession()).data.session!.access_token;
+    const say = async (name: string, event: string, asked: string, sent: object) => {
+      const path = `/realtime/v1/api/broadcast/${name}/events/${event}?private=true${asked}`;
+      assert.equal((await http(path, { token, ...sent })).status, 202);
+    };
+    const [name, other] = [topic("bBK"), topic("bB")];
+    const { next, channel } = await ready(db, name);
+    await say(name, "lost", "", { json: {} });
+    await say(name, "first", "&persist=true", { json: { n: 1 } });
+    const headers = { "Content-Type": "application/octet-stream" };
+    const bytes = { method: "POST", headers, body: new Uint8Array([0, 7]) };
+    // It is kept some time after the answer.
+    await new Promise((done) => setTimeout(done, 500));
+    await say(name, "bytes", "&persist=true", bytes);
+    for (const event of ["lost", "first", "bytes"]) assert.equal((await next()).event, event);
+    await channel.unsubscribe();
+    await say(other, "not allowed", "&persist=true", { json: {} });
+    await new Promise((done) => setTimeout(done, 1000));
+
+    const replay = { broadcast: { replay: { since: Date.now() - 60_000 } } };
+    const again = await ready(db, name, replay);
+    const [first, second] = [await again.next(), await again.next()];
+    assert.deepEqual([first.event, first.payload, first.meta.replayed], ["first", { n: 1 }, true]);
+    assert.deepEqual([...new Uint8Array(second.payload)], [0, 7]);
+    const nothing = await ready(db, other, replay);
+    await say(other, "live", "", { json: {} });
+    assert.equal((await nothing.next()).event, "live");
+    await Promise.all([again.channel.unsubscribe(), nothing.channel.unsubscribe()]);
+  });
+
   test("shut out whom a new token no longer lets in", async () => {
     const other = await newUser();
     const token = (await db.auth.getSession()).data.session!.access_token;

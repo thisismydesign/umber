@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::database::{BROADCAST, Unavailable};
+use super::database::{BROADCAST, PERSISTENCE, Unavailable};
 use super::frames::{Content, Payload};
 use super::hub::Topic;
 use super::{Realtime, Shared, bearer, verify};
@@ -54,9 +54,9 @@ impl Realtime {
 }
 
 impl Realtime {
-    /// Whether policies let the caller broadcast to a private topic.
-    async fn lets(&self, caller: &Caller, topic: &str) -> Result<bool, Response> {
-        let asked = self.database.allows(caller, topic, &[], Some(BROADCAST)).await;
+    /// Whether policies let the caller broadcast to a private topic, or have that kept.
+    async fn lets(&self, caller: &Caller, topic: &str, what: &str) -> Result<bool, Response> {
+        let asked = self.database.allows(caller, topic, &[], Some(what)).await;
         asked.map(|(_, may)| may).map_err(|Unavailable| {
             refuse(StatusCode::UNPROCESSABLE_ENTITY, "Tenant database unavailable")
         })
@@ -88,12 +88,9 @@ pub async fn one(
         return Err(invalid(json!({ "event": ["should be at most 255 byte(s)"] })));
     }
     let is_private = query.private.as_deref() == Some("true");
-    if query.persist.as_deref() == Some("true") {
-        if !is_private {
-            return Err(invalid(json!({ "persist": ["can only be used on private channels"] })));
-        }
-        let message = "Keeping a broadcast (persist) is not supported by Umber";
-        return Err(refuse(StatusCode::NOT_IMPLEMENTED, message));
+    let persist = query.persist.as_deref() == Some("true");
+    if persist && !is_private {
+        return Err(invalid(json!({ "persist": ["can only be used on private channels"] })));
     }
     let kind = headers.get(header::CONTENT_TYPE).map_or(&b""[..], |kind| kind.as_bytes());
     let json;
@@ -115,8 +112,15 @@ pub async fn one(
         return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, body).into_response());
     };
     let topic = Topic { private: is_private, name: topic };
-    if topic.private && !realtime.lets(&caller, &topic.name).await? {
+    if topic.private && !realtime.lets(&caller, &topic.name, BROADCAST).await? {
         return Err(refuse(StatusCode::FORBIDDEN, "Unauthorized"));
+    }
+    // It goes out either way, as with the reference. Kept first, whoever joins meanwhile does not miss it.
+    if persist && realtime.lets(&caller, &topic.name, PERSISTENCE).await? {
+        let kept = realtime.database.keep(&topic.name, &event, &content).await;
+        if let Err(error) = kept {
+            tracing::warn!(%error, topic = topic.name, "a broadcast could not be kept");
+        }
     }
     realtime.hub.broadcast(&topic, None, &Payload::Broadcast(&event, content));
     Ok(StatusCode::ACCEPTED)
@@ -154,7 +158,7 @@ pub async fn many(
     for message in messages.iter().filter(|message| is_private(message) == Some(true)) {
         let topic = message["topic"].as_str().unwrap_or_default();
         if !allowed.contains_key(topic) {
-            allowed.insert(topic, realtime.lets(&caller, topic).await?);
+            allowed.insert(topic, realtime.lets(&caller, topic, BROADCAST).await?);
         }
     }
     for message in messages {

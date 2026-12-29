@@ -16,6 +16,7 @@ use crate::db::{self, Caller};
 /// What a policy tells apart by a row's `extension`.
 pub const BROADCAST: &str = "broadcast";
 pub const PRESENCE: &str = "presence";
+pub const PERSISTENCE: &str = "persistence";
 
 const RETRY: Duration = Duration::from_secs(1);
 /// Often enough for a server that was asleep at midnight; what it does is done days ahead.
@@ -240,6 +241,32 @@ impl Database {
         }
         tx.rollback().await?;
         Ok((probes.iter().map(|probe| seen.contains(probe)).collect(), may_speak))
+    }
+
+    /// Adds a broadcast to a private topic to those that can be replayed.
+    pub async fn keep(
+        &self,
+        topic: &str,
+        event: &str,
+        content: &Content<'_>,
+    ) -> Result<(), sqlx::Error> {
+        let (json, bytes) = match content {
+            Content::Json(json) => (Some(*json), None),
+            Content::Bytes(bytes) => (None, Some(*bytes)),
+        };
+        let mut tx = db::begin_as(&self.pool, &Caller::service()).await?;
+        sqlx::query(
+            "insert into realtime.messages
+               (topic, extension, event, payload, binary_payload, private, skip_broadcast, inserted_at)
+             values ($1, 'broadcast', $2, $3::jsonb, $4, true, true, now() at time zone 'utc')",
+        )
+        .bind(topic)
+        .bind(event)
+        .bind(json)
+        .bind(bytes)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
     }
 
     /// The last broadcasts to a private topic since a moment, in milliseconds, oldest first, and what had been committed

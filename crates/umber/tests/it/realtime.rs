@@ -387,7 +387,6 @@ async fn broadcasts_over_http() {
         (one("x"), json, &"x".repeat(1001), 422),
         (one("x"), json, &"x".repeat(4001), 413),
         (format!("{}?persist=true", one("x")), json, "{}", 422),
-        (format!("{}?persist=true&private=true", one("x")), json, "{}", 501),
     ] {
         let answer = post(&path, SECRET_KEY, kind, body.into()).await;
         assert_eq!(answer.0, status, "{path} {body}");
@@ -478,11 +477,14 @@ impl Client {
 
 /// The status of a broadcast over HTTP.
 async fn post(url: &str, key: &str, path: &str, body: Value) -> String {
+    post_as("application/json", url, key, path, &body.to_string()).await
+}
+
+async fn post_as(kind: &str, url: &str, key: &str, path: &str, body: &str) -> String {
     let address = url.trim_start_matches("ws://").split('/').next().unwrap();
-    let body = body.to_string();
     let request = format!(
         "POST /realtime/v1/api/broadcast{path} HTTP/1.1\r\nHost: x\r\napikey: {key}\r\n\
-         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+         Content-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let mut stream = TcpStream::connect(address).await.unwrap();
@@ -662,6 +664,35 @@ impl Client {
         self.say(json!([null, "7", "phoenix", "heartbeat", {}])).await;
         while self.hear().await[1] != "7" {}
     }
+}
+
+#[tokio::test]
+async fn keeps_what_it_is_asked_to() {
+    let (database, url, ada) = private(|_| {}).await;
+    let post = async |path: &str, body: Value| {
+        let path = format!("/may:b:1/events/{path}private=true&persist=true");
+        post(&url, SECRET_KEY, &path, body).await
+    };
+    let mut client = Client::connect(&url).await;
+    client.enter("realtime:may:b:1", &ada).await;
+    assert_eq!(post("kept?", json!({ "n": 1 })).await, "202");
+    // PostgreSQL has no such character. It still goes out.
+    assert_eq!(post("odd?", json!({ "n": "\0" })).await, "202");
+    for event in ["kept", "odd"] {
+        assert_eq!(client.hear_broadcast().await.0, event);
+    }
+    client.hears_nothing().await;
+    let kept = "select jsonb_agg(jsonb_build_array(topic, event, payload, private, extension)) from realtime.messages";
+    assert_eq!(
+        database.scalar(kept).await,
+        json!([["may:b:1", "kept", { "n": 1 }, true, "broadcast"]])
+    );
+    let path = "/may:b:1/events/bytes?private=true&persist=true";
+    let kind = "application/octet-stream";
+    assert_eq!(post_as(kind, &url, SECRET_KEY, path, "abc").await, "202");
+    let kept =
+        "select encode(binary_payload, 'escape') from realtime.messages where event = 'bytes'";
+    assert_eq!(database.scalar(kept).await, "abc");
 }
 
 #[tokio::test]

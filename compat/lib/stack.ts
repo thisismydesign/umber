@@ -76,7 +76,7 @@ async function startReference(): Promise<Stack> {
   const cli = (...args: string[]) =>
     run("supabase", [...args, "--workdir", "compat"], { cwd: ROOT, maxBuffer: 1 << 26 });
   await cli("start", "-x", "studio,logflare,vector,supavisor,mailpit");
-  await withVersions();
+  await Promise.all([withVersions(), withKeptBroadcasts()]);
   const { stdout } = await cli("status", "-o", "json");
   const status = JSON.parse(stdout) as Record<string, string>;
   return {
@@ -96,11 +96,26 @@ async function withVersions() {
   const name = "supabase_storage_umber-reference";
   const flags = "STORAGE_VERSIONING_ENABLED=true\nSTORAGE_LIFECYCLE_ENABLED=true\n";
   await run("docker", ["exec", name, "sh", "-c", `printf '${flags}' > /app/.env`]);
+  await healthy(name);
+}
+
+/** Once it has started again. */
+async function healthy(name: string) {
   await run("docker", ["restart", name]);
   const health = ["inspect", "-f", "{{.State.Health.Status}}", name];
   while ((await run("docker", health)).stdout.trim() !== "healthy") {
     await new Promise((done) => setTimeout(done, 500));
   }
+}
+
+/** Supabase's realtime keeps broadcasts of projects that its operators chose. */
+async function withKeptBroadcasts() {
+  const enable = `insert into _realtime.feature_flags (id, name, enabled, inserted_at, updated_at)
+    values (gen_random_uuid(), 'broadcast_persistence', true, now(), now())
+    on conflict (name) do nothing`;
+  const psql = ["psql", "-U", "supabase_admin", "postgres", "-c", enable];
+  await run("docker", ["exec", "supabase_db_umber-reference", ...psql]);
+  await healthy("supabase_realtime_umber-reference");
 }
 
 let taken = 0;

@@ -1,5 +1,5 @@
 -- Private channels. A topic `may:<what>:…` says itself what whoever is signed in may do there: `b` and `p` to hear
--- broadcasts and presence, `B` and `P` to speak. A topic `own:<user>` is that user's.
+-- broadcasts and presence, `B` and `P` to speak, `K` to have that kept. A topic `own:<user>` is that user's.
 create function public.may(what text) returns boolean
 language sql stable
 as $$ select realtime.topic() like 'may:%' and strpos(split_part(realtime.topic(), ':', 2), what) > 0 $$;
@@ -8,7 +8,8 @@ create policy "hear" on realtime.messages for select to authenticated using (
   or case extension when 'broadcast' then public.may('b') when 'presence' then public.may('p') end
 );
 create policy "speak" on realtime.messages for insert to authenticated with check (
-  case extension when 'broadcast' then public.may('B') when 'presence' then public.may('P') end
+  case extension when 'broadcast' then public.may('B') when 'presence' then public.may('P')
+    when 'persistence' then public.may('K') end
 );
 grant execute on function public.may(text) to anon, authenticated, service_role;
 

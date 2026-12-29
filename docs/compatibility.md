@@ -133,7 +133,7 @@ A small one of its own at `/studio/`, off unless `UMBER_STUDIO` is on, instead o
 | --- | --- |
 | Channels over WebSocket, both of the client's protocols; heartbeat, new access tokens, expiry | yes |
 | Broadcast, JSON and binary, to the others or to everyone, acknowledged or not; over HTTP, one or several | yes |
-| Keeping a broadcast that is sent over HTTP (`persist`) | `501` |
+| Keeping a broadcast that is sent over HTTP (`persist`), where a policy lets the caller add a row whose `extension` is `persistence` | yes |
 | Presence: state, changes, several devices under a key | yes |
 | Private channels: policies on `realtime.messages`, `realtime.topic()`, per extension, asked at join and for each new token | yes |
 | Broadcasts from the database: `realtime.send`, `send_binary`, `broadcast_changes`; replay; `replication_ready` | yes |
@@ -345,7 +345,7 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
   - A type in a schema of which `service_role` has no `usage` is told as text. When a table with row security is in such a schema, or its key of such a type, clients are told of each change that they may have missed one.
   - As in the reference: policies are asked about the row as it is by then, so a row that is gone again is told to nobody, and an earlier state of one that has become visible is told. Every subscriber hears the key of a deleted row; a filter is applied to all that was known of it, so with `replica identity full` somebody can find out by filters what a deleted row held. `truncate` is not told.
 - Policies see `request.headers` empty.
-- Broadcasts of clients are not kept in `realtime.messages`, also where the reference would (`broadcast.persist`): that takes a setting of its project, off by default. `log_level` on the socket's address changes nothing.
+- Broadcasts over HTTP are kept in `realtime.messages` where that is asked for and allowed. Those over a socket are not, though the reference would where a policy allows it: both take a setting of its project, off by default. `log_level` on the socket's address changes nothing.
 - An Edge Function has a process, not an isolate: requests share its memory while it runs, and 256 MB of heap.
 - Its files are real. It reads the functions' directory and writes only where `Deno.makeTempFile` does; `/tmp/name` is refused.
 - It may not run programs or load libraries. Supabase words that refusal differently, and stops `Deno.env.set`, which works here.

@@ -37,8 +37,8 @@ The same features, rows and requests on one machine. *Basic* is Auth, REST, Grap
 | Memory, idle | 18 MiB | 1,142 MiB | 19 MiB | 373 MiB |
 | Memory, peak under load | 223 MiB | 2,097 MiB | 47 MiB | 763 MiB |
 | Download | 35 MiB | 1,359 MiB | 6 MiB | 336 MiB |
-| Read one row, per second | 16,844 | 18,782 | 16,761 | 19,157 |
-| Read 100 rows, per second | 5,468 | 8,841 | 5,546 | 8,471 |
+| Read one row, per second | 18,453 | 18,782 | 18,472 | 19,157 |
+| Read 100 rows, per second | 9,642 | 8,841 | 9,660 | 8,471 |
 | Read 30 rows over GraphQL, per second | 9,552 | 2,243 | 9,527 | 2,309 |
 | Sign in, per second | 92 | 96 | 92 | 96 |
 | Read a file of 100 kB, per second | 18,011 | 2,510 | 18,066 | 2,284 |

@@ -2338,8 +2338,7 @@ dependencies = [
 [[package]]
 name = "postrust-auth"
 version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d88bcb791c8e66fc2ca8232b4ab92f3064b3d314d7d33953809c4ab29d54fef6"
+source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2357,8 +2356,7 @@ dependencies = [
 [[package]]
 name = "postrust-core"
 version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63f87bfe96e6fa0418ea3f83264b985683983c78261b6bc3f0457dcd2190f2f5"
+source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2382,8 +2380,7 @@ dependencies = [
 [[package]]
 name = "postrust-engine"
 version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09fee2187618e661db6f9afb9a1f82a934cd13fc245e3842d876fede82de9d2c"
+source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
 dependencies = [
  "bytes",
  "http",
@@ -2402,8 +2399,7 @@ dependencies = [
 [[package]]
 name = "postrust-response"
 version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eca0efb073a7107bc93544d950fea3683055aa2c0c15b30e0c333eb662140be7"
+source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
 dependencies = [
  "bytes",
  "http",
@@ -2418,8 +2414,7 @@ dependencies = [
 [[package]]
 name = "postrust-sql"
 version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63974a0f97db5e61b7bface0596f0114b40b10b171f3aefe140ff130b0944cd4"
+source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
 dependencies = [
  "bytes",
  "chrono",
@@ -3451,7 +3446,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

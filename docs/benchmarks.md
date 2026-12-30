@@ -14,7 +14,7 @@ It needs Linux, Docker, the Supabase CLI, Deno and what builds Umber; the versio
 <!-- bench: machine -->
 
 - Machine: AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic. The load generator shares it.
-- Date: 2026-12-27; *Read 30 rows over GraphQL* of *Umber* on 2026-12-28; *Read 30 rows over GraphQL* of *Umber, basic* on 2026-12-28.
+- Date: 2026-12-27; *Read one row* of *Umber* on 2026-12-30; *Read 100 rows* of *Umber* on 2026-12-30; *Read 30 rows over GraphQL* of *Umber* on 2026-12-28; *Read one row* of *Umber, basic* on 2026-12-30; *Read 100 rows* of *Umber, basic* on 2026-12-30; *Read 30 rows over GraphQL* of *Umber, basic* on 2026-12-28.
 - Umber as a release build of the commit each result came with, with PostgreSQL 17.12 and Deno 2.9.8.
 - Supabase CLI 2.122.0, with the images it brings.
 - oha 1.17.0: the median of 3 rounds of 5 seconds, 16 connections, 4 for signing in and for photos.
@@ -53,8 +53,8 @@ Requests per second, then p50 / p95 in milliseconds.
 
 | | Umber | Supabase | Umber, basic | Supabase, basic |
 | --- | ---: | ---: | ---: | ---: |
-| Read one row | 16,844<br>0.9 / 1.51 | 18,782<br>0.74 / 1.75 | 16,761<br>0.9 / 1.51 | 19,157<br>0.72 / 1.73 |
-| Read 100 rows | 5,468<br>2.78 / 4.37 | 8,841<br>1.26 / 4.67 | 5,546<br>2.77 / 4.05 | 8,471<br>1.28 / 4.78 |
+| Read one row | 18,453<br>0.82 / 1.38 | 18,782<br>0.74 / 1.75 | 18,472<br>0.82 / 1.37 | 19,157<br>0.72 / 1.73 |
+| Read 100 rows | 9,642<br>1.63 / 2.24 | 8,841<br>1.26 / 4.67 | 9,660<br>1.63 / 2.24 | 8,471<br>1.28 / 4.78 |
 | Read 30 rows over GraphQL | 9,552<br>1.69 / 2.26 | 2,243<br>6.76 / 11.37 | 9,527<br>1.68 / 2.28 | 2,309<br>6.58 / 10.92 |
 | Sign in | 92<br>42.18 / 52.6 | 96<br>40.79 / 49.74 | 92<br>42.18 / 52.66 | 96<br>40.7 / 48.14 |
 | Read a file of 100 kB | 18,011<br>0.81 / 1.54 | 2,510<br>5.63 / 12.17 | 18,066<br>0.8 / 1.51 | 2,284<br>6.34 / 10.41 |

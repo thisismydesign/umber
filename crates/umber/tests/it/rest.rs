@@ -367,15 +367,16 @@ async fn brings_what_a_role_has_set() {
         .run(&format!(
             "create role {role}; grant {role} to authenticator; grant usage on schema public to {role};
              alter role {role} set default_transaction_isolation = 'serializable';
-             alter role {role} set statement_timeout = '7s';
+             alter role {role} set statement_timeout = '7s'; alter role {role} set work_mem = '7MB';
              create function public.mine() returns text language sql stable as
-               $$ select concat_ws(' ', current_setting('transaction_isolation'), current_setting('statement_timeout')) $$;"
+               $$ select concat_ws(' ', current_setting('transaction_isolation'), current_setting('statement_timeout'),
+                                   current_setting('work_mem')) $$;"
         ))
         .await;
     once_changed(&app, "/rpc/mine", StatusCode::NOT_FOUND).await;
     let token = sign(json!({ "role": role }));
     let mine = app.call("GET", "/rest/v1/rpc/mine").token(&token).send().await;
-    assert_eq!(mine.json(), json!("serializable 7s"));
+    assert_eq!(mine.json(), json!("serializable 7s 7MB"));
     app.database.run(&format!("drop owned by {role}; drop role {role}")).await;
 }
 
@@ -390,8 +391,20 @@ async fn passes_over_nothing_in_a_request() {
              grant all on public.odd to service_role",
         )
         .await;
-    let all = once_changed(&app, "/odd?_hidden=eq.7&select=id,pgrst_join_1", StatusCode::NOT_FOUND);
+    let all = once_changed(
+        &app,
+        "/odd?_hidden=eq.7&select=id,pgrst_join_1&select=_hidden",
+        StatusCode::NOT_FOUND,
+    );
     assert_eq!(all.await.json(), json!([{ "id": 2, "pgrst_join_1": 8 }]));
     let called = get(&app, "/rpc/odds?_hidden=eq.7&select=id").await;
     assert_eq!(called.json(), json!([{ "id": 2 }]));
+    let beside = get(&app, "/odd?select=pgrst_order_1:id,pgrst_join_1,keepers(id)&id=eq.2").await;
+    assert_eq!(
+        beside.json(),
+        json!([{ "pgrst_order_1": 2, "pgrst_join_1": 8, "keepers": { "id": 1 } }])
+    );
+    let write = app.call("POST", "/rest/v1/odd").key(SECRET_KEY);
+    let write = write.header("content-type", "text/plain").body(r#"{"id": 3}"#).send().await;
+    assert_eq!(write.json()["code"], "PGRST102");
 }

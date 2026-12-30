@@ -1,12 +1,13 @@
 //! The exposed schema as last read, and what keeps it current.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::Uri;
 use postrust_core::config::{OpenApiMode, RoleSettings};
 use postrust_core::{AppConfig, IsolationLevel, SchemaCache};
+use serde_json::json;
 use sqlx::PgPool;
 use tokio::sync::{Notify, watch};
 use tokio_util::task::AbortOnDropHandle;
@@ -79,27 +80,31 @@ async fn read(
     Ok(Schema { cache, config, refused })
 }
 
-/// `set role` does not bring a role's own settings with it, so those that the engine takes are applied by hand.
+/// `set role` does not bring a role's own settings with it, so they are applied by hand, as PostgREST does.
 async fn of_roles(pool: &PgPool) -> Result<HashMap<String, RoleSettings>, sqlx::Error> {
     let settings: Vec<(String, String, String)> = sqlx::query_as(
         "select rolname::text, name, substr(own, length(name) + 2)
          from pg_catalog.pg_roles, unnest(rolconfig) own
          join pg_catalog.pg_settings on name = split_part(own, '=', 1)
-         where name in ('default_transaction_isolation', 'statement_timeout') and pg_has_role(oid, 'MEMBER')",
+         where context = 'user' and pg_has_role(oid, 'MEMBER')",
     )
     .fetch_all(pool)
     .await?;
-    let mut roles = HashMap::<_, RoleSettings>::new();
+    let mut roles = HashMap::<_, BTreeMap<_, _>>::new();
     for (role, name, value) in settings {
-        let role = roles.entry(role).or_default();
-        match &*name {
-            "default_transaction_isolation" => {
-                role.isolation_level = IsolationLevel::parse_config(&value);
-            }
-            _ => role.statement_timeout = milliseconds(&value),
-        }
+        roles.entry(role).or_default().insert(name, value);
     }
-    Ok(roles)
+    let roles = roles.into_iter().map(|(role, own)| {
+        // Postrust as published has no such field, and passes over it here.
+        let mut settings: RoleSettings =
+            serde_json::from_value(json!({ "settings": own })).expect("names and values are text");
+        let isolation = own.get("default_transaction_isolation");
+        settings.isolation_level = isolation.and_then(|level| IsolationLevel::parse_config(level));
+        settings.statement_timeout =
+            own.get("statement_timeout").and_then(|time| milliseconds(time));
+        (role, settings)
+    });
+    Ok(roles.collect())
 }
 
 /// PostgreSQL's spelling of a time: milliseconds unless it names a unit.

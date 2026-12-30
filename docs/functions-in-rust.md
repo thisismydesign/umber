@@ -26,6 +26,13 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 umber-backend = "0.2" # `umber` in code
+
+# Cargo does not take these over from a dependency, and without them REST answers wrongly in places. For versions after
+# 0.2.0, which would cut CSV short with them.
+[patch.crates-io]
+postrust-auth = { git = "https://github.com/thisismydesign/postrust", branch = "umber-5.1.0" }
+postrust-core = { git = "https://github.com/thisismydesign/postrust", branch = "umber-5.1.0" }
+postrust-engine = { git = "https://github.com/thisismydesign/postrust", branch = "umber-5.1.0" }
 ```
 
 ```rust

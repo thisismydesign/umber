@@ -155,8 +155,8 @@ async fn answer(State(rest): State<Arc<Rest>>, mut request: Request) -> Response
 fn unreadable_select(uri: &Uri) -> Option<postrust_core::Error> {
     let query = uri.query().unwrap_or_default();
     let pairs = form_urlencoded::parse(query.as_bytes());
-    let mut selects = pairs.filter(|(name, _)| name == "select");
-    selects.find_map(|(_, select)| parse_select(&select).err())
+    let (_, select) = { pairs }.find(|(name, _)| name == "select")?;
+    parse_select(&select).err()
 }
 
 /// Whether a request's filters narrow the rows it is about, rather than what is embedded in them.
@@ -169,8 +169,8 @@ pub fn restricts_rows(uri: &Uri) -> Option<bool> {
     Some(trees || !query.filters_root.is_empty())
 }
 
-/// The query as the engine can read it, if it is not already: in `order` it takes the quotes around a name for part of
-/// it.
+/// The query as Postrust as published can read it, if it is not already: in `order` it takes the quotes around a name
+/// for part of it.
 fn legible(uri: &Uri) -> Option<Uri> {
     let query = uri.query().filter(|query| query.contains("order="))?;
     let pairs = query.split('&').map(|pair| match pair.split_once('=') {
@@ -182,8 +182,7 @@ fn legible(uri: &Uri) -> Option<Uri> {
     format!("{}?{}", uri.path(), pairs.collect::<Vec<_>>().join("&")).parse().ok()
 }
 
-/// Of names that need none there: one with a comma, a point, a bracket or an arrow in it is left for the engine to
-/// refuse.
+/// Of names that need none there: one with a comma, a point, a bracket or an arrow in it is left to the engine.
 fn without_quotes(terms: &str) -> String {
     let terms = terms.replace('+', " ");
     let terms = percent_decode_str(&terms).decode_utf8_lossy();
@@ -209,10 +208,7 @@ fn without_quotes(terms: &str) -> String {
 fn as_postgrest(mut response: Response<Bytes>, schema: &str) -> Response<Bytes> {
     const PROFILE: HeaderName = HeaderName::from_static("content-profile");
     let kind = response.headers().get(header::CONTENT_TYPE).map(HeaderValue::as_bytes);
-    if kind == Some(b"text/csv; charset=utf-8") && response.body().ends_with(b"\n") {
-        let end = response.body().len() - 1;
-        response.body_mut().truncate(end);
-    } else if kind == Some(b"application/json") {
+    if kind == Some(b"application/json") {
         let kind = HeaderValue::from_static("application/json; charset=utf-8");
         response.headers_mut().insert(header::CONTENT_TYPE, kind);
     }

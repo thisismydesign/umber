@@ -1,6 +1,6 @@
 # Compatibility
 
-Every request for something this server does not do fails and says so, as does a setting, but for [a few of REST](#waiting-for-postrust). What Supabase itself passes over may be passed over here too. Where this server does a thing in another way, [Differences](#differences) tells.
+Every request for something this server does not do fails and says so, as does a setting. What Supabase itself passes over may be passed over here too. Where this server does a thing in another way, [Differences](#differences) tells.
 
 Measured against `@supabase/supabase-js` 2.118.0 and the Supabase CLI 2.122.0's stack: GoTrue 2.197.0, PostgREST 16.5, storage-api 1.84.19, Realtime 2.147.1, pg_graphql 1.6.2, postgres-meta 0.100.0. `compat/` holds the tests.
 
@@ -68,7 +68,7 @@ The larger gaps; the tables below have the smaller ones.
 | Schema reload when the schema changes, or on `notify pgrst` | yes |
 | Aggregates | refused, as Supabase's default has it, unless `pgrst.db_aggregates_enabled` is on |
 | `alter role authenticator set pgrst.…`: `db_schemas`, `db_pre_request`, `db_max_rows`, `db_aggregates_enabled`, `db_extra_search_path`, `openapi_mode`, `openapi_security_active`, `openapi_server_proxy_uri` | yes; `db_schemas` in place of `UMBER_SCHEMAS`, for REST alone; `db_pre_request` goes before GraphQL and the description too. With any other REST answers `501`, naming it |
-| What a role has set (`alter role … set`) | `statement_timeout` and `default_transaction_isolation` |
+| What a role has set (`alter role … set`), and a function's own time limit, cost limit and isolation | yes |
 
 ## GraphQL
 
@@ -236,9 +236,8 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - A table no API role may use is unknown (`PGRST205`), not forbidden (`42501`).
 - `in` works on a column that holds a list, and quotes within a quoted value of `or` need no backslash; PostgREST refuses both.
 - Changing or removing rows with `limit` or `offset` cuts what is answered, not what is changed. A tree over an embedded resource (`kids.or=…`) chooses among what is embedded; on a write PostgREST asks it of the rows written, and changes fewer. A computed column neither filters a write nor comes within an embedded resource.
-- Names in quotes that hold a comma, a point, a bracket or a quote are refused in `order`.
 - A `limit` or `offset` that is not a number is refused; PostgREST ignores it.
-- `or` over an embedded resource and a column together also works on the rows of a function, where PostgREST fails.
+- `or` over an embedded resource and a column together also works on the rows of a function, where PostgREST fails. So do filters and `order` by the name of a function that returns plain values.
 - `is.null` on an embedded resource of which only `count` is selected finds the rows that have none; PostgREST finds that a count is always there.
 - A value with a NUL in it is refused, and in a name it is a `503`; PostgREST cuts it off there. A write with an empty `select=` answers whole rows, PostgREST the key.
 - `!inner` with a page of its own keeps the rows whose page is empty.
@@ -374,11 +373,12 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 
 ## Waiting for Postrust
 
-REST runs on [Postrust](technical.md#decisions). These have a fix there that is not released yet; until then nothing says that they went wrong:
+REST runs on a [patched Postrust](technical.md#decisions), whose fixes are not released there yet. Cargo does not take a patch over from a dependency, so a server built on `umber-backend` from crates.io MUST [name it itself](functions-in-rust.md#setting-up). Without it these go wrong, most of them without a word:
 
 - A body in `text/plain`, `text/xml` or `application/octet-stream` that is written to a table becomes a row of defaults, or changes nothing in an update; one of a type nobody knows is read as JSON. PostgREST refuses them all.
 - `limit`, `offset` and `UMBER_MAX_ROWS` do nothing on a function that returns plain values, such as `setof int`, and columns asked of it are passed over.
 - A function's own `statement_timeout`, isolation and cost limit (`create function … set`) do not hold for its call. The role's time limit does.
-- Of what a role has set, all but `statement_timeout` and `default_transaction_isolation` is passed over, `default_transaction_read_only` and `lock_timeout` among it.
-- Of two `select`s, `columns` or `on_conflict`s the last counts, not the first.
+- Of what a role has set, all but `statement_timeout` and `default_transaction_isolation` is passed over, `lock_timeout` and `work_mem` among it.
+- Of two `select`s, `columns` or `on_conflict`s the last counts, not the first, and a `select` there is cut short where it cannot be read.
+- Names in quotes that hold a comma, a point, a bracket or a quote are refused in `order`. CSV ends with a line break.
 - A column named `pgrst_join_…`, `pgrst_where_…`, `pgrst_order_…`, `pgrst_spread_…`, `pgrst_location_…`, `pgrst_parent_row` or `pgrst_inserted` may be missing beside an embedded resource and in what a write returns.

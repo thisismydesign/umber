@@ -7,7 +7,6 @@ use std::time::Duration;
 use axum::http::Uri;
 use postrust_core::config::{OpenApiMode, RoleSettings};
 use postrust_core::{AppConfig, IsolationLevel, SchemaCache};
-use serde_json::json;
 use sqlx::PgPool;
 use tokio::sync::{Notify, watch};
 use tokio_util::task::AbortOnDropHandle;
@@ -95,13 +94,12 @@ async fn of_roles(pool: &PgPool) -> Result<HashMap<String, RoleSettings>, sqlx::
         roles.entry(role).or_default().insert(name, value);
     }
     let roles = roles.into_iter().map(|(role, own)| {
-        // Postrust as published has no such field, and passes over it here.
-        let mut settings: RoleSettings =
-            serde_json::from_value(json!({ "settings": own })).expect("names and values are text");
+        let mut settings = RoleSettings::default();
         let isolation = own.get("default_transaction_isolation");
         settings.isolation_level = isolation.and_then(|level| IsolationLevel::parse_config(level));
         settings.statement_timeout =
             own.get("statement_timeout").and_then(|time| milliseconds(time));
+        settings.settings = own;
         (role, settings)
     });
     Ok(roles.collect())

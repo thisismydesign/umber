@@ -43,9 +43,9 @@ moxcms = { version = "0.8", default-features = false }
 percent-encoding = "2"
 quick-xml = "0.43"
 # Exact, since a minor release may change what a request is answered; see docs/technical.md before moving.
-postrust-auth = "=5.1.0"
-postrust-core = { version = "=5.1.0", features = ["compat-key-order"] }
-postrust-engine = "=5.1.0"
+postrust-auth = "=6.0.0"
+postrust-core = { version = "=6.0.0", features = ["compat-key-order"] }
+postrust-engine = "=6.0.0"
 qrcodegen = "1"
 rand = "0.10"
 ravif = { version = "0.13", default-features = false }
@@ -75,12 +75,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
 webp = { version = "0.3", default-features = false }
-
-# Postrust with what it was offered and has not released; docs/technical.md says more.
-[patch.crates-io]
-postrust-auth = { git = "https://github.com/thisismydesign/postrust", branch = "umber-5.1.0" }
-postrust-core = { git = "https://github.com/thisismydesign/postrust", branch = "umber-5.1.0" }
-postrust-engine = { git = "https://github.com/thisismydesign/postrust", branch = "umber-5.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

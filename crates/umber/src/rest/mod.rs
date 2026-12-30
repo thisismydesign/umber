@@ -16,7 +16,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use postrust_auth::{JwtCache, JwtConfig, JwtKeys};
 use postrust_core::api_request::parse_query_params;
 use postrust_core::api_request::query_params::parse_select;
@@ -136,9 +135,6 @@ async fn answer(State(rest): State<Arc<Rest>>, mut request: Request) -> Response
         let body = json!({ "code": "0A000", "details": null, "hint": hint, "message": refused });
         return (StatusCode::NOT_IMPLEMENTED, axum::Json(body)).into_response();
     }
-    if let Some(uri) = legible(request.uri()) {
-        *request.uri_mut() = uri;
-    }
     if let Some(error) = unreadable_select(request.uri()) {
         return postrust_engine::error_response(error, true).map(Body::from);
     }
@@ -167,41 +163,6 @@ pub fn restricts_rows(uri: &Uri) -> Option<bool> {
     let query = parse_query_params(&query, false).ok()?;
     let trees = query.logic.iter().any(|(embedded, _)| embedded.is_empty());
     Some(trees || !query.filters_root.is_empty())
-}
-
-/// The query as Postrust as published can read it, if it is not already: in `order` it takes the quotes around a name
-/// for part of it.
-fn legible(uri: &Uri) -> Option<Uri> {
-    let query = uri.query().filter(|query| query.contains("order="))?;
-    let pairs = query.split('&').map(|pair| match pair.split_once('=') {
-        Some((of, terms)) if of == "order" || of.ends_with(".order") => {
-            format!("{of}={}", without_quotes(terms))
-        }
-        _ => pair.to_owned(),
-    });
-    format!("{}?{}", uri.path(), pairs.collect::<Vec<_>>().join("&")).parse().ok()
-}
-
-/// Of names that need none there: one with a comma, a point, a bracket or an arrow in it is left to the engine.
-fn without_quotes(terms: &str) -> String {
-    let terms = terms.replace('+', " ");
-    let terms = percent_decode_str(&terms).decode_utf8_lossy();
-    let mut bare = String::new();
-    let mut rest = &*terms;
-    while let Some((before, quoted)) = rest.split_once('"') {
-        let Some((name, after)) = quoted.split_once('"') else { break };
-        let alone = (before.is_empty() || before.ends_with([',', ' ', '(']))
-            && (after.is_empty()
-                || after.starts_with([',', '.', ' ', ')'])
-                || after.starts_with("->"));
-        let plain = !name.is_empty() && !name.contains([',', '.', '(', ')', ':', '\\']);
-        let bared = alone && plain && !name.contains("->") && name.trim() == name;
-        bare += before;
-        bare += &if bared { name.to_owned() } else { format!("\"{name}\"") };
-        rest = after;
-    }
-    bare += rest;
-    utf8_percent_encode(&bare, NON_ALPHANUMERIC).to_string()
 }
 
 /// The last differences between the engine's answers and PostgREST's.

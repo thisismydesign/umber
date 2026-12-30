@@ -2337,8 +2337,9 @@ dependencies = [
 
 [[package]]
 name = "postrust-auth"
-version = "5.1.0"
-source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "731e100cc9173ac048760635f473103757a888ccad26f49959ff39cb02e0d7b8"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2355,8 +2356,9 @@ dependencies = [
 
 [[package]]
 name = "postrust-core"
-version = "5.1.0"
-source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4cedd5f135987d072f85ff0b3afaa1238d072afc4b4c3530239ad1d739a67308"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2379,8 +2381,9 @@ dependencies = [
 
 [[package]]
 name = "postrust-engine"
-version = "5.1.0"
-source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de5cf4c4cfa5f0da93b5a87f80bb90234a24497c6bc9d9f8764a58e3f1fa5dcf"
 dependencies = [
  "bytes",
  "http",
@@ -2398,8 +2401,9 @@ dependencies = [
 
 [[package]]
 name = "postrust-response"
-version = "5.1.0"
-source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e9f846a7aae0411a75085fa27cde6cbf1c69917f95dce95a2f7f3096654058"
 dependencies = [
  "bytes",
  "http",
@@ -2413,8 +2417,9 @@ dependencies = [
 
 [[package]]
 name = "postrust-sql"
-version = "5.1.0"
-source = "git+https://github.com/thisismydesign/postrust?branch=umber-5.1.0#8469d7a06a9bc9583c23fd8a0937cbb81a3be4c6"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d74dbb1387ba534f4f6734e119d199520cc6044b122fccf188c2cd0b31a1a3cb"
 dependencies = [
  "bytes",
  "chrono",

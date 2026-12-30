@@ -8,7 +8,6 @@ case "${1:-}" in
 lint)
   cargo fmt --all --check
   cargo clippy --workspace --all-targets -- -D warnings
-  # The library as others get it, with Postrust as published.
   cargo publish --dry-run --locked -p umber-backend
   pnpm install --frozen-lockfile
   pnpm run lint

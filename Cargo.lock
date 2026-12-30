@@ -1365,7 +1365,7 @@ checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "huddle"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -1935,7 +1935,7 @@ checksum = "e7244eafd1e09e7c4e33043881997aa6ab6dffff3ed2cee3395a278980481d6e"
 
 [[package]]
 name = "minimal"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -3809,7 +3809,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "umber-backend"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "umber-bench"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -3888,7 +3888,7 @@ dependencies = [
 
 [[package]]
 name = "umber-server"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "tempfile",
@@ -3900,7 +3900,7 @@ dependencies = [
 
 [[package]]
 name = "umber-testing"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "axum",
  "chrono",

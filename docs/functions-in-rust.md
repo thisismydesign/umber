@@ -25,7 +25,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-umber-backend = "0.2.1" # `umber` in code
+umber-backend = "0.2.3" # `umber` in code
 ```
 
 ```rust

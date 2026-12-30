@@ -18,7 +18,7 @@ import { parseArgs, promisify } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 import pg from "pg";
 import sharp from "sharp";
-import { type Stack, deno, start } from "../compat/lib/stack.ts";
+import { type Stack, start } from "../compat/lib/stack.ts";
 import {
   type Around,
   type Measured,
@@ -112,10 +112,10 @@ const about = (pid: number, file: string) => {
   }
 };
 const inContainer = (id: string) => running().filter((pid) => about(pid, "cgroup").includes(id));
-const childrenOf = (parent: number): number[] => {
-  const children = running().filter((pid) => about(pid, "status").includes(`\nPPid:\t${parent}\n`));
-  return children.flatMap((pid) => [pid, ...childrenOf(pid)]);
-};
+
+/** As after a restart. What was just built or unpacked is in memory in larger pieces, which count whole once read from. */
+const forgetFiles = () =>
+  sh("docker", "exec", READER, "sh", "-c", "sync; echo 1 > /proc/sys/vm/drop_caches");
 
 /** Shares of memory, counting what processes share with others in proportion. A container reads them for any user. */
 function memory(processes: Record<string, number[]>): Sizes {
@@ -248,6 +248,7 @@ async function supabase(all: boolean): Promise<Running & { sizes: ReturnType<typ
   );
   await sizes;
   await stop();
+  forgetFiles();
   await quiet(3);
   const since = performance.now();
   await cli("start");
@@ -269,12 +270,14 @@ async function supabase(all: boolean): Promise<Running & { sizes: ReturnType<typ
 }
 
 async function umber(all: boolean): Promise<Running & { sizes: ReturnType<typeof names> }> {
+  // With all features, a server that also has the function; it migrates nothing.
+  const binary = join(ROOT, "target/release", all ? "umber-bench" : "umber");
   const sizes = names({
-    umber: () => fileSize(join(ROOT, "target/release/umber")),
-    ...(all && { deno: () => fileSize(deno()) }),
+    umber: () => fileSize(binary),
     postgres: () => imageSize(POSTGRES),
   });
   await sizes;
+  forgetFiles();
   await quiet(3);
   const since = performance.now();
   const id = sh("docker", "run", "-d", "--name", DATABASE, "-p", "127.0.0.1:26500:5432",
@@ -289,13 +292,17 @@ async function umber(all: boolean): Promise<Running & { sizes: ReturnType<typeof
     return true;
   };
   while (!(await ready().catch(() => false))) await sleep(20);
-  const functions = join(ROOT, "compat/supabase/functions");
-  const stack = await start(
-    "native",
-    all
-      ? { functions, env: { UMBER_STUDIO: "true" } }
-      : { migrations: project(all).migrations, env: { UMBER_REALTIME_MAX_CONNECTIONS: "0" } },
-  );
+  const migrate = join(ROOT, "target/release/umber");
+  // `umber serve` sees to the first by itself.
+  const env: Record<string, string> = all
+    ? { MALLOC_TRIM_THRESHOLD_: "131072", UMBER_STUDIO: "true" }
+    : { UMBER_REALTIME_MAX_CONNECTIONS: "0" };
+  const stack = await start("native", {
+    binary,
+    migrate,
+    env,
+    ...(!all && { migrations: project(all).migrations }),
+  });
   const startSeconds = await firstAnswer(stack, since);
   const { umber } = stack.processes;
   return {
@@ -303,7 +310,6 @@ async function umber(all: boolean): Promise<Running & { sizes: ReturnType<typeof
     startSeconds,
     processes: () => ({
       umber: [umber],
-      ...(all && { deno: childrenOf(umber) }),
       postgres: inContainer(id),
     }),
     sizes,
@@ -519,7 +525,6 @@ const around = (): Around => {
     versions: {
       supabase: sh("supabase", "--version"),
       postgres: sh("docker", "run", "--rm", POSTGRES, "postgres", "--version").split(" ")[2],
-      deno: sh("deno", "--version").split(" ")[1],
       oha: sh(join(ROOT, ".bin/oha"), "--version").split(" ")[1],
     },
     method: { rounds: ROUNDS, seconds: SECONDS, concurrency: CONCURRENCY },

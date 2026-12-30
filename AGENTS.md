@@ -18,7 +18,7 @@ crates/umber-server/   the `umber` binary
 crates/umber-testing/  the harness those tests and the examples share
 examples/              applications on the library; anything about one application belongs here
 compat/                black-box tests in TypeScript with the real client, run against Supabase and this server
-bench/                 footprint and speed next to Supabase
+bench/                 footprint and speed next to Supabase, and the server that is measured with all features
 scripts/               coverage gate, reference service binaries, generators
 ```
 
@@ -46,6 +46,7 @@ pnpm run compat:import                         # moving an application over from
 scripts/clean-machine.sh                       # the suite on a machine with PostgreSQL, pgvector and the binary alone
 scripts/signoff.sh                             # what CI checks, here, and `scripts/ci.sh full`; signed off, so that CI skips it. Then push
 gh workflow run ci.yml                         # all of CI, whatever was signed off; now and then
+scripts/build-release.sh                       # the binary as it is released: built, recorded at typical requests, built again (needs Docker)
 cargo publish --dry-run -p umber-backend       # what goes to crates.io
 scripts/ci.sh full                             # Supabase itself, the import, a clean machine: what CI runs for a release only (needs Docker)
 gh workflow run full.yml                       # the same in CI, with the binaries of a release

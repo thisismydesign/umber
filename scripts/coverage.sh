@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 # Tests wait more than they compute, but PostgreSQL shares the machine, and CI's has two cores.
 cores=$(nproc)
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-$((cores < 4 ? cores * 2 : 8))}"
-ignore='/\.cargo/|/tests/|/rustlib/|/umber-testing/|examples/minimal/|examples/.*/main\.rs'
+ignore='/\.cargo/|/tests/|/rustlib/|/umber-testing/|bench/|examples/minimal/|examples/.*/main\.rs'
 if [ "${1:-}" = --html ]; then
   exec cargo llvm-cov --workspace --no-default-ignore-filename-regex --ignore-filename-regex "$ignore" --html
 fi

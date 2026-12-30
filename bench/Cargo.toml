@@ -1,0 +1,17 @@
+[package]
+name = "umber-bench"
+description = "What is measured with all features on: the server with one function in Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true
+umber.workspace = true
+
+[lints]
+workspace = true

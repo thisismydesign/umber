@@ -30,7 +30,7 @@ export type Measured = {
 };
 export type Around = {
   machine: { processor: string; threads: number; memoryGib: number; kernel: string };
-  versions: Record<"supabase" | "postgres" | "deno" | "oha", string>;
+  versions: Record<"supabase" | "postgres" | "oha", string>;
   method: { rounds: number; seconds: number; concurrency: number };
 };
 export type Results = Around & {
@@ -115,7 +115,7 @@ export function report(results: Results) {
   fill("docs/benchmarks.md", "machine", [
     `- Machine: ${machineIs}. The load generator shares it.`,
     `- Date: ${[results.date, ...again(results)].join("; ")}.`,
-    `- Umber as a release build of the commit each result came with, with PostgreSQL ${versions.postgres} and Deno ${versions.deno}.`,
+    `- Umber as a release build of the commit each result came with, with PostgreSQL ${versions.postgres}.`,
     `- Supabase CLI ${versions.supabase}, with the images it brings.`,
     `- oha ${versions.oha}: the median of ${method.rounds} rounds of ${method.seconds} seconds, ${method.concurrency} connections, 4 for signing in and for photos.`,
   ]);

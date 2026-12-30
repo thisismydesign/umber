@@ -3871,6 +3871,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "umber-bench"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "tokio",
+ "tracing-subscriber",
+ "umber-backend",
+]
+
+[[package]]
 name = "umber-server"
 version = "0.2.1"
 dependencies = [

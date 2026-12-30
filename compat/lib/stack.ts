@@ -39,7 +39,7 @@ export type Stack = {
 
 export type Options = {
   migrations?: string;
-  /** Defaults to the release build of the server. */
+  /** Defaults to COMPAT_BINARY, and that to the release build of the server. */
   binary?: string;
   /** What prepares the database, when `binary` only serves. */
   migrate?: string;
@@ -147,7 +147,7 @@ async function answers(url: string, child: ChildProcess) {
 async function startUmber(backend: Backend, options: Options): Promise<Stack> {
   const adminUrl = process.env.TEST_DATABASE_URL;
   if (!adminUrl) throw new Error("Set TEST_DATABASE_URL to a PostgreSQL superuser's URL");
-  const binary = options.binary ?? join(ROOT, "target/release/umber");
+  const binary = options.binary ?? process.env.COMPAT_BINARY ?? join(ROOT, "target/release/umber");
   const database = `compat_${randomUUID().replaceAll("-", "")}`;
   const as = (user: string, password: string) => {
     const url = new URL(adminUrl);

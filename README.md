@@ -28,25 +28,25 @@ Row-level security applies to REST, GraphQL, Realtime and Storage, as on Supabas
 
 ## Benchmarks
 
-The same features, rows and requests on one machine. *Basic* is Auth, REST, GraphQL and Storage alone. PostgreSQL comes on top; Deno, which only Edge Functions need, is counted where they are on.
+The same features, rows and requests on one machine. *Basic* is Auth, REST, GraphQL and Storage alone. PostgreSQL comes on top, and so does Deno for Edge Functions that are not [in Rust](docs/functions-in-rust.md), as Umber's is here.
 
 <!-- bench: benchmarks -->
 
 | | Umber | Supabase | Umber, basic | Supabase, basic |
 | --- | ---: | ---: | ---: | ---: |
-| Memory, idle | 18 MiB | 1,142 MiB | 19 MiB | 373 MiB |
-| Memory, peak under load | 223 MiB | 2,097 MiB | 47 MiB | 763 MiB |
-| Download | 35 MiB | 1,359 MiB | 6 MiB | 336 MiB |
-| Read one row, per second | 18,453 | 18,782 | 18,472 | 19,157 |
-| Read 100 rows, per second | 9,642 | 8,841 | 9,660 | 8,471 |
-| Read 30 rows over GraphQL, per second | 9,552 | 2,243 | 9,527 | 2,309 |
-| Sign in, per second | 92 | 96 | 92 | 96 |
-| Read a file of 100 kB, per second | 18,011 | 2,510 | 18,066 | 2,284 |
-| Shrink a photo, per second | 328 | 619 | – | – |
-| Call an Edge Function, per second | 62,740 | 6,612 | – | – |
-| Add a row, per second | 1,947 | 1,885 | 1,887 | 1,875 |
+| Memory, idle | 13 MiB | 1,127 MiB | 13 MiB | 366 MiB |
+| Memory, peak under load | 113 MiB | 2,076 MiB | 44 MiB | 759 MiB |
+| Download | 6.7 MiB | 1,359 MiB | 6.8 MiB | 336 MiB |
+| Read one row, per second | 18,960 | 19,732 | 19,157 | 19,073 |
+| Read 100 rows, per second | 9,891 | 8,522 | 9,944 | 8,787 |
+| Read 30 rows over GraphQL, per second | 10,201 | 2,297 | 10,277 | 2,356 |
+| Sign in, per second | 100 | 97 | 99 | 97 |
+| Read a file of 100 kB, per second | 18,751 | 2,461 | 18,945 | 2,423 |
+| Shrink a photo, per second | 324 | 615 | – | – |
+| Call an Edge Function, per second | 467,925 | 6,567 | – | – |
+| Add a row, per second | 1,865 | 1,917 | 1,887 | 1,919 |
 
-Measured on 2026-12-27, some of it again since: AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic.
+Measured on 2026-12-30: AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic.
 
 <!-- /bench -->
 

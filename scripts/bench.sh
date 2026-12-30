@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cargo build --release -p umber-server
+scripts/build-release.sh -p umber-server -p umber-bench
 scripts/fetch-oha.sh
 pnpm install --frozen-lockfile
 node bench/run.ts "$@"

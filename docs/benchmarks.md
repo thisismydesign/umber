@@ -3,7 +3,7 @@
 Umber and Supabase with the same features, on one machine, with the same rows and the same requests. One command builds, measures and writes the tables here and in the README:
 
 ```bash
-scripts/bench.sh               # all of it
+scripts/bench.sh               # all of it; the README then names the version in Cargo.toml, so raise that first
 scripts/bench.sh umber    # one of them, printed and written nowhere
 scripts/bench.sh --load graphql umber    # one load of it, by a part of its name; also written nowhere
 scripts/bench.sh --load graphql --write umber umber_basic    # that load again, into the tables

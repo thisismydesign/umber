@@ -1,5 +1,6 @@
 {
   "date": "2026-12-30",
+  "release": "0.2.2",
   "machine": {
     "processor": "AMD Ryzen 9 9900X 12-Core Processor",
     "threads": 24,

@@ -36,6 +36,8 @@ export type Around = {
 export type Results = Around & {
   /** Of all but the loads that have one of their own. */
   date: string;
+  /** Of Umber, as `Cargo.toml` has it. */
+  release: string;
   targets: Record<Target, Measured>;
 };
 
@@ -76,7 +78,7 @@ const again = ({ targets }: Results) =>
   );
 
 export function report(results: Results) {
-  const { machine, versions, method } = results;
+  const { release, machine, versions, method } = results;
   const targets = Object.keys(TARGETS) as Target[];
   const row = (name: string, cell: (measured: Measured) => string) =>
     `| ${name} | ${targets.map((target) => cell(results.targets[target])).join(" | ")} |`;
@@ -140,7 +142,7 @@ export function report(results: Results) {
       ),
     ),
     "",
-    `Measured on ${results.date}${again(results).length ? ", some of it again since" : ""}: ${machineIs}.`,
+    `Measured on [v${release}](https://github.com/thisismydesign/umber/releases/tag/v${release})${again(results).length ? ", some of it again since" : ""}: ${machineIs}.`,
   ]);
   writeFileSync(RESULTS, JSON.stringify(results, null, 2) + "\n");
 }

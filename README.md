@@ -28,7 +28,7 @@ Row-level security applies to REST, GraphQL, Realtime and Storage, as on Supabas
 
 ## Benchmarks
 
-99% less memory and size than Supabase, at faster or same speed.
+100x less memory and size, 70x faster Edge Functions compared to Supabase.
 
 The same features, rows and requests on one machine. *Basic* is Auth, REST, GraphQL and Storage alone. PostgreSQL comes on top, and so does Deno for Edge Functions that are not [in Rust](docs/functions-in-rust.md), as Umber's is here.
 
@@ -48,7 +48,7 @@ The same features, rows and requests on one machine. *Basic* is Auth, REST, Grap
 | Call an Edge Function, per second | 467,925 | 6,567 | – | – |
 | Add a row, per second | 1,865 | 1,917 | 1,887 | 1,919 |
 
-Measured on 2026-12-30: AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic.
+Measured on [v0.2.2](https://github.com/thisismydesign/umber/releases/tag/v0.2.2): AMD Ryzen 9 9900X 12-Core Processor, 24 threads, 62 GiB, Linux 7.0.0-38-generic.
 
 <!-- /bench -->
 

@@ -548,7 +548,8 @@ try {
   for (const name of wanted.length ? wanted : (Object.keys(TARGETS) as Target[]))
     measured[name] = await bench(name);
   const date = new Date().toISOString().slice(0, 10);
-  if (everything) report({ date, ...around(), targets: measured as Results["targets"] });
+  const release = /^version = "(.*)"/m.exec(readFileSync(join(ROOT, "Cargo.toml"), "utf8"))![1];
+  if (everything) report({ date, release, ...around(), targets: measured as Results["targets"] });
   else if (previous) report(replace(previous, measured, date));
   else if (only.length) console.log("written nowhere, for want of --write");
   else console.log(JSON.stringify(measured, null, 2));

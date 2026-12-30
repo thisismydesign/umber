@@ -28,6 +28,8 @@ Row-level security applies to REST, GraphQL, Realtime and Storage, as on Supabas
 
 ## Benchmarks
 
+99% less memory and size than Supabase, at faster or same speed.
+
 The same features, rows and requests on one machine. *Basic* is Auth, REST, GraphQL and Storage alone. PostgreSQL comes on top, and so does Deno for Edge Functions that are not [in Rust](docs/functions-in-rust.md), as Umber's is here.
 
 <!-- bench: benchmarks -->

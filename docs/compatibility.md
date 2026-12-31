@@ -228,8 +228,8 @@ Supabase's PostgreSQL has these built in. Here an ordinary PostgreSQL has their 
 - After a replayed refresh token ends a session, its other tokens stop at once. GoTrue lets each answer once more within the reuse interval.
 - A request holds at most 50 MiB for REST, 3 MiB for `/pg`, as there, and 2 MiB for Auth and GraphQL.
 - PostgreSQL's JIT is off for every connection of the server, whatever the database or role sets, since `statement_timeout` does not end it. Sums over millions of rows take 10 to 50% longer.
-- Whole floats come as `-2.0`, the same JSON number.
-- CSV quotes a value only where it has to; PostgREST also one with a space, a bracket or a backslash, which it doubles. Embedded resources are written without spaces. Without rows it is empty, not a line break. CSV that a function writes itself loses a line break at its end.
+- Functions and writes answer whole floats as `-2.0`, the same JSON number, and a `double precision` or `numeric` that is `NaN` or infinite as `null`, where PostgREST has it as text. So do reads with a spread, with `nulls=stripped`, which leaves such a value out, or with a `pgrst.db_pre_request` set.
+- CSV quotes a value only where it has to; PostgREST also one with a space, a bracket or a backslash, which it doubles. Embedded resources are written without spaces. A function whose rows are all filtered out answers a line break, not the names of its columns.
 - An exposed schema that does not exist has nothing in it; PostgREST then answers nothing at all.
 - The REST API's description names PostgREST 16.1 as its version, not 16.5, and leaves out a column that no API role may use.
 - An upsert takes the right to read the primary key, also when `on_conflict` names other columns.

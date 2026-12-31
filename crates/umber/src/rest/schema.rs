@@ -97,27 +97,10 @@ async fn of_roles(pool: &PgPool) -> Result<HashMap<String, RoleSettings>, sqlx::
         let mut settings = RoleSettings::default();
         let isolation = own.get("default_transaction_isolation");
         settings.isolation_level = isolation.and_then(|level| IsolationLevel::parse_config(level));
-        settings.statement_timeout =
-            own.get("statement_timeout").and_then(|time| milliseconds(time));
         settings.settings = own;
         (role, settings)
     });
     Ok(roles.collect())
-}
-
-/// PostgreSQL's spelling of a time: milliseconds unless it names a unit.
-fn milliseconds(text: &str) -> Option<u64> {
-    let number = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let scale = match &text[number.len()..] {
-        "us" => 0.001,
-        "" | "ms" => 1.0,
-        "s" => 1000.0,
-        "min" => 60_000.0,
-        "h" => 3_600_000.0,
-        "d" => 86_400_000.0,
-        _ => return None,
-    };
-    Some((number.trim().parse::<f64>().ok()? * scale).round_ties_even() as u64)
 }
 
 /// Takes over what the database tells PostgREST about itself, or says why not.
@@ -178,23 +161,5 @@ mod tests {
         changed.notify_one();
         let schemas = Schemas::watch(pool, changed, AppConfig::default());
         assert!(schemas.current(Duration::from_secs(30)).await.is_none());
-    }
-
-    #[test]
-    fn reads_times_as_postgresql_writes_them() {
-        for (text, expected) in [
-            ("250", Some(250)),
-            ("250ms", Some(250)),
-            ("3s", Some(3000)),
-            ("2min", Some(120_000)),
-            ("1h", Some(3_600_000)),
-            ("1d", Some(86_400_000)),
-            ("5000us", Some(5)),
-            ("1.5s", Some(1500)),
-            ("5 weeks", None),
-            ("s", None),
-        ] {
-            assert_eq!(milliseconds(text), expected, "{text}");
-        }
     }
 }
